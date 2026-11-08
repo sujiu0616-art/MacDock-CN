@@ -88,6 +88,13 @@ internal sealed class DockItemConfig
 
     /// <summary>点这个项时始终以管理员身份启动（UAC 会弹一次确认）。</summary>
     public bool RunAsAdmin { get; set; }
+
+    /// <summary>
+    /// 自定义图标文件（.png / .ico / .jpg / .exe 内嵌图标）。
+    /// 非空时优先于 <see cref="Target"/> 解析出来的图标 —— Windows 上不少程序的图标
+    /// 在高 DPI 下是模糊位图，或者根本不是想要的样式，这里让用户直接指定。
+    /// </summary>
+    public string? IconPath { get; set; }
 }
 
 internal sealed class DockConfig

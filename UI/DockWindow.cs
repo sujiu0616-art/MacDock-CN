@@ -1841,6 +1841,26 @@ internal sealed class DockWindow : Window
         Launcher.Launch(item);
     }
 
+    /// <summary>
+    /// 给这个 Dock 项指定自定义图标。选完立即生效并写进配置，
+    /// 不用重启 —— Icons 的缓存清掉后 ReloadPinned 会重新构建图标。
+    /// </summary>
+    void PickIcon(DockItem item)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择图标",
+            Filter = "图标文件|*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.exe;*.dll|所有文件|*.*",
+            CheckFileExists = true,
+        };
+        if (dlg.ShowDialog(this) != true) return;
+
+        item.Config.IconPath = dlg.FileName;
+        _config.Save();
+        Icons.Invalidate();
+        ReloadPinned();
+        Log.Info($"Icon: {item.Name} -> {dlg.FileName}");
+    }
     DockMenu BuildItemMenu(DockItem item)
     {
         var menu = new DockMenu();
@@ -1884,6 +1904,15 @@ internal sealed class DockWindow : Window
                     _config.Save();
                 }, isChecked: atStart);
             }
+            options.Add("选择图标…", () => PickIcon(item));
+            if (!string.IsNullOrWhiteSpace(item.Config.IconPath))
+                options.Add("恢复默认图标", () =>
+                {
+                    item.Config.IconPath = null;
+                    _config.Save();
+                    Icons.Invalidate();
+                    ReloadPinned();
+                });
             var revealPath = RevealPathOf(item);
             options.Add(Loc.T("Show in File Explorer"), () => Reveal(revealPath!), enabled: revealPath is not null);
             menu.AddSeparator();

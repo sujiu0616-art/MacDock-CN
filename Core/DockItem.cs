@@ -30,7 +30,9 @@ internal sealed class DockItem
         }
         var expanded = Environment.ExpandEnvironmentVariables(config.Target);
         IsFolder = Directory.Exists(expanded);
-        Icon = Icons.For(config.Target);
+        Icon = !string.IsNullOrWhiteSpace(config.IconPath)
+            ? Icons.FromFile(config.IconPath)
+            : Icons.For(config.Target);
         Identity = IsFolder ? AppIdentity.None : AppIdentity.FromTarget(config.Target); // a folder owns no windows
         if (IsFolder && string.IsNullOrWhiteSpace(config.Name))
         {

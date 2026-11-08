@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace MacDock.Core;
 
@@ -24,5 +25,56 @@ internal static class Icons
         else if (icon is null) Log.Info($"Icon: squircle failed for '{target}' ({raw.PixelWidth}x{raw.PixelHeight})");
         Cache[target] = icon;
         return icon;
+    }
+
+    /// <summary>清空缓存（用户换了自定义图标后要重新解一次）。</summary>
+    public static void Invalidate() => Cache.Clear();
+
+    /// <summary>
+    /// 从用户指定的文件加载图标。
+    /// 支持 png / ico / jpg 这类图片；如果是 exe / dll，走 shell 的资源图标。
+    /// 加载结果同样过一遍 Squircle，保证和别的图标一样是圆角方块。
+    /// </summary>
+    public static ImageSource? FromFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        string full;
+        try { full = Path.GetFullPath(Environment.ExpandEnvironmentVariables(path.Trim().Trim('"'))); }
+        catch { return null; }
+        if (!File.Exists(full)) { Log.Info($"Icon: custom file not found: {full}"); return null; }
+
+        string key = "file:" + full;
+        if (Cache.TryGetValue(key, out var hit)) return hit;
+
+        ImageSource? raw = null;
+        try
+        {
+            string ext = Path.GetExtension(full).ToLowerInvariant();
+            raw = ext switch
+            {
+                ".exe" or ".dll" => ShellItems.Icon(full),
+                _ => LoadImageFile(full),
+            };
+        }
+        catch (Exception ex) { Log.Info($"Icon: failed to load {full}: {ex.Message}"); }
+
+        if (raw is null) { Cache[key] = null; return null; }
+        var icon = IconArt.Squircle(raw);
+        Cache[key] = icon;
+        Log.Info($"Icon: custom {Path.GetFileName(full)} -> {icon?.Width ?? 0}x{icon?.Height ?? 0}");
+        return icon;
+    }
+
+    static ImageSource? LoadImageFile(string path)
+    {
+        var bmp = new BitmapImage();
+        bmp.BeginInit();
+        bmp.UriSource = new Uri(path, UriKind.Absolute);
+        bmp.CacheOption = BitmapCacheOption.OnLoad;
+        // 解码到图标处理用的尺寸就够，原图多大都不影响内存
+        bmp.DecodePixelWidth = Math.Max(ShellItems.IconPixels, 256);
+        bmp.EndInit();
+        bmp.Freeze();
+        return bmp;
     }
 }
