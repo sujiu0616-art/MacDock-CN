@@ -196,6 +196,7 @@ internal sealed class DockWindow : Window
     bool _everHovered;      // 鼠标真正碰过 Dock（区别于启动滑入动画）
     bool _lockOpen;         // 桌面上被手动呼出过 → 保持展开，直到出现窗口
     bool _animating;
+    DispatcherTimer? _hideWatchdog;   // hideTarget 的驱动源在外部，渲染停了要有人补一脚
     double _lastTick;
     bool _placePending;
 
@@ -550,6 +551,14 @@ internal sealed class DockWindow : Window
         if (Environment.GetCommandLineArgs().Contains(AutoStart.AutoStartArg)) SlideInAtStartup();
         Place();
 
+        // hideTarget 取决于"屏幕上有没有窗口"，这个条件的变化不一定伴随我们自己的渲染。
+        // 而 hideTarget 只在 OnRendering 里算，OnRendering 一旦把自���从
+        // CompositionTarget.Rendering 上摘掉（没有动画时），就再也不会重算 ——
+        // 表现就是"窗口都出来了，Dock 却不自己收起，得鼠标碰一下才动"。
+        // 这里每 700ms 补一脚 EnsureAnimating，让它有机会重新判断。
+        _hideWatchdog = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+        _hideWatchdog.Tick += (_, _) => EnsureAnimating();
+        _hideWatchdog.Start();
     }
 
     protected override void OnClosed(EventArgs e)
