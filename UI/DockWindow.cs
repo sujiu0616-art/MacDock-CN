@@ -556,7 +556,7 @@ internal sealed class DockWindow : Window
         // CompositionTarget.Rendering 上摘掉（没有动画时），就再也不会重算 ——
         // 表现就是"窗口都出来了，Dock 却不自己收起，得鼠标碰一下才动"。
         // 这里每 700ms 补一脚 EnsureAnimating，让它有机会重新判断。
-        _hideWatchdog = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+        _hideWatchdog = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
         _hideWatchdog.Tick += (_, _) => EnsureAnimating();
         _hideWatchdog.Start();
     }
@@ -2642,7 +2642,7 @@ internal sealed class DockWindow : Window
     bool AnyVisibleAppWindow()
     {
         long now = Environment.TickCount64;
-        if (now - _anyWindowAt < 400) return _anyWindowResult;
+        if (now - _anyWindowAt < 900) return _anyWindowResult;
         _anyWindowAt = now;
 
         bool found = false;
