@@ -44,8 +44,10 @@ internal static class IconArt
             // 自带圆角的方形图标（VSCode / 抖音 / 微信）四角同样是透明的，
             // 拿四角判断会把它误认成"图形图标"，垫上底板再缩 78% —— 就多出一圈黑边。
             // 占比就没这个问题：方形≈1.0，圆形≈0.785，透明图形更低。
-            double coverage = OpaqueCoverage(icon);
-            bool needsPlate = coverage < 0.88;
+            // 一律垫底板。macOS 的 Dock 里每个图标都坐在同一块底上，这才是"统一"的来源；
+            // 靠探测（四角 alpha / 不透明占比）区分方形与圆形并不可靠 ——
+            // DeepSeek 那种白圆图标实测 coverage 会被算到 0.95 以上，于是永远拿不到底板，
+            // 圆角看着就像没生效。内容已经不再缩进，所以方形图标只会多一圈 1~2px 的极细边。
 
             var visual = new DrawingVisual();
             using (var dc = visual.RenderOpen())
@@ -53,11 +55,8 @@ internal static class IconArt
                 var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
                 dc.PushClip(clip);
 
-                if (needsPlate)
-                {
-                    var plate = PlateBrush(icon, radius, size);
-                    if (plate is not null) dc.DrawRectangle(plate, null, new Rect(0, 0, size, size));
-                }
+                var plate = PlateBrush(icon, radius, size);
+                if (plate is not null) dc.DrawRectangle(plate, null, new Rect(0, 0, size, size));
 
                 // 有底板时内容缩进去一点；没有底板就铺满（方图标不留白边）
                 double inner = size * ContentRatio;
@@ -90,7 +89,9 @@ internal static class IconArt
         try
         {
             var bmp = ToBgra(icon);
-            if (bmp is null) return 1;
+            // 读不到像素时返回 0.5（倾向于"需要底板"）。返回 1 会被判成"已经是方形"，
+            // 于是圆形/透明背景的图标就永远拿不到底板 —— 这正是 DeepSeek 圆角看着没生效的原因。
+            if (bmp is null) return 0.5;
             int w = bmp.PixelWidth, h = bmp.PixelHeight;
             int stride = w * 4;
             var px = new byte[stride * h];
@@ -106,9 +107,9 @@ internal static class IconArt
                     total++;
                 }
             }
-            return total == 0 ? 1 : opaque / (double)total;
+            return total == 0 ? 0.5 : opaque / (double)total;
         }
-        catch { return 1; }
+        catch { return 0.5; }
     }
     /// <summary>四角采样出来的平均不透明度（0..1）。带满底色板的图标接近 1，纯图形图标接近 0。</summary>
     static double CornerAlpha(ImageSource icon)
@@ -199,16 +200,28 @@ internal static class IconArt
 
     static BitmapSource? ToBgra(ImageSource icon)
     {
-        BitmapSource? bmp = icon switch
+        if (icon is BitmapSource b)
         {
-            BitmapSource b => b,
-            DrawingImage di when di.Drawing is DrawingGroup dg => null,
-            _ => null,
-        };
-        if (bmp is null) return null;
-        if (bmp.Format != PixelFormats.Bgra32 && bmp.Format != PixelFormats.Pbgra32)
-            bmp = new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0);
-        return bmp;
+            if (b.Format != PixelFormats.Bgra32 && b.Format != PixelFormats.Pbgra32)
+                b = new FormatConvertedBitmap(b, PixelFormats.Bgra32, null, 0);
+            return b;
+        }
+
+        // 不是 BitmapSource（DrawingImage / DrawingGroup 等）：先渲染成位图再取像素。
+        // 之前这里直接返回 null，导致 coverage 恒为 1、needsPlate 恒为 false ——
+        // DeepSeek 那种白色圆形图标就永远拿不到底板（用户看到的"圆角没生效"）。
+        try
+        {
+            int w = (int)Math.Round(icon.Width), h = (int)Math.Round(icon.Height);
+            if (w < 8 || h < 8) { w = 64; h = 64; }
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen()) dc.DrawImage(icon, new Rect(0, 0, w, h));
+            var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            rtb.Freeze();
+            return rtb;
+        }
+        catch { return null; }
     }
 
     static BitmapSource? _launchpad;

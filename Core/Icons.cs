@@ -19,6 +19,8 @@ internal static class Icons
         if (Cache.TryGetValue(target, out var cached)) return cached;
         var raw = ShellItems.Icon(target);
         ImageSource? icon = IconArt.Squircle(raw);
+        if (Environment.GetEnvironmentVariable("MACDOCK_ICON_DEBUG") == "1")
+            Log.Info($"Icon: {System.IO.Path.GetFileName(target)} raw={(raw?.GetType().Name ?? "null")} {(raw?.Width ?? 0)}x{(raw?.Height ?? 0)}");
         if (raw is null) Log.Info($"Icon: shell returned nothing for '{target}'");
         else if (icon is null) Log.Info($"Icon: squircle failed for '{target}' ({raw.PixelWidth}x{raw.PixelHeight})");
         Cache[target] = icon;
