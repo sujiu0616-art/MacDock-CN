@@ -941,17 +941,13 @@ internal sealed class DockWindow : Window
         //
         // 判据用 _hideRequested 而不是 _hide：_hideRequested 变 false 就代表"用户要它显示"，
         // 用 _hide 的中间值会在动画途中反复触发。
-        bool onDesktop = false;
-        var fg = GetForegroundWindow();
-        IntPtr fgRoot = fg == IntPtr.Zero ? IntPtr.Zero : GetAncestor(fg, 2 /* GA_ROOT */);
-        string fgClass = fgRoot == IntPtr.Zero ? "" : GetClassName(fgRoot);
-        // Win+D 之后前台实测是 Shell_TrayWnd（任务栏自己）；
-        // Win11 的桌面宿主是 XamlExplorerHostIslandWindow_WASDK，不是老式的 Progman/WorkerW。
-        onDesktop = fg == IntPtr.Zero
-            || fgClass is "Progman" or "WorkerW" or "SHELLDLL_DefView"
-                       or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
-                       or "XamlExplorerHostIslandWindow_WASDK";
-
+        // "桌面上有没有窗口"直接枚举屏幕上的可见顶层窗口。
+        //
+        // 不能只看 _running：那是 Dock **追踪到的**窗口列表，扩展到 Dock 之外运行的程序
+        // （UWP、全屏游戏、从别处启动的进程）不会进来，Dock 会误以为在桌面、不收起。
+        // 也不能只看前台窗口类名：XamlExplorerHostIslandWindow_WASDK 是 Win11 的 shell 宿主，
+        // 开始菜单、通知中心、任务栏交互时都是它在前台，白名单一放进去 onDesktop 就恒为 true。
+        bool onDesktop = !AnyVisibleAppWindow();
         // 锁定条件必须带 _everHovered：启动时 SlideInAtStartup 会把 _hideRequested 置成
         // false（要播滑入动画），只看它的话一开机就把 Dock 锁成常驻、再也不收起。
         if (_hovered) _everHovered = true;
@@ -2626,6 +2622,44 @@ internal sealed class DockWindow : Window
     readonly System.Collections.Generic.List<long> _fullscreenToggles = new();   // 防抖振
     long _fullscreenSuspendUntil;
 
+    long _anyWindowAt;
+    bool _anyWindowResult;
+
+    /// <summary>
+    /// 屏幕上是否存在"像应用窗口"的可见顶层窗口。
+    /// 排除 Shell 自身的窗口（桌面 / 任务栏 / 开始菜单宿主），paint 类窗口和无标题工具窗口。
+    /// 结果缓存 400ms —— EnumWindows 每帧跑一次太重。
+    /// </summary>
+    bool AnyVisibleAppWindow()
+    {
+        long now = Environment.TickCount64;
+        if (now - _anyWindowAt < 400) return _anyWindowResult;
+        _anyWindowAt = now;
+
+        bool found = false;
+        EnumWindows((hwnd, _) =>
+        {
+            if (hwnd == _hwnd || hwnd == _backdrop.Handle) return true;
+            if (!IsWindowVisible(hwnd)) return true;
+            if (IsIconic(hwnd)) return true;
+
+            string cls = GetClassName(hwnd);
+            if (cls is "Progman" or "WorkerW" or "SHELLDLL_DefView"
+                     or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
+                     or "Windows.UI.Core.CoreWindow" or "ApplicationFrameWindow"
+                     or "XamlExplorerHostIslandWindow" or "XamlExplorerHostIslandWindow_WASDK"
+                     or "ForegroundStaging" or "MultitaskingViewFrame") return true;
+
+            // 无标题且不是工具窗口之外的东西：多半是隐形辅助窗口
+            if (GetWindowTextLength(hwnd) == 0) return true;
+
+            found = true;
+            return false;
+        }, IntPtr.Zero);
+
+        _anyWindowResult = found;
+        return found;
+    }
     /// <summary>explorer 的"任务切换"遮罩卡住时会吃掉所有应用的点击（见 WindowActions.RepairStuckTaskSwitcher）。</summary>
     void CheckStuckTaskSwitcher()
     {
