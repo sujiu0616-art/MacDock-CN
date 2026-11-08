@@ -984,7 +984,11 @@ internal sealed class DockWindow : Window
 
         UpdateFrame();
 
-        if (!busy && _magnify == magnifyTarget && _hide == hideTarget)
+        // 用容差而不是精确相等：_hide / _magnify 是 Approach 指数逼近出来的浮点值，
+        // 差个 1e-9 就永远判不相等，渲染循环会 60fps 空转（实测空闲 CPU 1.8%）。
+        if (!busy
+            && Math.Abs(_magnify - magnifyTarget) < 0.001
+            && Math.Abs(_hide - hideTarget) < 0.001)
         {
             CompositionTarget.Rendering -= OnRendering;
             _animating = false;
