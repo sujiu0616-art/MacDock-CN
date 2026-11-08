@@ -40,14 +40,9 @@ internal static class IconArt
         try
         {
             double radius = size * CornerRatio;
-            // 用"不透明像素占比"判断，而不是四角 alpha：
-            // 自带圆角的方形图标（VSCode / 抖音 / 微信）四角同样是透明的，
-            // 拿四角判断会把它误认成"图形图标"，垫上底板再缩 78% —— 就多出一圈黑边。
-            // 占比就没这个问题：方形≈1.0，圆形≈0.785，透明图形更低。
-            // 一律垫底板。macOS 的 Dock 里每个图标都坐在同一块底上，这才是"统一"的来源；
-            // 靠探测（四角 alpha / 不透明占比）区分方形与圆形并不可靠 ——
-            // DeepSeek 那种白圆图标实测 coverage 会被算到 0.95 以上，于是永远拿不到底板，
-            // 圆角看着就像没生效。内容已经不再缩进，所以方形图标只会多一圈 1~2px 的极细边。
+            // 只做圆角裁切，不垫底板。
+            // 试过按图标平均色垫底板，结果每个图标变成一块不同颜色的方块，比原来更乱
+            // （用户："丑死了"）。Windows 图标本来就该保留原样，圆角统一就够了。
 
             var visual = new DrawingVisual();
             using (var dc = visual.RenderOpen())
@@ -55,13 +50,8 @@ internal static class IconArt
                 var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
                 dc.PushClip(clip);
 
-                var plate = PlateBrush(icon, radius, size);
-                if (plate is not null) dc.DrawRectangle(plate, null, new Rect(0, 0, size, size));
-
-                // 有底板时内容缩进去一点；没有底板就铺满（方图标不留白边）
-                double inner = size * ContentRatio;
                 // 铺满：取两轴里更"满"的那个比例，长条图居中裁切，不留白边
-                double scale = Math.Max(inner / icon.Width, inner / icon.Height);
+                double scale = Math.Max(size / icon.Width, size / icon.Height);
                 double w = icon.Width * scale, h = icon.Height * scale;
                 dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
 
