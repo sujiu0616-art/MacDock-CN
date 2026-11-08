@@ -32,8 +32,12 @@ internal static class IconArt
         try
         {
             double radius = size * CornerRatio;
-            var cornerAlpha = CornerAlpha(icon);
-            bool needsPlate = cornerAlpha < 0.35;
+            // 用"不透明像素占比"判断，而不是四角 alpha：
+            // 自带圆角的方形图标（VSCode / 抖音 / 微信）四角同样是透明的，
+            // 拿四角判断会把它误认成"图形图标"，垫上底板再缩 78% —— 就多出一圈黑边。
+            // 占比就没这个问题：方形≈1.0，圆形≈0.785，透明图形更低。
+            double coverage = OpaqueCoverage(icon);
+            bool needsPlate = coverage < 0.88;
 
             var visual = new DrawingVisual();
             using (var dc = visual.RenderOpen())
@@ -68,6 +72,36 @@ internal static class IconArt
         }
     }
 
+    /// <summary>
+    /// 不透明像素占整幅的比例。方形图标（哪怕自带圆角）≈1.0，
+    /// 圆形图标 ≈ π/4 = 0.785，透明背景的图形更低。
+    /// 用它区分"本来就该铺满的方形图标"和"需要垫底板的图形图标"。
+    /// </summary>
+    static double OpaqueCoverage(ImageSource icon)
+    {
+        try
+        {
+            var bmp = ToBgra(icon);
+            if (bmp is null) return 1;
+            int w = bmp.PixelWidth, h = bmp.PixelHeight;
+            int stride = w * 4;
+            var px = new byte[stride * h];
+            bmp.CopyPixels(px, stride, 0);
+
+            long opaque = 0, total = 0;
+            // 每 2 像素采一个点，250x250 的图约 1.5 万次，够用且快
+            for (int y = 0; y < h; y += 2)
+            {
+                for (int x = 0; x < w; x += 2)
+                {
+                    if (px[y * stride + x * 4 + 3] > 40) opaque++;
+                    total++;
+                }
+            }
+            return total == 0 ? 1 : opaque / (double)total;
+        }
+        catch { return 1; }
+    }
     /// <summary>四角采样出来的平均不透明度（0..1）。带满底色板的图标接近 1，纯图形图标接近 0。</summary>
     static double CornerAlpha(ImageSource icon)
     {
