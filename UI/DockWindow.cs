@@ -193,6 +193,7 @@ internal sealed class DockWindow : Window
     double _magnify;        // 0 rest .. 1 magnified
     double _hide;           // 0 shown .. 1 hidden
     bool _hideRequested;
+    bool _everHovered;      // 鼠标真正碰过 Dock（区别于启动滑入动画）
     bool _lockOpen;         // 桌面上被手动呼出过 → 保持展开，直到出现窗口
     bool _animating;
     double _lastTick;
@@ -944,13 +945,18 @@ internal sealed class DockWindow : Window
         var fg = GetForegroundWindow();
         IntPtr fgRoot = fg == IntPtr.Zero ? IntPtr.Zero : GetAncestor(fg, 2 /* GA_ROOT */);
         string fgClass = fgRoot == IntPtr.Zero ? "" : GetClassName(fgRoot);
-        // Win+D 之后前台实测是 Shell_TrayWnd（任务栏自己），不是 Progman/WorkerW
+        // Win+D 之后前台实测是 Shell_TrayWnd（任务栏自己）；
+        // Win11 的桌面宿主是 XamlExplorerHostIslandWindow_WASDK，不是老式的 Progman/WorkerW。
         onDesktop = fg == IntPtr.Zero
             || fgClass is "Progman" or "WorkerW" or "SHELLDLL_DefView"
-                       or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
+                       or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
+                       or "XamlExplorerHostIslandWindow_WASDK";
 
-        if (!onDesktop) _lockOpen = false;
-        else if (!_hideRequested) _lockOpen = true;
+        // 锁定条件必须带 _everHovered：启动时 SlideInAtStartup 会把 _hideRequested 置成
+        // false（要播滑入动画），只看它的话一开机就把 Dock 锁成常驻、再也不收起。
+        if (_hovered) _everHovered = true;
+        if (!onDesktop) { _lockOpen = false; _everHovered = false; }
+        else if (_everHovered && !_hideRequested) _lockOpen = true;
 
         double hideTarget = _hideRequested && !bouncing && !_lockOpen ? 1 : 0;
         _hide = Approach(_hide, hideTarget, dt, 0.065);
