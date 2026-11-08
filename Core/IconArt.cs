@@ -29,6 +29,9 @@ internal static class IconArt
     /// </summary>
     const double ContentRatio = 1.0;
 
+    /// <summary>底板的不透明度。0xFF 是实心，图标坐在一块实色板上会显闷。</summary>
+    const byte PlateAlpha = 0xC0;
+
     // 176 足够：Dock 图标放大到最大也只有 76 DIU（150% 下 114px），256 是 2.2 倍过采样、每张多占 150KB。
     public static ImageSource? Squircle(ImageSource? icon, int size = 0)
     {
@@ -175,9 +178,9 @@ internal static class IconArt
             Color plate = lum switch
             {
                 // 亮图标 → 深底
-                > 0.72 => Color.FromArgb(0xFF, 0x2A, 0x2A, 0x30),
+                > 0.72 => Color.FromArgb(PlateAlpha, 0x2A, 0x2A, 0x30),
                 // 暗图标 → 浅底
-                < 0.28 => Color.FromArgb(0xFF, 0xE4, 0xE4, 0xE8),
+                < 0.28 => Color.FromArgb(PlateAlpha, 0xE4, 0xE4, 0xE8),
                 // 中间调 → 同色系压暗一点，保留图标的气质
                 _ => Blend(ar, ag, ab, 0.32),
             };
