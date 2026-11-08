@@ -5,14 +5,25 @@ using System.Windows.Media.Imaging;
 namespace MacDock.Core;
 
 /// <summary>
-/// 图标美术：统一成 macOS 那种圆角方块，以及画一个真正的"启动台"图标。
+/// 图标美术：把 Windows 上千奇百怪的图标统一成 macOS Dock 那套外观。
 ///
-/// Windows 的图标有方有圆、有带透明边的，直接摆一排大小参差；macOS 的 Dock 里每个图标都是同一套
-/// squircle（超椭圆圆角，约 22% 半径），所以这里统一裁一次。裁切在 256 px 上做，缩到 56 DIU 时不会糊。
+/// Windows 图标有方有圆、大多还是**透明背景 + 一个图形**（Chrome 是彩色圆、DeepSeek 是白色圆）。
+/// 只做圆角裁切的话，透明区域依旧透明，一排看过去还是"有的圆有的方"。
+///
+/// 所以按 Apple HIG 的做法补两步：
+///   1. 量四角的 alpha —— 透得厉害就说明这是"图形图标"，需要垫一层底板
+///   2. 底板颜色取图标自身的平均色，再按亮度差拉开对比，保证白图/黑图都不糊
+/// 有底板的图标内容缩到 78%（HIG: 图标填充约 80% 画布），没底板的老实铺满。
+/// 最后统一裁 22.5% 圆角的方块。
 /// </summary>
 internal static class IconArt
 {
-    /// <summary>统一圆角：把任意图标裁成圆角方块；失败就原样返回，绝不因为美术处理丢了图标。</summary>
+    /// <summary>圆角半径占边长的比例（macOS 的 squircle 约 22.4%）。</summary>
+    const double CornerRatio = 0.225;
+
+    /// <summary>内容在底板上的填充比例（Apple HIG: 约 80%）。</summary>
+    const double ContentRatio = 0.78;
+
     // 176 足够：Dock 图标放大到最大也只有 76 DIU（150% 下 114px），256 是 2.2 倍过采样、每张多占 150KB。
     public static ImageSource? Squircle(ImageSource? icon, int size = 0)
     {
@@ -20,16 +31,29 @@ internal static class IconArt
         if (size <= 0) size = ShellItems.IconPixels;
         try
         {
+            double radius = size * CornerRatio;
+            var cornerAlpha = CornerAlpha(icon);
+            bool needsPlate = cornerAlpha < 0.35;
+
             var visual = new DrawingVisual();
             using (var dc = visual.RenderOpen())
             {
-                double radius = size * 0.225;              // macOS 的 22.37%
                 var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
                 dc.PushClip(clip);
-                // 原图按"填满"摆放：方图标铺满，长条图标居中裁切，缩小时不会留白边
-                double scale = Math.Max(size / icon.Width, size / icon.Height);
+
+                if (needsPlate)
+                {
+                    var plate = PlateBrush(icon, radius, size);
+                    if (plate is not null) dc.DrawRectangle(plate, null, new Rect(0, 0, size, size));
+                }
+
+                // 有底板时内容缩进去一点；没有底板就铺满（方图标不留白边）
+                double inner = size * (needsPlate ? ContentRatio : 1.0);
+                double scale = Math.Max(inner / icon.Width, inner / icon.Height);
+                if (needsPlate) scale = Math.Min(inner / icon.Width, inner / icon.Height);
                 double w = icon.Width * scale, h = icon.Height * scale;
                 dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
+
                 dc.Pop();
             }
             var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
@@ -44,49 +68,145 @@ internal static class IconArt
         }
     }
 
+    /// <summary>四角采样出来的平均不透明度（0..1）。带满底色板的图标接近 1，纯图形图标接近 0。</summary>
+    static double CornerAlpha(ImageSource icon)
+    {
+        try
+        {
+            var bmp = ToBgra(icon);
+            if (bmp is null) return 1;
+            int w = bmp.PixelWidth, h = bmp.PixelHeight;
+            int stride = w * 4;
+            var px = new byte[stride * h];
+            bmp.CopyPixels(px, stride, 0);
+
+            // 四个 12% 的角，每个角取 3x3 采样
+            int box = Math.Max(2, (int)(Math.Min(w, h) * 0.12));
+            long sum = 0; int n = 0;
+            foreach (var (ox, oy) in new[] { (0, 0), (w - box, 0), (0, h - box), (w - box, h - box) })
+            {
+                for (int y = oy; y < oy + box; y += Math.Max(1, box / 3))
+                {
+                    for (int x = ox; x < ox + box; x += Math.Max(1, box / 3))
+                    {
+                        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+                        sum += px[y * stride + x * 4 + 3];
+                        n++;
+                    }
+                }
+            }
+            return n == 0 ? 1 : sum / (double)n / 255.0;
+        }
+        catch { return 1; }
+    }
+
+    /// <summary>
+    /// 底板颜色：取图标中心区域的平均色，再按亮度拉开对比 ——
+    /// 图标偏白就垫深色，偏黑就垫浅色，中间调就垫同色系的柔化版本。
+    /// </summary>
+    static Brush? PlateBrush(ImageSource icon, double radius, int size)
+    {
+        try
+        {
+            var bmp = ToBgra(icon);
+            if (bmp is null) return null;
+            int w = bmp.PixelWidth, h = bmp.PixelHeight;
+            int stride = w * 4;
+            var px = new byte[stride * h];
+            bmp.CopyPixels(px, stride, 0);
+
+            // 中心 50% 区域，只统计不透明的像素
+            int x0 = w / 4, x1 = w * 3 / 4, y0 = h / 4, y1 = h * 3 / 4;
+            long r = 0, g = 0, b = 0; int n = 0;
+            for (int y = y0; y < y1; y += 2)
+            {
+                for (int x = x0; x < x1; x += 2)
+                {
+                    int i = y * stride + x * 4;
+                    if (px[i + 3] < 160) continue;
+                    b += px[i]; g += px[i + 1]; r += px[i + 2]; n++;
+                }
+            }
+            if (n == 0) return null;
+
+            byte ar = (byte)(r / n), ag = (byte)(g / n), ab = (byte)(b / n);
+            // 亮度（Rec.709）
+            double lum = (0.2126 * ar + 0.7152 * ag + 0.0722 * ab) / 255.0;
+
+            Color plate = lum switch
+            {
+                // 亮图标 → 深底
+                > 0.72 => Color.FromArgb(0xFF, 0x2A, 0x2A, 0x30),
+                // 暗图标 → 浅底
+                < 0.28 => Color.FromArgb(0xFF, 0xE4, 0xE4, 0xE8),
+                // 中间调 → 同色系压暗一点，保留图标的气质
+                _ => Blend(ar, ag, ab, 0.32),
+            };
+
+            return new SolidColorBrush(plate);
+        }
+        catch { return null; }
+    }
+
+    /// <summary>把颜色压暗（factor 越小越暗），用作中间调图标的底板。</summary>
+    static Color Blend(byte r, byte g, byte b, double factor) =>
+        Color.FromArgb(0xFF,
+            (byte)Math.Clamp(r * factor + 18, 0, 255),
+            (byte)Math.Clamp(g * factor + 18, 0, 255),
+            (byte)Math.Clamp(b * factor + 18, 0, 255));
+
+    static BitmapSource? ToBgra(ImageSource icon)
+    {
+        BitmapSource? bmp = icon switch
+        {
+            BitmapSource b => b,
+            DrawingImage di when di.Drawing is DrawingGroup dg => null,
+            _ => null,
+        };
+        if (bmp is null) return null;
+        if (bmp.Format != PixelFormats.Bgra32 && bmp.Format != PixelFormats.Pbgra32)
+            bmp = new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0);
+        return bmp;
+    }
+
     static BitmapSource? _launchpad;
 
     /// <summary>
     /// 启动台的图标：macOS 的 Launchpad 是一块浅银灰的圆角方块，里面 3×3 个更亮的圆角小格。
-    /// 原来这里是 Windows 徽标（左键已经开启动台了，图标还画成开始按钮会让人误会）。
     /// </summary>
     public static BitmapSource Launchpad
     {
         get
         {
             if (_launchpad is not null) return _launchpad;
-            const int size = 256;
-            double radius = size * 0.225;
+            const int size = 176;
             var visual = new DrawingVisual();
             using (var dc = visual.RenderOpen())
             {
-                var body = new LinearGradientBrush(
-                    Color.FromRgb(0xF7, 0xF8, 0xFA), Color.FromRgb(0xD3, 0xD7, 0xDF), new Point(0, 0), new Point(0, 1));
-                dc.DrawRoundedRectangle(body, null, new Rect(0, 0, size, size), radius, radius);
+                double radius = size * CornerRatio;
+                var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
+                dc.PushClip(clip);
+                dc.DrawRectangle(new LinearGradientBrush(
+                    Color.FromRgb(0xE8, 0xE9, 0xEE), Color.FromRgb(0xC9, 0xCB, 0xD4), 90), null,
+                    new Rect(0, 0, size, size));
 
-                // 上缘高光，和 Dock 玻璃的观感对齐
-                var rim = new Pen(new SolidColorBrush(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF)), 3);
-                dc.DrawRoundedRectangle(null, rim, new Rect(1.5, 1.5, size - 3, size - 3), radius - 1.5, radius - 1.5);
-
-                double cell = size * 0.155, gap = size * 0.055;
-                double span = cell * 3 + gap * 2;
-                double first = (size - span) / 2;
-                var cellBrush = new LinearGradientBrush(
-                    Color.FromRgb(0x8E, 0x93, 0x9E), Color.FromRgb(0x6E, 0x73, 0x7D), new Point(0, 0), new Point(0, 1));
-                for (int row = 0; row < 3; row++)
+                double cell = size * 0.2, gap = size * 0.075;
+                double start = (size - (cell * 3 + gap * 2)) / 2;
+                for (int r = 0; r < 3; r++)
                 {
-                    for (int col = 0; col < 3; col++)
+                    for (int c = 0; c < 3; c++)
                     {
-                        double x = first + col * (cell + gap), y = first + row * (cell + gap);
-                        dc.DrawRoundedRectangle(cellBrush, null, new Rect(x, y, cell, cell), cell * 0.28, cell * 0.28);
+                        var rr = new Rect(start + c * (cell + gap), start + r * (cell + gap), cell, cell);
+                        dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0xDD, 0xFF, 0xFF, 0xFF)),
+                            null, rr, cell * 0.28, cell * 0.28);
                     }
                 }
+                dc.Pop();
             }
             var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(visual);
             bitmap.Freeze();
-            _launchpad = bitmap;
-            return bitmap;
+            return _launchpad = bitmap;
         }
     }
 }
