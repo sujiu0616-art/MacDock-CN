@@ -21,8 +21,13 @@ internal static class IconArt
     /// <summary>圆角半径占边长的比例（macOS 的 squircle 约 22.4%）。</summary>
     const double CornerRatio = 0.225;
 
-    /// <summary>内容在底板上的填充比例（Apple HIG: 约 80%）。</summary>
-    const double ContentRatio = 0.78;
+    /// <summary>
+    /// 内容在底板上的填充比例。
+    /// 这里**不再缩进**：Apple HIG 那个 80% 说的是"画图标时预留边距"（设计侧），
+    /// 后处理再缩一次等于双层留白，底板就显得又粗又空（用户："黑边多、占比不和谐"）。
+    /// 底板只负责把透明区域填上颜色，图标本身按原始比例铺满。
+    /// </summary>
+    const double ContentRatio = 1.0;
 
     // 176 足够：Dock 图标放大到最大也只有 76 DIU（150% 下 114px），256 是 2.2 倍过采样、每张多占 150KB。
     public static ImageSource? Squircle(ImageSource? icon, int size = 0)
@@ -52,9 +57,9 @@ internal static class IconArt
                 }
 
                 // 有底板时内容缩进去一点；没有底板就铺满（方图标不留白边）
-                double inner = size * (needsPlate ? ContentRatio : 1.0);
+                double inner = size * ContentRatio;
+                // 铺满：取两轴里更"满"的那个比例，长条图居中裁切，不留白边
                 double scale = Math.Max(inner / icon.Width, inner / icon.Height);
-                if (needsPlate) scale = Math.Min(inner / icon.Width, inner / icon.Height);
                 double w = icon.Width * scale, h = icon.Height * scale;
                 dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
 
