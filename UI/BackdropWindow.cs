@@ -89,9 +89,9 @@ internal sealed class BackdropWindow : Window
         double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
         double radius = _radiusPx / (scale <= 0 ? 1 : scale);
         var rect = new Rect(0, 0, ActualWidth, ActualHeight);
-        // 回到圆弧。超椭圆（n=5）在同样的半径下视觉上明显更"方"，
-        // 放到 44 DIP 高的板子上反而像直接切了角（用户："成方的了"）。
-        _tint.Clip = radius > 0.5 ? new RectangleGeometry(rect, radius, radius) : null;
+        // Apple 的连续圆角（PaintCode 逆向的固定贝塞尔系数，等价于 CALayerCornerCurve.continuous）。
+        // 上一版用参数方程采样超椭圆是错的近似 —— 形状会偏方。
+        _tint.Clip = radius > 0.5 ? Squircle.Create(rect, radius) : null;
     }
 
     public void ApplyTheme()

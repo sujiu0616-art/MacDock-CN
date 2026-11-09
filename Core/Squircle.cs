@@ -4,82 +4,87 @@ using System.Windows.Media;
 namespace MacDock.Core;
 
 /// <summary>
-/// Apple 风格的超椭圆圆角（squircle）。
+/// Apple 的连续圆角（continuous corner / squircle）。
 ///
-/// WPF 的 <c>RectangleGeometry(rect, rx, ry)</c> 画的是**圆弧**：半径对，但曲率在
-/// 直边与圆角的交界处是突变的，所以看上去"有点鼓、不像 Apple"。
-/// Apple 的图标和面板用的是超椭圆 <c>|x/a|^n + |y/b|^n = 1</c>，经验值 n ≈ 5
-/// （Figma 的 cornerSmoothing = 0.6 对应的也是这个形状）。
+/// **不是参数方程采样的超椭圆**（我上一版那么写过，形状看着更方，是错的近似）。
+/// 真身是 PaintCode 从 iOS 7 的 UIBezierPath 里逆向出来的固定贝塞尔系数，
+/// 后被确认与 iOS 13 的 <c>CALayerCornerCurve.continuous</c> 输出一致：
 ///
-/// 这里按参数方程逐点采样，每角 steps 段折线 —— 在 1000px 级别的板子上，
-/// 12 段已经看不出多边形感，而且比手写 8 段贝塞尔更好调。
+///   半径上限 = min(w, h) / 2 / 1.52866483
+///   所有控制点坐标都是「系数 × 上限半径」，相对四个角展开
+///
+/// 常数 1.52866483 是这套曲线的核心 —— 换成别的值曲线就散了。
+/// Apple 平台上连续圆角**只有半径一个参数**，没有 Figma 那种 smoothing 滑杆。
+///
+/// 参考：
+///   https://www.paintcodeapp.com/news/code-for-ios-7-rounded-rectangles
+///   https://stackoverflow.com/revisions/1f6bec6f-0052-45b8-a4ce-64fa8cc6aa69/view-source
 /// </summary>
 internal static class Squircle
 {
-    /// <summary>Apple 用的经验指数，越大越"方"。</summary>
-    public const double N = 5.0;
+    /// <summary>Apple 连续圆角的归一化系数：半径上限 = 短边 / 2 / 这个值。</summary>
+    public const double K = 1.52866483;
 
-    /// <summary>生成圆角矩形的超椭圆轮廓。radius 会被夹到短边的一半以内。</summary>
-    public static Geometry Create(Rect r, double radius, int stepsPerCorner = 12)
+    public static Geometry Create(Rect rect, double radius)
     {
-        double x0 = r.Left, y0 = r.Top, x1 = r.Right, y1 = r.Bottom;
-        double rr = Math.Clamp(radius, 0, Math.Min(r.Width, r.Height) / 2);
-        double e = 2.0 / N;   // 0.4
+        double limit = Math.Min(rect.Width, rect.Height) / 2 / K;
+        double r = Math.Clamp(radius, 0, limit);
 
         var geo = new StreamGeometry { FillRule = FillRule.Nonzero };
         using (var ctx = geo.Open())
         {
-            if (rr <= 0.5)
+            Point TL(double x, double y) => new(rect.X + x * r, rect.Y + y * r);
+            Point TR(double x, double y) => new(rect.Right - x * r, rect.Y + y * r);
+            Point BR(double x, double y) => new(rect.Right - x * r, rect.Bottom - y * r);
+            Point BL(double x, double y) => new(rect.X + x * r, rect.Bottom - y * r);
+
+            if (r <= 0.5)
             {
-                ctx.BeginFigure(new Point(x0, y0), true, true);
-                ctx.LineTo(new Point(x1, y0), true, false);
-                ctx.LineTo(new Point(x1, y1), true, false);
-                ctx.LineTo(new Point(x0, y1), true, false);
+                ctx.BeginFigure(new Point(rect.X, rect.Y), true, true);
+                ctx.LineTo(new Point(rect.Right, rect.Y), true, false);
+                ctx.LineTo(new Point(rect.Right, rect.Bottom), true, false);
+                ctx.LineTo(new Point(rect.X, rect.Bottom), true, false);
+                geo.Freeze();
+                return geo;
             }
-            else
-            {
-                // 顺时针：上边 → 右上角 → 右边 → 右下角 → 下边 → 左下角 → 左边 → 左上角
-                ctx.BeginFigure(new Point(x0 + rr, y0), true, true);
-                ctx.LineTo(new Point(x1 - rr, y0), true, false);
 
-                for (int i = 1; i <= stepsPerCorner; i++)
-                {
-                    double t = Math.PI / 2 * i / stepsPerCorner;
-                    ctx.LineTo(new Point(
-                        x1 - rr + rr * Math.Pow(Math.Sin(t), e),
-                        y0 + rr - rr * Math.Pow(Math.Cos(t), e)), true, false);
-                }
+            ctx.BeginFigure(TL(1.52866483, 0.00000000), true, true);
 
-                ctx.LineTo(new Point(x1, y1 - rr), true, false);
+            // 上边
+            ctx.LineTo(TR(1.52866471, 0.00000000), true, false);
 
-                for (int i = 1; i <= stepsPerCorner; i++)
-                {
-                    double t = Math.PI / 2 * i / stepsPerCorner;
-                    ctx.LineTo(new Point(
-                        x1 - rr + rr * Math.Pow(Math.Cos(t), e),
-                        y1 - rr + rr * Math.Pow(Math.Sin(t), e)), true, false);
-                }
+            // 右上角
+            ctx.BezierTo(TR(1.08849323, 0.00000000), TR(0.86840689, 0.00000000), TR(0.66993427, 0.06549600), true, false);
+            ctx.LineTo(TR(0.63149399, 0.07491100), true, false);
+            ctx.BezierTo(TR(0.37282392, 0.16905899), TR(0.16906013, 0.37282401), TR(0.07491176, 0.63149399), true, false);
+            ctx.BezierTo(TR(0.00000000, 0.86840701), TR(0.00000000, 1.08849299), TR(0.00000000, 1.52866483), true, false);
 
-                ctx.LineTo(new Point(x0 + rr, y1), true, false);
+            // 右边
+            ctx.LineTo(BR(0.00000000, 1.52866471), true, false);
 
-                for (int i = 1; i <= stepsPerCorner; i++)
-                {
-                    double t = Math.PI / 2 * i / stepsPerCorner;
-                    ctx.LineTo(new Point(
-                        x0 + rr - rr * Math.Pow(Math.Sin(t), e),
-                        y1 - rr + rr * Math.Pow(Math.Cos(t), e)), true, false);
-                }
+            // 右下角
+            ctx.BezierTo(BR(0.00000000, 1.08849323), BR(0.00000000, 0.86840689), BR(0.06549569, 0.66993493), true, false);
+            ctx.LineTo(BR(0.07491111, 0.63149399), true, false);
+            ctx.BezierTo(BR(0.16905883, 0.37282392), BR(0.37282392, 0.16905883), BR(0.63149399, 0.07491111), true, false);
+            ctx.BezierTo(BR(0.86840689, 0.00000000), BR(1.08849323, 0.00000000), BR(1.52866471, 0.00000000), true, false);
 
-                ctx.LineTo(new Point(x0, y0 + rr), true, false);
+            // 下边
+            ctx.LineTo(BL(1.52866483, 0.00000000), true, false);
 
-                for (int i = 1; i <= stepsPerCorner; i++)
-                {
-                    double t = Math.PI / 2 * i / stepsPerCorner;
-                    ctx.LineTo(new Point(
-                        x0 + rr - rr * Math.Pow(Math.Cos(t), e),
-                        y0 + rr - rr * Math.Pow(Math.Sin(t), e)), true, false);
-                }
-            }
+            // 左下角
+            ctx.BezierTo(BL(1.08849299, 0.00000000), BL(0.86840701, 0.00000000), BL(0.66993397, 0.06549569), true, false);
+            ctx.LineTo(BL(0.63149399, 0.07491111), true, false);
+            ctx.BezierTo(BL(0.37282401, 0.16905883), BL(0.16906001, 0.37282392), BL(0.07491100, 0.63149399), true, false);
+            ctx.BezierTo(BL(0.00000000, 0.86840689), BL(0.00000000, 1.08849323), BL(0.00000000, 1.52866471), true, false);
+
+            // 左边
+            ctx.LineTo(TL(0.00000000, 1.52866483), true, false);
+
+            // 左上角
+            ctx.BezierTo(TL(0.00000000, 1.08849299), TL(0.00000000, 0.86840701), TL(0.06549600, 0.66993397), true, false);
+            ctx.LineTo(TL(0.07491100, 0.63149399), true, false);
+            ctx.BezierTo(TL(0.16906001, 0.37282401), TL(0.37282401, 0.16906001), TL(0.63149399, 0.07491100), true, false);
+            ctx.BezierTo(TL(0.86840701, 0.00000000), TL(1.08849299, 0.00000000), TL(1.52866483, 0.00000000), true, false);
         }
         geo.Freeze();
         return geo;
