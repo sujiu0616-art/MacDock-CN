@@ -2795,6 +2795,10 @@ internal sealed class DockWindow : Window
             if (OemNoise.Contains(owner)) return false;
             if (owner is "explorer" or "ShellExperienceHost" or "StartMenuExperienceHost"
                 or "SearchHost" or "SearchApp" or "ShellHost" or "LockApp" or "TextInputHost") return false;
+            // 截图/录屏工具会铺一层全屏覆盖窗（Win11 的截图工具是 XamlWindow，标题"截图工具覆盖"）。
+            // 那不是"在全屏看内容"，把它判成全屏会让 Dock 一截图就消失。
+            if (owner is "SnippingTool" or "ScreenSketch" or "ScreenClippingHost"
+                or "SnipAndSketch" or "GameBar" or "GameBarFTServer") return false;
         }
         catch (Exception) { }
 
