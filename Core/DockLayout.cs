@@ -14,7 +14,12 @@ internal sealed class DockMetrics(double iconSize, double maxSize, DockEdge edge
     /// <summary>Gap between the screen edge and the dock plate.</summary>
     public double EdgeGap => Math.Round(IconSize * 0.09);
     /// <summary>Plate padding around the icons.</summary>
-    public double Pad => Math.Round(IconSize * 0.06);
+    /// <summary>
+    /// 玻璃板上下（垂直于 Dock 走向的两侧）的内边距。
+    /// 原来是 IconSize * 0.06 ≈ 2px，图标几乎贴着玻璃边缘，板子显得扁而挤；
+    /// 调到 0.18 ≈ 6px，板高 32 + 12 = 44 DIU，上下都有明显的呼吸空间。
+    /// </summary>
+    public double Pad => Math.Round(IconSize * 0.18);
 
     /// <summary>
     /// 玻璃板左右两端的内边距。比上下（<see cref="Pad"/>）宽得多 ——
