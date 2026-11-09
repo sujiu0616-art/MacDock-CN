@@ -37,7 +37,9 @@ internal sealed class DockMetrics(double iconSize, double maxSize, DockEdge edge
     /// Corner radius of the plate: a share of its height (the Dock grows rounder with bigger icons),
     /// within the range macOS stays in so the plate never looks like a pill or a rectangle.
     /// </summary>
-    public double PlateRadius => Math.Clamp(PlateThickness * 0.16, 9, 18);   // 原来 0.26/14~30，太圆
+    // 超椭圆（n=5）在相同半径下看着比圆弧"更方"，所以半径得比圆弧版本给得大一点，
+    // 否则玻璃板就像直接切了直角。0.30 × 44 ≈ 13，比之前的 9 明显圆润。
+    public double PlateRadius => Math.Clamp(PlateThickness * 0.30, 12, 26);
     public double DotSize => Math.Max(3, Math.Round(IconSize * 0.085));
     /// <summary>Highest an icon can reach: magnified, or resting and bouncing.</summary>
     public double TallestIcon => Math.Max(MaxSize, IconSize * 1.7);
