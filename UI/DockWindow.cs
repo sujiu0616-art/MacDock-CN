@@ -1195,7 +1195,11 @@ internal sealed class DockWindow : Window
             double growLeft = Edge == DockEdge.Right ? 0 : band;    // 左沿
             double growRight = Edge == DockEdge.Left ? 0 : band;    // 右沿
             var layer = _plateShadows[i];
-            layer.CornerRadius = new CornerRadius(radius + band);
+            // 圆角要跟着"实际最小的扩张量"走，不能一律用 radius + band。
+            // 顶部 Dock 时上方根本不扩（growUp = 0），却按 band 放大圆角，
+            // 四个角就会比板子多出一截弧线 —— 那就是两端看着像多了条灰边的来源。
+            double grow = Math.Min(Math.Min(growLeft, growRight), Math.Min(growUp, growDown));
+            layer.CornerRadius = new CornerRadius(radius + grow);
             layer.Width = rim.Width + growLeft + growRight;
             layer.Height = rim.Height + growUp + growDown;
             Canvas.SetLeft(layer, rim.Left - growLeft);
