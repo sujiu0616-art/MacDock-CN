@@ -192,6 +192,9 @@ internal static class KeyLauncher
 
     static void DispatchLaunchpad()
     {
+        // 记一条：排查"按了没反应"时，看日志里有没有这一行就能分清
+        // 是钩子没收到键（被 Fn 层 / 厂商驱动吃掉），还是收到了但打开失败。
+        Log.Info($"KeyLauncher: launchpad hotkey fired (vk={_boundKey})");
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
         dispatcher?.BeginInvoke(new Action(() =>
         {
