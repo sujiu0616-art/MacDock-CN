@@ -116,7 +116,10 @@ internal sealed class LaunchpadWindow : Window
         // 启动台开在指针所在的那块屏上（mac 也是如此），没有指针就开在主屏。
         _display = GetCursorPos(out var cursor) ? Displays.FromPoint(cursor) : Displays.Primary();
         double workWidth = _display.Work.Width / _display.Scale, workHeight = _display.Work.Height / _display.Scale;
-        _fit = Math.Min(1, Math.Min(
+        // 0.84：整块栅格再收一档（图标、行距、标签一起小），留白多一点，
+        // 接近 macOS Launchpad 那种"疏"的感觉。
+        const double RestScale = 0.84;
+        _fit = RestScale * Math.Min(1, Math.Min(
             (workWidth - 96) / (LaunchpadModel.Columns * CellWidth),
             (workHeight - 220) / (LaunchpadModel.Rows * CellHeight)));
 
@@ -312,22 +315,16 @@ internal sealed class LaunchpadWindow : Window
         Place();
     }
 
-    /// <summary>铺满当前显示器的工作区，尺寸用物理像素给，免得跟着启动时的 DPI 走偏。</summary>
-    /// <summary>整块屏，只让开顶部那块 Dock（玻璃板底边）。</summary>
+    /// <summary>铺满整块屏幕（含 Dock 那条带），尺寸用物理像素给，免得跟着启动时的 DPI 走偏。</summary>
     RECT ScreenRect()
     {
         var bounds = _display.Bounds;
-        // 顶部让开**整块 Dock**，不是只让开 26。
-        // 原来只让 26，而 Dock 是 EdgeGap 8 + 玻璃板 44 = 52 DIU，
-        // 露出来的那 26px 正好把 Dock 图标裁掉一半（截图里顶部那排半个图标就是这么来的）。
-        var settings = DockConfig.LoadOrCreate().Settings;
-        var metrics = new DockMetrics(settings.IconSize, settings.MagnifiedSize, settings.Edge);
-        double dockBottom = metrics.EdgeGap + metrics.PlateThickness + 4;   // 再留 4 给阴影
-        int top = (int)Math.Round(dockBottom * _display.Scale);
+        // 全屏：从屏幕最顶到最底。Dock 在启动台打开时本来就收起（_launchpadOpen），
+        // 不需要为它让位 —— 之前让开半截反而把 Dock 图标切在中间。
         return new RECT
         {
             Left = bounds.Left,
-            Top = bounds.Top + top,
+            Top = bounds.Top,
             Right = bounds.Right,
             Bottom = bounds.Bottom,
         };
