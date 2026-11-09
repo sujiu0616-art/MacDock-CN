@@ -1202,13 +1202,14 @@ internal sealed class DockWindow : Window
             Canvas.SetTop(layer, rim.Top - growUp);
         }
 
-        // 内沿高光：与外沿等高光平行，往里 2px、左右各缩 2px（圆角处不打架）
-        if (Edge == DockEdge.Bottom)
+        // 内沿厚度层：和外沿平行、往里 2px 的一条更淡的线。
+        // 原来只给 DockEdge.Bottom 做了，顶部 Dock 完全没有 —— 一条 1px 线撑不起玻璃感。
+        if (Edge is DockEdge.Bottom or DockEdge.Top)
         {
             _plateInnerSheen.Width = Math.Max(0, rim.Width - 2 * (radius * 0.55) - 8);
             _plateInnerSheen.Height = 1;
             Canvas.SetLeft(_plateInnerSheen, rim.Left + radius * 0.55 + 4);
-            Canvas.SetTop(_plateInnerSheen, rim.Top + 2);
+            Canvas.SetTop(_plateInnerSheen, Edge == DockEdge.Bottom ? rim.Top + 2 : rim.Bottom - 3);
         }
         else
         {
@@ -3264,19 +3265,28 @@ internal sealed class DockWindow : Window
         // The plate: white 12% rim in the dark, black 22% rim in the light (the glass is bright there).
         // 浅色主题的玻璃是亮的：描边只要"存在的暗示"，0x38 会变成一条显眼的深蓝描边
         _plateRim.BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x2C, 0x00, 0x00, 0x00));
+        // 外沿高光：原来是一段"0.12~0.88 全亮"的水平渐变，配上 1px 的线宽，
+        // 看起来就是贴了一条白胶带、两端骤然消失（用户说的"两边很假"）。
+        // 改成两端缓慢衰减的钟形：中段最亮，靠近圆角处自然收口。
         var sheen = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
-        byte sheenAlpha = (byte)(dark ? 0x3A : 0x70);
+        byte sheenAlpha = (byte)(dark ? 0x46 : 0x86);
         sheen.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0xFF, 0xFF, 0xFF), 0.00));
-        sheen.GradientStops.Add(new GradientStop(Color.FromArgb(sheenAlpha, 0xFF, 0xFF, 0xFF), 0.12));
-        sheen.GradientStops.Add(new GradientStop(Color.FromArgb(sheenAlpha, 0xFF, 0xFF, 0xFF), 0.88));
+        sheen.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(sheenAlpha * 0.35), 0xFF, 0xFF, 0xFF), 0.06));
+        sheen.GradientStops.Add(new GradientStop(Color.FromArgb(sheenAlpha, 0xFF, 0xFF, 0xFF), 0.25));
+        sheen.GradientStops.Add(new GradientStop(Color.FromArgb(sheenAlpha, 0xFF, 0xFF, 0xFF), 0.75));
+        sheen.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(sheenAlpha * 0.35), 0xFF, 0xFF, 0xFF), 0.94));
         sheen.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0xFF, 0xFF, 0xFF), 1.00));
         sheen.Freeze();
         _plateHighlight.Fill = sheen;
+        // 内沿厚度层：和外沿平行、往里 2px 的一条更淡的线，制造"玻璃有厚度"。
+        // 同样用钟形衰减，别让它也变成一段死白。
         var innerSheen = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
-        byte innerAlpha = (byte)(dark ? 0x1E : 0x2E);
+        byte innerAlpha = (byte)(dark ? 0x22 : 0x34);
         innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0xFF, 0xFF, 0xFF), 0.00));
-        innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb(innerAlpha, 0xFF, 0xFF, 0xFF), 0.18));
-        innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb(innerAlpha, 0xFF, 0xFF, 0xFF), 0.82));
+        innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(innerAlpha * 0.4), 0xFF, 0xFF, 0xFF), 0.10));
+        innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb(innerAlpha, 0xFF, 0xFF, 0xFF), 0.32));
+        innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb(innerAlpha, 0xFF, 0xFF, 0xFF), 0.68));
+        innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(innerAlpha * 0.4), 0xFF, 0xFF, 0xFF), 0.90));
         innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0xFF, 0xFF, 0xFF), 1.00));
         innerSheen.Freeze();
         _plateInnerSheen.Fill = innerSheen;
