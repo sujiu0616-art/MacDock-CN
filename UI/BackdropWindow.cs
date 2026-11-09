@@ -89,7 +89,9 @@ internal sealed class BackdropWindow : Window
         double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
         double radius = _radiusPx / (scale <= 0 ? 1 : scale);
         var rect = new Rect(0, 0, ActualWidth, ActualHeight);
-        _tint.Clip = radius > 0.5 ? new RectangleGeometry(rect, radius, radius) : null;
+        // 用 Apple 的超椭圆（squircle）而不是 RectangleGeometry 的圆弧：
+        // 圆弧的曲率在直边与圆角交界处是突变的，看起来"有点鼓、不像 Apple"。
+        _tint.Clip = radius > 0.5 ? Squircle.Create(rect, radius) : null;
     }
 
     public void ApplyTheme()

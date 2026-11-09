@@ -1182,6 +1182,7 @@ internal sealed class DockWindow : Window
         double radius = Math.Round(_m.PlateRadius * _scale) / _scale;
 
         _plateRim.CornerRadius = new CornerRadius(radius);
+        _plateRim.Clip = Squircle.Create(new Rect(0, 0, rim.Width, rim.Height), radius);
         _plateRim.Width = rim.Width;
         _plateRim.Height = rim.Height;
         Canvas.SetLeft(_plateRim, rim.Left);
