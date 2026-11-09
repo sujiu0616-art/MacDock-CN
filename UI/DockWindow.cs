@@ -251,7 +251,9 @@ internal sealed class DockWindow : Window
         _canvas.Children.Add(_label);
         foreach (var itemConfig in config.Items) _pinned.Add(new DockItem(itemConfig));
         foreach (var folderConfig in config.Folders) _folders.Add(new DockItem(folderConfig));
-        _folderSeparator.Presence = _folderSeparator.TargetPresence = 1;
+        // 回收站左侧那条线是"文件夹分隔符"：有文件夹时才该出现。
+        // 原来是写死 Presence = 1，哪怕一个文件夹都没有，回收站左边也永远挂着一根白线。
+        _folderSeparator.Presence = _folderSeparator.TargetPresence = _folders.Count > 0 ? 1 : 0;
         RebuildEntries();
         Content = _canvas;
 
