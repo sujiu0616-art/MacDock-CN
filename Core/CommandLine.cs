@@ -61,7 +61,8 @@ internal static class CommandLine
     /// Appends the given files/shortcuts to the pinned list and tells the running dock to reload.
     /// Used by the Explorer context-menu entry ("添加到拓展坞").
     /// </summary>
-    static int AddToDock(IEnumerable<string> paths)
+    /// <summary>把路径加进 Dock 固定项并广播重载。启动台的右键菜单也走这里。</summary>
+    public static int AddToDock(IEnumerable<string> paths)
     {
         var targets = paths
             .Select(p => p.Trim().Trim('"'))

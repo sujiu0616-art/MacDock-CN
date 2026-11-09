@@ -225,25 +225,33 @@ internal static class IconArt
         {
             if (_launchpad is not null) return _launchpad;
             const int size = 176;
+            // 启动台图标比别的图标收一圈（约 86%），四周留白 —— 它是"唤起器"不是应用，
+            // 尺寸小一点既能把功能和普通 app 区分开，也让 3×3 的格子在视觉上不顶到边。
+            const double Inset = 0.07;
+            double pad = size * Inset;
+            double side = size - pad * 2;
+
             var visual = new DrawingVisual();
             using (var dc = visual.RenderOpen())
             {
-                double radius = size * CornerRatio;
-                var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
+                // 底板收进 pad，圆角按缩小后的边长算，保持同样的圆润度
+                double radius = side * CornerRatio;
+                var clip = new RectangleGeometry(new Rect(pad, pad, side, side), radius, radius);
                 dc.PushClip(clip);
                 dc.DrawRectangle(new LinearGradientBrush(
-                    Color.FromRgb(0xE8, 0xE9, 0xEE), Color.FromRgb(0xC9, 0xCB, 0xD4), 90), null,
-                    new Rect(0, 0, size, size));
+                    Color.FromRgb(0xEE, 0xEF, 0xF3), Color.FromRgb(0xD2, 0xD4, 0xDB), 90), null,
+                    new Rect(pad, pad, side, side));
 
-                double cell = size * 0.2, gap = size * 0.075;
-                double start = (size - (cell * 3 + gap * 2)) / 2;
+                // 3×3 小格：占底板宽度的 46%，四周留白更多
+                double cell = side * 0.155, gap = side * 0.085;
+                double start = pad + (side - (cell * 3 + gap * 2)) / 2;
                 for (int r = 0; r < 3; r++)
                 {
                     for (int c = 0; c < 3; c++)
                     {
                         var rr = new Rect(start + c * (cell + gap), start + r * (cell + gap), cell, cell);
-                        dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0xDD, 0xFF, 0xFF, 0xFF)),
-                            null, rr, cell * 0.28, cell * 0.28);
+                        dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF)),
+                            null, rr, cell * 0.3, cell * 0.3);
                     }
                 }
                 dc.Pop();

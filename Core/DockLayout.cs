@@ -14,7 +14,13 @@ internal sealed class DockMetrics(double iconSize, double maxSize, DockEdge edge
     /// <summary>Gap between the screen edge and the dock plate.</summary>
     public double EdgeGap => Math.Round(IconSize * 0.09);
     /// <summary>Plate padding around the icons.</summary>
-    public double Pad => Math.Round(IconSize * 0.06);   // 板高 = 图标 + 2*Pad ≈ 1.12×（更扁；macOS 约 1.12~1.15×）
+    public double Pad => Math.Round(IconSize * 0.06);
+
+    /// <summary>
+    /// 玻璃板左右两端的内边距。比上下（<see cref="Pad"/>）宽得多 ——
+    /// 原来左右用的是同一个 2px，第一个/最后一个图标几乎贴着玻璃边缘，很局促。
+    /// </summary>
+    public double SidePad => Math.Round(IconSize * 0.26);   // 板高 = 图标 + 2*Pad ≈ 1.12×（更扁；macOS 约 1.12~1.15×）
     /// <summary>Space between two resting icons.</summary>
     public double Gap => IconSize * 0.135;   // 图标之间的间距（0.075 -> 0.105 -> 0.135）
     /// <summary>Width of the separator slot between pinned and running apps (the line sits in its middle).</summary>
@@ -26,7 +32,7 @@ internal sealed class DockMetrics(double iconSize, double maxSize, DockEdge edge
     /// Corner radius of the plate: a share of its height (the Dock grows rounder with bigger icons),
     /// within the range macOS stays in so the plate never looks like a pill or a rectangle.
     /// </summary>
-    public double PlateRadius => Math.Clamp(PlateThickness * 0.26, 14, 30);
+    public double PlateRadius => Math.Clamp(PlateThickness * 0.16, 9, 18);   // 原来 0.26/14~30，太圆
     public double DotSize => Math.Max(3, Math.Round(IconSize * 0.085));
     /// <summary>Highest an icon can reach: magnified, or resting and bouncing.</summary>
     public double TallestIcon => Math.Max(MaxSize, IconSize * 1.7);
@@ -82,8 +88,8 @@ internal sealed class DockLayout
         }
         double restLength = Math.Max(s, restTotal - g);
         double restStart = (length - restLength) / 2;
-        RestPlateStart = restStart - m.Pad;
-        RestPlateEnd = restStart + restLength + m.Pad;
+        RestPlateStart = restStart - m.SidePad;
+        RestPlateEnd = restStart + restLength + m.SidePad;
 
         // ── 放大布局：照搬 smoothui 的 Dock 实现（有源码可对照）──
         // https://github.com/educlopez/smoothui/blob/main/packages/smoothui/components/dock/index.tsx
@@ -162,13 +168,13 @@ internal sealed class DockLayout
         // 不越出屏幕：整排一起平移（只在贴边时触发，中间滑动时恒不生效）
         if (n > 0)
         {
-            double left = Starts[0] - m.Pad;
-            double right = Starts[n - 1] + Sizes[n - 1] + m.Pad;
+            double left = Starts[0] - m.SidePad;
+            double right = Starts[n - 1] + Sizes[n - 1] + m.SidePad;
             if (left < 0) { for (int i = 0; i < n; i++) Starts[i] -= left; right -= left; }
             if (right > length) { double d = right - length; for (int i = 0; i < n; i++) Starts[i] -= d; }
         }
-        PlateStart = n > 0 ? Starts[0] - m.Pad : restStart - m.Pad;
-        PlateEnd = n > 0 ? Starts[n - 1] + Sizes[n - 1] + m.Pad : restStart + restLength + m.Pad;
+        PlateStart = n > 0 ? Starts[0] - m.SidePad : restStart - m.SidePad;
+        PlateEnd = n > 0 ? Starts[n - 1] + Sizes[n - 1] + m.SidePad : restStart + restLength + m.SidePad;
     }
 
     /// <summary>抬余弦衰减：指针处为 1，到影响半径处平缓归零。</summary>

@@ -346,6 +346,10 @@ internal sealed class LaunchpadWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        // 启动台一关，挂在它上面的右键菜单也要跟着走，
+        // 否则桌面上会留一个点不掉的浮层（用户报的"启动台关了菜单还在"）。
+        _menu?.Close();
+        _menu = null;
         _cancel.Cancel();
         _cancel.Dispose();
         _tiles.Clear();
@@ -681,6 +685,11 @@ internal sealed class LaunchpadWindow : Window
         // 统一的 macOS 风格弹窗（原来是 WPF ContextMenu，白底直角，和启动台完全不搭）
         var menu = new PopMenu();
         menu.Add(Loc.T("Open"), () => Launch(entry));
+        menu.Add("添加到拓展坞", () =>
+        {
+            CommandLine.AddToDock(new[] { entry.Shortcut });
+            FocusSearch();
+        });
         menu.Add(Loc.T("Show in File Explorer"), () => LaunchpadModel.Reveal(entry));
         _menu = menu;
         menu.Closed += () => { _menu = null; FocusSearch(); };   // 菜单关掉后键盘回到搜索框
