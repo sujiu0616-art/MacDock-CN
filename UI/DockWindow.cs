@@ -1245,11 +1245,10 @@ internal sealed class DockWindow : Window
         if (_hide > 0.99)
         {
             // Hidden: a thin strip on the screen edge brings the dock back.
-            // 唤醒带盖住**整个窗口宽度**，不是只盖住静止时玻璃板那一段。
-            // 之前用 RestPlateStart..RestPlateEnd（Dock 内容居中，左右各空三百多 DIU），
-            // 鼠标推到屏幕顶部中间或两侧时落在带子外面，_hitArea 收不到 MouseMove，
-            // 于是"呼不出来"。窗口本身就是全宽，直接铺满即可。
-            _zone = (0, _length, 0, 2);
+            // 只盖住玻璃板那一段（RestPlateStart..RestPlateEnd），左右两侧的空白不触发 ——
+            // 之前铺满整条顶边，鼠标推到屏幕角落也会把 Dock 拽出来，太吵。
+            // 这一段的宽度 = 图标总宽 + 两侧 SidePad，比内容稍宽，容错够用。
+            _zone = (_layout.RestPlateStart, _layout.RestPlateEnd, 0, 2);
         }
         else
         {
