@@ -313,15 +313,21 @@ internal sealed class LaunchpadWindow : Window
     }
 
     /// <summary>铺满当前显示器的工作区，尺寸用物理像素给，免得跟着启动时的 DPI 走偏。</summary>
-    /// <summary>整块屏，只让开顶部那条菜单栏（Dock 那条带也要盖住）。</summary>
+    /// <summary>整块屏，只让开顶部那块 Dock（玻璃板底边）。</summary>
     RECT ScreenRect()
     {
         var bounds = _display.Bounds;
-        int menuBar = (int)Math.Round(26 * _display.Scale);
+        // 顶部让开**整块 Dock**，不是只让开 26。
+        // 原来只让 26，而 Dock 是 EdgeGap 8 + 玻璃板 44 = 52 DIU，
+        // 露出来的那 26px 正好把 Dock 图标裁掉一半（截图里顶部那排半个图标就是这么来的）。
+        var settings = DockConfig.LoadOrCreate().Settings;
+        var metrics = new DockMetrics(settings.IconSize, settings.MagnifiedSize, settings.Edge);
+        double dockBottom = metrics.EdgeGap + metrics.PlateThickness + 4;   // 再留 4 给阴影
+        int top = (int)Math.Round(dockBottom * _display.Scale);
         return new RECT
         {
             Left = bounds.Left,
-            Top = bounds.Top + menuBar,
+            Top = bounds.Top + top,
             Right = bounds.Right,
             Bottom = bounds.Bottom,
         };
