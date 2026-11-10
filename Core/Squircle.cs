@@ -45,6 +45,10 @@ internal static class Squircle
     /// u 必须归一化到 **e 的实际区间** [1, K]：r 到 half 时 e = 1（胶囊，退化成正圆），
     /// 这时 u 要正好是 0。早前写成 <c>u = e / K</c> 只把 u 压到 0.65，插值出来的 a 会大于 e ——
     /// 起点控制点跑到起点外侧，曲线先外凸再折回，那就是"圆角不自然"的来源。
+    ///
+    /// u = 0 时 a/b 落到 0.96 / 0.82（cuberoot 给的端点值）。实测这两点把角部压成"三段贝塞尔
+    /// 拟合的四分之一圆"：到圆心距离最大偏差 0.0042r（玻璃板 r=19 时约 0.08 DIP），
+    /// 端点精确落在 (0, r)/(r, 0) 上，所以压缩到胶囊时端头不会变形。
     /// </summary>
     static (double e, double a, double b) Axis(double half, double r)
     {
