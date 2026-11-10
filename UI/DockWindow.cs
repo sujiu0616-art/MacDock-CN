@@ -60,11 +60,15 @@ internal sealed class DockWindow : Window
         BorderThickness = new Thickness(PlateShadowBands[index]),
     };
 
-    readonly Border _plateRim = new()
+    // 外沿描边必须**贴着 squircle 轮廓**走。之前用的是 Border + CornerRadius：它画的是四分之一圆弧，
+    // 和玻璃板的连续圆角不是同一条线 —— 过渡段里圆弧提前离开直边，角上就成了"描边先收弯、玻璃还在直走"
+    // 的错位（放大看正是角部那道歪掉的双线）。改成 Path + 同一个 Squircle 几何，两者严丝合缝。
+    readonly System.Windows.Shapes.Path _plateRim = new()
     {
         IsHitTestVisible = false,
         Visibility = Visibility.Collapsed,
-        BorderThickness = new Thickness(1),
+        StrokeThickness = 1,
+        StrokeLineJoin = PenLineJoin.Round,
     };
     // 内沿第二道高光：macOS 的玻璃是"上边厚一点"，只有外沿一条线看起来像贴纸
     readonly Rectangle _plateInnerSheen = new()
@@ -1181,11 +1185,11 @@ internal sealed class DockWindow : Window
         // 玻璃层用的整数像素半径（见 SetGlassRadius），这里对齐到同一栅格，圆角才没有台阶
         double radius = Math.Round(_m.PlateRadius * _scale) / _scale;
 
-        _plateRim.CornerRadius = new CornerRadius(radius);
-        _plateRim.Clip = Squircle.Create(new Rect(0, 0, Math.Max(0, rim.Width), Math.Max(0, rim.Height)), radius);
-
-        _plateRim.Width = rim.Width;
-        _plateRim.Height = rim.Height;
+        // 描边几何与玻璃板同源；0.5px 内缩让 1px 线落在整像素上，线宽正好覆盖 [0,1] 那一列像素。
+        const double rimInset = 0.5;
+        _plateRim.Data = Squircle.Create(
+            new Rect(rimInset, rimInset, Math.Max(0, rim.Width - 2 * rimInset), Math.Max(0, rim.Height - 2 * rimInset)),
+            Math.Max(0, radius - rimInset));
         Canvas.SetLeft(_plateRim, rim.Left);
         Canvas.SetTop(_plateRim, rim.Top);
 
@@ -3295,7 +3299,7 @@ internal sealed class DockWindow : Window
         _labelText.Foreground = new SolidColorBrush(dark ? Color.FromRgb(0xF5, 0xF5, 0xF7) : Color.FromRgb(0x1D, 0x1D, 0x1F));
         // The plate: white 12% rim in the dark, black 22% rim in the light (the glass is bright there).
         // 浅色主题的玻璃是亮的：描边只要"存在的暗示"，0x38 会变成一条显眼的深蓝描边
-        _plateRim.BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x2C, 0x00, 0x00, 0x00));
+        _plateRim.Stroke = new SolidColorBrush(dark ? Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x2C, 0x00, 0x00, 0x00));
         // 外沿高光：原来是一段"0.12~0.88 全亮"的水平渐变，配上 1px 的线宽，
         // 看起来就是贴了一条白胶带、两端骤然消失（用户说的"两边很假"）。
         // 改成两端缓慢衰减的钟形：中段最亮，靠近圆角处自然收口。
