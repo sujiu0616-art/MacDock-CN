@@ -33,50 +33,99 @@ internal static class IconArt
     const byte PlateAlpha = 0xC0;
 
     // 176 足够：Dock 图标放大到最大也只有 76 DIU（150% 下 114px），256 是 2.2 倍过采样、每张多占 150KB。
-    public static ImageSource? Squircle(ImageSource? icon, int size = 0)
+    /// <summary>
+    /// 需要**白色底板**的图标（按 exe 文件名匹配）。
+    /// 这几个是"异形"：VSCode 的斜方块、FlClash/Obsidian 的抽象形状、
+    /// Chrome/Edge/Firefox 的圆形 —— 吸色填满会把它们糊成一块，只能套白底。
+    /// 其余图标（微信/B站/网易云这类本身就是彩色方块的）继续吸自己的边缘色。
+    /// </summary>
+    static readonly HashSet<string> WhitePlateTargets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "code.exe",        // Visual Studio Code
+        "flclash.exe",     // FlClash
+        "obsidian.exe",    // Obsidian
+        "chrome.exe",      // Google Chrome
+        "msedge.exe",      // Microsoft Edge
+        "firefox.exe",     // Firefox
+    };
+
+    /// <summary>白色底板上图标占的边长比例。</summary>
+    const double WhitePlateContent = 0.85;
+
+    /// <param name="hint">图标来源（exe 路径或自定义文件路径），用来判断要不要套白底。</param>
+    public static ImageSource? Squircle(ImageSource? icon, int size = 0, string? hint = null)
     {
         if (icon is null) return null;
         if (size <= 0) size = ShellItems.IconPixels;
         try
         {
-            double radius = size * CornerRatio;
-            // 异形图标统一：先**吸取图标自己的边缘色填满整块画布**，再统一裁圆角。
-            //
-            // 为什么这么做：微信/B站/网易云这类图标本身是彩色方块，但四角是透明或圆的；
-            // 直接裁圆角的话，四角仍然透明，看着还是"圆的"，一排过去不齐。
-            // 先按图标边缘的颜色把画布填满，等于把它的"底板色"延伸到边界，
-            // 再裁圆角就得到"实心方块 + 圆角"。
-            //
-            // 取边缘色而不是平均色：图标中心通常是白色图形（微信的对话气泡），
-            // 平均下来会偏浅，填满后气泡周围一圈浅绿很脏。
-
-            var visual = new DrawingVisual();
-            using (var dc = visual.RenderOpen())
-            {
-                var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
-                dc.PushClip(clip);
-
-                var plate = EdgeColor(icon);
-                if (plate is not null)
-                    dc.DrawRectangle(new SolidColorBrush(plate.Value), null, new Rect(0, 0, size, size));
-
-                // 铺满：取两轴里更"满"的那个比例，长条图居中裁切，不留白边
-                double scale = Math.Max(size / icon.Width, size / icon.Height);
-                double w = icon.Width * scale, h = icon.Height * scale;
-                dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
-
-                dc.Pop();
-            }
-            var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
-            bitmap.Render(visual);
-            bitmap.Freeze();
-            return bitmap;
+            if (WantsWhitePlate(hint)) return AsWhitePlate(icon, size);
+            return AsFilled(icon, size);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Rounding an icon");
             return icon;
         }
+    }
+
+    static bool WantsWhitePlate(string? hint)
+    {
+        if (string.IsNullOrWhiteSpace(hint)) return false;
+        try
+        {
+            var file = System.IO.Path.GetFileName(hint.Trim().Trim('"'));
+            return file.Length > 0 && WhitePlateTargets.Contains(file);
+        }
+        catch { return false; }
+    }
+
+    /// <summary>白色底板：满画布的白色圆角方块，原图标缩到 85% 居中。</summary>
+    static ImageSource AsWhitePlate(ImageSource icon, int size)
+    {
+        double radius = size * CornerRatio;
+        double content = size * WhitePlateContent;
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
+            dc.PushClip(clip);
+            dc.DrawRectangle(Brushes.White, null, new Rect(0, 0, size, size));
+
+            double scale = Math.Min(content / icon.Width, content / icon.Height);
+            double w = icon.Width * scale, h = icon.Height * scale;
+            dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
+            dc.Pop();
+        }
+        var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        bitmap.Freeze();
+        return bitmap;
+    }
+
+    /// <summary>方形图标：吸自己的边缘色填满画布，再裁圆角。</summary>
+    static ImageSource AsFilled(ImageSource icon, int size)
+    {
+        double radius = size * CornerRatio;
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
+            dc.PushClip(clip);
+
+            var plate = EdgeColor(icon);
+            if (plate is not null)
+                dc.DrawRectangle(new SolidColorBrush(plate.Value), null, new Rect(0, 0, size, size));
+
+            double scale = Math.Max(size / icon.Width, size / icon.Height);
+            double w = icon.Width * scale, h = icon.Height * scale;
+            dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
+            dc.Pop();
+        }
+        var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        bitmap.Freeze();
+        return bitmap;
     }
 
     /// <summary>

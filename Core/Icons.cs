@@ -19,7 +19,7 @@ internal static class Icons
         if (string.IsNullOrEmpty(target)) return null;
         if (Cache.TryGetValue(target, out var cached)) return cached;
         var raw = ShellItems.Icon(target);
-        ImageSource? icon = IconArt.Squircle(raw);
+        ImageSource? icon = IconArt.Squircle(raw, 0, target);
 
         if (raw is null) Log.Info($"Icon: shell returned nothing for '{target}'");
         else if (icon is null) Log.Info($"Icon: squircle failed for '{target}' ({raw.PixelWidth}x{raw.PixelHeight})");
@@ -59,7 +59,7 @@ internal static class Icons
         catch (Exception ex) { Log.Info($"Icon: failed to load {full}: {ex.Message}"); }
 
         if (raw is null) { Cache[key] = null; return null; }
-        var icon = IconArt.Squircle(raw);
+        var icon = IconArt.Squircle(raw, 0, full);
         Cache[key] = icon;
         Log.Info($"Icon: custom {Path.GetFileName(full)} -> {icon?.Width ?? 0}x{icon?.Height ?? 0}");
         return icon;

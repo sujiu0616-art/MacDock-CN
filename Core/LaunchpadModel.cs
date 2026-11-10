@@ -367,7 +367,7 @@ internal static class LaunchpadModel
             if (token.IsCancellationRequested) return;
             try
             {
-                entry.Icon = IconArt.Squircle(ShellItems.Icon(entry.Shortcut), 128);
+                entry.Icon = IconArt.Squircle(ShellItems.Icon(entry.Shortcut), 128, entry.Shortcut);
             }
             catch (Exception ex)
             {
