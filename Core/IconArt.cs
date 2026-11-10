@@ -135,6 +135,16 @@ internal static class IconArt
     /// 用边缘而不是整体平均：微信那种图标中心是大片白色气泡，
     /// 整体平均会偏浅，填满之后气泡周围一圈浅绿很脏。
     /// </summary>
+    /// <summary>
+    /// 采样图标"最外圈"的代表色，用来把画布填满。
+    ///
+    /// 取**众数**而不是平均值：图标边缘有抗锯齿和渐变，平均下来会和主体色差一点点，
+    /// 填满之后边缘那一圈能看出色差。众数取的是"最外圈出现最多的那个颜色"，
+    /// 它才是图标主体真正用的底色。
+    ///
+    /// 颜色先量化到 16 级再统计，避免同一片色被浮点误差拆成几十个桶。
+    /// 只收 alpha >= 250 的像素，半透明的抗锯齿边不参与。
+    /// </summary>
     static Color? EdgeColor(ImageSource icon)
     {
         try
@@ -146,29 +156,37 @@ internal static class IconArt
             var px = new byte[stride * h];
             bmp.CopyPixels(px, stride, 0);
 
-            long r = 0, g = 0, b = 0;
-            int n = 0;
+            // 量化后的颜色 -> (计数, 原始 r, g, b 累加)
+            var buckets = new Dictionary<int, (int Count, long R, long G, long B)>();
+
             void Add(int x, int y)
             {
                 int i = y * stride + x * 4;
-                b += px[i]; g += px[i + 1]; r += px[i + 2];
-                n++;
+                if (px[i + 3] < 250) return;          // 只要完全实心的，避开抗锯齿边
+                byte b = px[i], g = px[i + 1], r = px[i + 2];
+                int key = (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4);
+                var cur = buckets.TryGetValue(key, out var v) ? v : (0, 0L, 0L, 0L);
+                buckets[key] = (cur.Item1 + 1, cur.Item2 + r, cur.Item3 + g, cur.Item4 + b);
             }
 
-            // 四条边各自向内扫，找到第一个不透明像素就停（避开抗锯齿的半透明边）
             for (int y = 0; y < h; y += 2)
             {
-                for (int x = 0; x < w / 4; x++) { int i = y * stride + x * 4; if (px[i + 3] >= 200) { Add(x, y); break; } }
-                for (int x = w - 1; x >= w * 3 / 4; x--) { int i = y * stride + x * 4; if (px[i + 3] >= 200) { Add(x, y); break; } }
+                for (int x = 0; x < w / 4; x++) { int i = y * stride + x * 4; if (px[i + 3] >= 250) { Add(x, y); break; } }
+                for (int x = w - 1; x >= w * 3 / 4; x--) { int i = y * stride + x * 4; if (px[i + 3] >= 250) { Add(x, y); break; } }
             }
             for (int x = 0; x < w; x += 2)
             {
-                for (int y = 0; y < h / 4; y++) { int i = y * stride + x * 4; if (px[i + 3] >= 200) { Add(x, y); break; } }
-                for (int y = h - 1; y >= h * 3 / 4; y--) { int i = y * stride + x * 4; if (px[i + 3] >= 200) { Add(x, y); break; } }
+                for (int y = 0; y < h / 4; y++) { int i = y * stride + x * 4; if (px[i + 3] >= 250) { Add(x, y); break; } }
+                for (int y = h - 1; y >= h * 3 / 4; y--) { int i = y * stride + x * 4; if (px[i + 3] >= 250) { Add(x, y); break; } }
             }
 
-            if (n < 8) return null;     // 边缘几乎没有实色：纯图形图标，不填
-            return Color.FromRgb((byte)(r / n), (byte)(g / n), (byte)(b / n));
+            if (buckets.Count == 0) return null;
+            var best = buckets.OrderByDescending(kv => kv.Value.Count).First().Value;
+            if (best.Count < 4) return null;     // 边缘几乎没有稳定的实色：不填
+            return Color.FromRgb(
+                (byte)(best.R / best.Count),
+                (byte)(best.G / best.Count),
+                (byte)(best.B / best.Count));
         }
         catch { return null; }
     }
