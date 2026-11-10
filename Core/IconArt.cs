@@ -64,6 +64,15 @@ internal static class IconArt
         "chrome",          // Google Chrome
         "msedge",          // Microsoft Edge（配置里是 shell:AppsFolder\MSEdge）
         "firefox",         // Firefox
+        // 2026-11-10 用户点名要白底的：
+        "chrome_proxy",    // Gmail —— Windows 上的 Gmail 是 Chrome PWA，目标是 chrome_proxy.exe；
+                           //   其它 Chrome PWA 也走这个 exe，会一起变白底（视觉上不算错）
+        "matlab",          // MATLAB R2024a（D:\matlab\bin\matlab.exe）
+        "canva",           // Canva
+        "wxwork",          // 企业微信
+        "pycharm64",       // PyCharm 2026.1
+        "steam",           // Steam
+        "telegram",        // Telegram
     };
 
     /// <summary>白色底板上图标占的边长比例。</summary>
