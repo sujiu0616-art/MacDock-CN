@@ -90,6 +90,9 @@ internal static class LaunchpadModel
     [
         "uninstall", "卸载", "readme", "read me", "help", "帮助", "website", "官方网站", "official site",
         "repair", "修复", "documentation", "changelog", "release notes", "许可协议", "license agreement",
+        // 动作型：Modify integration with ANSYS / Configure xxx / xxx Maintenance
+        // 这些是"改配置"的入口，不是拿来用的应用
+        "modify", "configure", "configure integration", "maintenance",
         "activate", "deactivate", "激活", "反激活", "updater", "更新程序",
         // 目标是空的 shell 项与安装型助手：解析不出 exe，只能按名字挡
         "file explorer", "control panel", "administrative tools", "run", "runonce",
