@@ -122,6 +122,11 @@ internal static class LaunchpadModel
         "Git CMD",
         "Git GUI",
         "Git Bash",
+        "Visual Studio Installer",
+        "HFSS 15.0 Maintenance",
+        // Office 里不用的组件
+        "OneNote",
+        "PowerPoint",
         "Node.js",
         "Office 语言首选项",
         // LibreOffice 的各模块（本体也一起，用户不要）
@@ -145,9 +150,14 @@ internal static class LaunchpadModel
 
     static bool IsHiddenName(string name) =>
         HiddenNames.Contains(name) || HiddenPattern.IsMatch(name);
-    /// <summary>WSL 发行版给开始菜单塞的应用（"Thunar (Ubuntu-24.04)"）：留着只会把启动台淹掉。</summary>
+    /// <summary>
+    /// WSL 发行版给开始菜单塞的应用：留着只会把启动台淹掉。两种形态都要挡：
+    ///   "Thunar (Ubuntu-24.04)" —— 括号后缀
+    ///   "Ubuntu-24.04"          —— 发行版本身（裸名，原规则漏了）
+    /// </summary>
     static readonly System.Text.RegularExpressions.Regex DistroSuffix = new(
-        @"\s*\((?:ubuntu|debian|kali|fedora|arch|manjaro|opensuse|alpine|almalinux|rocky)[^)]*\)\s*$",
+        @"(?:\s*\((?:ubuntu|debian|kali|fedora|arch|manjaro|opensuse|alpine|almalinux|rocky)[^)]*\)\s*$)" +
+        @"|^(?:ubuntu|debian|kali|fedora|manjaro|opensuse|alpine|almalinux|rocky)(?:[-\s].*)?$",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>用户开始菜单在前、公共开始菜单在后：同名时用户自己那份说了算。</summary>
