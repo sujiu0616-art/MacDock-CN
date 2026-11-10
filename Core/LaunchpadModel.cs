@@ -93,7 +93,7 @@ internal static class LaunchpadModel
         "activate", "deactivate", "激活", "反激活", "updater", "更新程序",
         // 目标是空的 shell 项与安装型助手：解析不出 exe，只能按名字挡
         "file explorer", "control panel", "administrative tools", "run", "runonce",
-        "distiller", "桌面", "此电脑", "打开日志目录",
+        "distiller", "桌面", "此电脑", "主文件夹", "打开日志目录",
     ];
 
     /// <summary>目标文件是这些后缀时不是应用（帮助文档、网页、文档、安装包、系统管理单元）。</summary>
@@ -121,6 +121,7 @@ internal static class LaunchpadModel
         // 命令行
         "Git CMD",
         "Git GUI",
+        "Git Bash",
         "Node.js",
         "Office 语言首选项",
         // LibreOffice 的各模块（本体也一起，用户不要）
