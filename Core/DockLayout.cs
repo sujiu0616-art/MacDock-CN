@@ -40,9 +40,9 @@ internal sealed class DockMetrics(double iconSize, double maxSize, DockEdge edge
     /// </summary>
     // 连续圆角在**相同半径**下比圆弧看着更方（曲率被摊到更长的过渡段上），所以半径要给得比
     // 圆弧版本更大才等效。0.30 那档是圆弧时代的比例，换成 Apple 曲线后就明显偏方。
-    // 0.38 × 50 = 19：此时过渡段还能塞进半个板高（half/r = 1.32），起点曲率只有 1/r 的 4%，
-    // 直边到圆角几乎没有跳变；再往上加就开始"忽然起弯"了 —— 半径不是越大越自然。
-    public double PlateRadius => Math.Clamp(PlateThickness * 0.38, 12, 30);
+    // 0.32 × 50 = 16：正好卡在 half/K = 16.35 —— 过渡段没吃满半个板高，顶部还留半像素直边，
+    // 曲线是完整 squircle（u≈1，曲率从 0 起）；再往上就开始压缩、端头往胶囊走（0.38 用户嫌大）。
+    public double PlateRadius => Math.Clamp(PlateThickness * 0.32, 12, 30);
     public double DotSize => Math.Max(3, Math.Round(IconSize * 0.085));
     /// <summary>Highest an icon can reach: magnified, or resting and bouncing.</summary>
     public double TallestIcon => Math.Max(MaxSize, IconSize * 1.7);
