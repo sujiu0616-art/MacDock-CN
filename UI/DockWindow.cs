@@ -46,18 +46,20 @@ internal sealed class DockWindow : Window
     // alpha 必须 >= 2：分层窗口里 alpha=1 的像素会被当成完全透明直接穿透（鼠标到不了窗口），
     // 收起状态下顶部那条唤醒带就形同消失，鼠标推到最上面也唤不出 Dock。
     readonly Rectangle _hitArea = new() { Fill = new SolidColorBrush(Color.FromArgb(2, 0, 0, 0)) };
-    // The plate's own edges: DWM gives the glass its blur, nothing in it gives a rim, a sheen or a shadow.
+    // The plate's own edges: DWM gives the glass its blur, nothing in it gives a rim or a shadow.
     // 阴影三层叠加：外圈最宽最淡、内圈最窄最深 → 不用 BlurEffect 也能得到自然衰减，
     // 单层同 alpha 的环一旦看边角就是一整圈"相框"。
+    // 三层都用 squircle Path 而不是 Border：Border 的 CornerRadius 是圆弧，角上会和玻璃板错位，
+    // 阴影在角部就会露出一截"方"的边。
     static readonly double[] PlateShadowBands = { PlateShadowBand, PlateShadowBand * 0.62, PlateShadowBand * 0.3 };
     static readonly double[] PlateShadowAlphas = { 0.32, 0.55, 1.0 };
-    readonly Border[] _plateShadows = { NewShadowLayer(0), NewShadowLayer(1), NewShadowLayer(2) };
+    readonly System.Windows.Shapes.Path[] _plateShadows = { NewShadowLayer(), NewShadowLayer(), NewShadowLayer() };
 
-    static Border NewShadowLayer(int index) => new()
+    static System.Windows.Shapes.Path NewShadowLayer() => new()
     {
         IsHitTestVisible = false,
         Visibility = Visibility.Collapsed,
-        BorderThickness = new Thickness(PlateShadowBands[index]),
+        StrokeLineJoin = PenLineJoin.Round,
     };
 
     // 外沿描边必须**贴着 squircle 轮廓**走。之前用的是 Border + CornerRadius：它画的是四分之一圆弧，
@@ -69,22 +71,6 @@ internal sealed class DockWindow : Window
         Visibility = Visibility.Collapsed,
         StrokeThickness = 1,
         StrokeLineJoin = PenLineJoin.Round,
-    };
-    // 内沿第二道高光：macOS 的玻璃是"上边厚一点"，只有外沿一条线看起来像贴纸
-    readonly Rectangle _plateInnerSheen = new()
-    {
-        IsHitTestVisible = false,
-        Visibility = Visibility.Collapsed,
-        RadiusX = 1,
-        RadiusY = 1,
-    };
-
-    readonly Rectangle _plateHighlight = new()
-    {
-        IsHitTestVisible = false,
-        Visibility = Visibility.Collapsed,
-        RadiusX = 1,
-        RadiusY = 1,
     };
     readonly Border _label;
     readonly TextBlock _labelText;
@@ -250,8 +236,6 @@ internal sealed class DockWindow : Window
         _canvas.Children.Add(_hitArea);
         foreach (var layer in _plateShadows) _canvas.Children.Add(layer);
         _canvas.Children.Add(_plateRim);
-        _canvas.Children.Add(_plateInnerSheen);
-        _canvas.Children.Add(_plateHighlight);
         _canvas.Children.Add(_label);
         foreach (var itemConfig in config.Items) _pinned.Add(new DockItem(itemConfig));
         foreach (var folderConfig in config.Folders) _folders.Add(new DockItem(folderConfig));
@@ -1149,9 +1133,10 @@ internal sealed class DockWindow : Window
     }
 
     /// <summary>
-    /// The three things the glass cannot draw itself: a 1px rim (which also hides the stepped edge of
-    /// its window region), the sheen along the side facing away from the screen edge, and a soft
-    /// shadow. An empty rect hides them, while the dock slides away or a full-screen app is in front.
+    /// The two things the glass cannot draw itself: a 1px closed rim (which also hides the stepped edge
+    /// of its window region) and a soft three-layer shadow. Both are squircle paths so they follow the
+    /// plate's continuous corners exactly. An empty rect hides them while the dock slides away or a
+    /// full-screen app is in front.
     /// </summary>
     /// <summary>PlacePlateEdges 上一次排过的像素矩形；呼吸每帧给的浮点差异不该都变成一次布局。</summary>
     Rect _lastEdgePlate = Rect.Empty;
@@ -1174,7 +1159,7 @@ internal sealed class DockWindow : Window
             _lastEdgePlate = key;
         }
         var visibility = shown ? Visibility.Visible : Visibility.Collapsed;
-        _plateRim.Visibility = _plateHighlight.Visibility = _plateInnerSheen.Visibility = visibility;
+        _plateRim.Visibility = visibility;
         foreach (var layer in _plateShadows) layer.Visibility = visibility;
         if (!shown) return;
 
@@ -1185,16 +1170,18 @@ internal sealed class DockWindow : Window
         // 玻璃层用的整数像素半径（见 SetGlassRadius），这里对齐到同一栅格，圆角才没有台阶
         double radius = Math.Round(_m.PlateRadius * _scale) / _scale;
 
-        // 描边几何与玻璃板同源；0.5px 内缩让 1px 线落在整像素上，线宽正好覆盖 [0,1] 那一列像素。
+        // 描边：一整圈**闭合**的 squircle，一条实色线，没有渐变、没有第二道高光。
+        // 0.5px 内缩让 1px 线落在整像素上，线宽正好覆盖 [0,1] 那一列像素。
         const double rimInset = 0.5;
         _plateRim.Data = Squircle.Create(
-            new Rect(rimInset, rimInset, Math.Max(0, rim.Width - 2 * rimInset), Math.Max(0, rim.Height - 2 * rimInset)),
+            new Rect(rim.Left + rimInset, rim.Top + rimInset,
+                Math.Max(0, rim.Width - 2 * rimInset), Math.Max(0, rim.Height - 2 * rimInset)),
             Math.Max(0, radius - rimInset));
-        Canvas.SetLeft(_plateRim, rim.Left);
-        Canvas.SetTop(_plateRim, rim.Top);
+        Canvas.SetLeft(_plateRim, 0);
+        Canvas.SetTop(_plateRim, 0);
 
-        // The border stroke sits inside the element, so each shadow layer widens the element by its own band.
-        // 但只在**朝屏幕边缘**的那几边长：朝屏幕内部的一侧收到板边，否则投影会盖到窗口内容上。
+        // 阴影层同样是 squircle：Border 的 CornerRadius 是圆弧，角上会比玻璃板多出一截。
+        // 描边中线放在"外扩边界再往里半个带宽"，露出来的阴影正好是 [板边, 板边+band]。
         for (int i = 0; i < _plateShadows.Length; i++)
         {
             double band = PlateShadowBands[i];
@@ -1207,49 +1194,15 @@ internal sealed class DockWindow : Window
             // 顶部 Dock 时上方根本不扩（growUp = 0），却按 band 放大圆角，
             // 四个角就会比板子多出一截弧线 —— 那就是两端看着像多了条灰边的来源。
             double grow = Math.Min(Math.Min(growLeft, growRight), Math.Min(growUp, growDown));
-            layer.CornerRadius = new CornerRadius(radius + grow);
-            layer.Width = rim.Width + growLeft + growRight;
-            layer.Height = rim.Height + growUp + growDown;
-            Canvas.SetLeft(layer, rim.Left - growLeft);
-            Canvas.SetTop(layer, rim.Top - growUp);
-        }
-
-        // 内沿厚度层：和外沿平行、往里 2px 的一条更淡的线。
-        // 原来只给 DockEdge.Bottom 做了，顶部 Dock 完全没有 —— 一条 1px 线撑不起玻璃感。
-        if (Edge is DockEdge.Bottom or DockEdge.Top)
-        {
-            _plateInnerSheen.Width = Math.Max(0, rim.Width - 2 * (radius * 0.55) - 8);
-            _plateInnerSheen.Height = 1;
-            Canvas.SetLeft(_plateInnerSheen, rim.Left + radius * 0.55 + 4);
-            Canvas.SetTop(_plateInnerSheen, Edge == DockEdge.Bottom ? rim.Top + 2 : rim.Bottom - 3);
-        }
-        else
-        {
-            _plateInnerSheen.Visibility = Visibility.Collapsed;
-        }
-
-        // The sheen runs along the plate's outer edge, clear of the corners: light comes from above.
-        double along = radius * 0.55;
-        switch (Edge)
-        {
-            case DockEdge.Left:
-                _plateHighlight.Width = 1;
-                _plateHighlight.Height = Math.Max(0, rim.Height - 2 * along);
-                Canvas.SetLeft(_plateHighlight, rim.Right - 1.5);
-                Canvas.SetTop(_plateHighlight, rim.Top + along);
-                break;
-            case DockEdge.Right:
-                _plateHighlight.Width = 1;
-                _plateHighlight.Height = Math.Max(0, rim.Height - 2 * along);
-                Canvas.SetLeft(_plateHighlight, rim.Left + 0.5);
-                Canvas.SetTop(_plateHighlight, rim.Top + along);
-                break;
-            default:
-                _plateHighlight.Width = Math.Max(0, rim.Width - 2 * along);
-                _plateHighlight.Height = 1;
-                Canvas.SetLeft(_plateHighlight, rim.Left + along);
-                Canvas.SetTop(_plateHighlight, rim.Top + 1);
-                break;
+            double half = band / 2;
+            layer.StrokeThickness = band;
+            layer.Data = Squircle.Create(
+                new Rect(rim.Left - growLeft + half, rim.Top - growUp + half,
+                    Math.Max(0, rim.Width + growLeft + growRight - band),
+                    Math.Max(0, rim.Height + growUp + growDown - band)),
+                Math.Max(0, radius + grow - half));
+            Canvas.SetLeft(layer, 0);
+            Canvas.SetTop(layer, 0);
         }
     }
 
@@ -3297,39 +3250,15 @@ internal sealed class DockWindow : Window
         _label.Background = new SolidColorBrush(dark ? Color.FromArgb(0xE6, 0x10, 0x10, 0x14) : Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF));
         _label.BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1F, 0x00, 0x00, 0x00));
         _labelText.Foreground = new SolidColorBrush(dark ? Color.FromRgb(0xF5, 0xF5, 0xF7) : Color.FromRgb(0x1D, 0x1D, 0x1F));
-        // The plate: white 12% rim in the dark, black 22% rim in the light (the glass is bright there).
-        // 浅色主题的玻璃是亮的：描边只要"存在的暗示"，0x38 会变成一条显眼的深蓝描边
-        _plateRim.Stroke = new SolidColorBrush(dark ? Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x2C, 0x00, 0x00, 0x00));
-        // 外沿高光：原来是一段"0.12~0.88 全亮"的水平渐变，配上 1px 的线宽，
-        // 看起来就是贴了一条白胶带、两端骤然消失（用户说的"两边很假"）。
-        // 改成两端缓慢衰减的钟形：中段最亮，靠近圆角处自然收口。
-        var sheen = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
-        byte sheenAlpha = (byte)(dark ? 0x46 : 0x86);
-        sheen.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0xFF, 0xFF, 0xFF), 0.00));
-        sheen.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(sheenAlpha * 0.35), 0xFF, 0xFF, 0xFF), 0.06));
-        sheen.GradientStops.Add(new GradientStop(Color.FromArgb(sheenAlpha, 0xFF, 0xFF, 0xFF), 0.25));
-        sheen.GradientStops.Add(new GradientStop(Color.FromArgb(sheenAlpha, 0xFF, 0xFF, 0xFF), 0.75));
-        sheen.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(sheenAlpha * 0.35), 0xFF, 0xFF, 0xFF), 0.94));
-        sheen.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0xFF, 0xFF, 0xFF), 1.00));
-        sheen.Freeze();
-        _plateHighlight.Fill = sheen;
-        // 内沿厚度层：和外沿平行、往里 2px 的一条更淡的线，制造"玻璃有厚度"。
-        // 同样用钟形衰减，别让它也变成一段死白。
-        var innerSheen = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
-        byte innerAlpha = (byte)(dark ? 0x22 : 0x34);
-        innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0xFF, 0xFF, 0xFF), 0.00));
-        innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(innerAlpha * 0.4), 0xFF, 0xFF, 0xFF), 0.10));
-        innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb(innerAlpha, 0xFF, 0xFF, 0xFF), 0.32));
-        innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb(innerAlpha, 0xFF, 0xFF, 0xFF), 0.68));
-        innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(innerAlpha * 0.4), 0xFF, 0xFF, 0xFF), 0.90));
-        innerSheen.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0xFF, 0xFF, 0xFF), 1.00));
-        innerSheen.Freeze();
-        _plateInnerSheen.Fill = innerSheen;
+        // 描边：一整圈闭合轮廓，实色，不带渐变、也没有第二道高光。
+        // 去掉了高光层之后这条线就是唯一的轮廓定义，所以要比"高光还在"的年代更实一点，
+        // 但仍然只是玻璃边缘的暗示（深色 27% 白 / 浅色 22% 黑）。
+        _plateRim.Stroke = new SolidColorBrush(dark ? Color.FromArgb(0x44, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x38, 0x00, 0x00, 0x00));
         double shadowAlpha = dark ? 0x4A : 0x18;   // 最内层的不透明度
         for (int i = 0; i < _plateShadows.Length; i++)
         {
             int alpha = (int)Math.Round(shadowAlpha * PlateShadowAlphas[i]);
-            _plateShadows[i].BorderBrush = new SolidColorBrush(Color.FromArgb((byte)Math.Clamp(alpha, 0, 255), 0, 0, 0));
+            _plateShadows[i].Stroke = new SolidColorBrush(Color.FromArgb((byte)Math.Clamp(alpha, 0, 255), 0, 0, 0));
         }
         foreach (var view in _views.Values) view.Refresh();
         _backdrop.ApplyTheme();
