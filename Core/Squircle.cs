@@ -41,11 +41,15 @@ internal static class Squircle
     /// <summary>
     /// 单轴的空间分配：<paramref name="half"/> 是这条轴上从角到中线的长度。
     /// 空间充足（half/r ≥ K）时 e = K、a/b 取 Apple 原值；吃紧时 e 收缩，a/b 线性插值到圆弧近似值。
+    ///
+    /// u 必须归一化到 **e 的实际区间** [1, K]：r 到 half 时 e = 1（胶囊，退化成正圆），
+    /// 这时 u 要正好是 0。早前写成 <c>u = e / K</c> 只把 u 压到 0.65，插值出来的 a 会大于 e ——
+    /// 起点控制点跑到起点外侧，曲线先外凸再折回，那就是"圆角不自然"的来源。
     /// </summary>
     static (double e, double a, double b) Axis(double half, double r)
     {
         double e = Math.Min(half / r, K);
-        double u = e / K;
+        double u = (e - 1) / (K - 1);
         double a = 1.08849 * u + 0.96 * (1 - u);
         double b = 0.868407 * u + 0.82 * (1 - u);
         return (e, a, b);
