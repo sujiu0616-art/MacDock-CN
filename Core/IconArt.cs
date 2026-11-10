@@ -73,6 +73,8 @@ internal static class IconArt
         "pycharm64",       // PyCharm 2026.1
         "steam",           // Steam
         "telegram",        // Telegram
+        "winmemorycleaner",// Windows Memory Cleaner（快捷方式指向桌面上的 exe）
+        "nahimicnotifsys", // Nahimic Companion（NhNotifSys\nahimic\nahimicNotifSys.exe）
     };
 
     /// <summary>白色底板上图标占的边长比例。</summary>
