@@ -4,40 +4,61 @@ using System.Windows.Media;
 namespace MacDock.Core;
 
 /// <summary>
-/// Apple 的连续圆角（continuous corner / squircle）。
+/// Apple 的连续圆角（continuous corner / squircle）—— 和 SwiftUI / UIKit 的
+/// <c>RoundedCornerStyle.continuous</c>（Core Animation 的 <c>CALayerCornerCurve.continuous</c>）是同一族曲线。
 ///
-/// **不是参数方程采样的超椭圆**（我上一版那么写过，形状看着更方，是错的近似）。
-/// 真身是 PaintCode 从 iOS 7 的 UIBezierPath 里逆向出来的固定贝塞尔系数，
-/// 后被确认与 iOS 13 的 <c>CALayerCornerCurve.continuous</c> 输出一致：
+/// 数据来源（两套独立逆向 + 一份 2026 年对 SwiftUI 公开 CGPath 的复刻，常数一致）：
+///   - PaintCode 从 iOS 7 的 <c>UIBezierPath</c> 逆向出的系数表
+///     https://www.paintcodeapp.com/news/code-for-ios-7-rounded-rectangles
+///   - Liam Rosenfeld 用 CGPath 逐点反解出的常数（r = 45% 时与 macOS 图标轮廓误差 0 像素）
+///     https://liamrosenfeld.com/posts/apple_icon_quest
+///   - cuberoot.me 对 SwiftUI 27 导出路径的复刻，含「空间不够时按轴压缩」的规则
+///     https://cuberoot.me/dev/continuous-corners
 ///
-///   半径上限 = min(w, h) / 2 / 1.52866483
-///   所有控制点坐标都是「系数 × 上限半径」，相对四个角展开
+/// 三个容易做错的点：
 ///
-/// 常数 1.52866483 是这套曲线的核心 —— 换成别的值曲线就散了。
-/// Apple 平台上连续圆角**只有半径一个参数**，没有 Figma 那种 smoothing 滑杆。
+/// 1. **不是超椭圆**。拿 |x/a|^n + |y/b|^n = 1（n≈5）采样出来只是形状近似，相同半径下明显偏方。
+///    真身是每个角 3 段三次贝塞尔的固定系数。
 ///
-/// 参考：
-///   https://www.paintcodeapp.com/news/code-for-ios-7-rounded-rectangles
-///   https://stackoverflow.com/revisions/1f6bec6f-0052-45b8-a4ce-64fa8cc6aa69/view-source
+/// 2. **半径上限是 min(w,h)/2，不是 min(w,h)/2/1.528665**。1.528665 只是「过渡段占用多长」，
+///    不是半径的除数。空间不够时正确的做法是把过渡段压缩（曲线向圆弧退化），而不是把半径截断 ——
+///    截断会让「半径再调大」完全失效，板子永远停在同一个圆角上。
+///
+/// 3. **压缩按轴独立算**。Dock 玻璃板是 1300×44 这种长条，只有短轴方向吃紧；
+///    长轴方向照旧用完整的 squircle 系数。
 /// </summary>
 internal static class Squircle
 {
-    /// <summary>Apple 连续圆角的归一化系数：半径上限 = 短边 / 2 / 这个值。</summary>
+    /// <summary>过渡段长度相对半径的比例。u = 1（空间充足）时所有系数回到 Apple 的原始值。</summary>
     public const double K = 1.52866483;
+
+    // 中间段与角点的固定归一化系数（乘半径使用），三个来源一致。
+    const double I = 0.07491139;   // 0.074911
+    const double D = 0.63149379;   // 0.631494
+    const double N = 0.16905956;   // 0.169060
+    const double Q = 0.37282383;   // 0.372824
+
+    /// <summary>
+    /// 单轴的空间分配：<paramref name="half"/> 是这条轴上从角到中线的长度。
+    /// 空间充足（half/r ≥ K）时 e = K、a/b 取 Apple 原值；吃紧时 e 收缩，a/b 线性插值到圆弧近似值。
+    /// </summary>
+    static (double e, double a, double b) Axis(double half, double r)
+    {
+        double e = Math.Min(half / r, K);
+        double u = e / K;
+        double a = 1.08849 * u + 0.96 * (1 - u);
+        double b = 0.868407 * u + 0.82 * (1 - u);
+        return (e, a, b);
+    }
 
     public static Geometry Create(Rect rect, double radius)
     {
-        double limit = Math.Min(rect.Width, rect.Height) / 2 / K;
-        double r = Math.Clamp(radius, 0, limit);
+        // 真正的最紧约束是「半径不能超过短边的一半」—— 超过就没有直边可放了，曲线自己会退化。
+        double r = Math.Clamp(radius, 0, Math.Min(rect.Width, rect.Height) / 2);
 
         var geo = new StreamGeometry { FillRule = FillRule.Nonzero };
         using (var ctx = geo.Open())
         {
-            Point TL(double x, double y) => new(rect.X + x * r, rect.Y + y * r);
-            Point TR(double x, double y) => new(rect.Right - x * r, rect.Y + y * r);
-            Point BR(double x, double y) => new(rect.Right - x * r, rect.Bottom - y * r);
-            Point BL(double x, double y) => new(rect.X + x * r, rect.Bottom - y * r);
-
             if (r <= 0.5)
             {
                 ctx.BeginFigure(new Point(rect.X, rect.Y), true, true);
@@ -48,43 +69,40 @@ internal static class Squircle
                 return geo;
             }
 
-            ctx.BeginFigure(TL(1.52866483, 0.00000000), true, true);
+            var (ex, ax, bx) = Axis(rect.Width / 2, r);
+            var (ey, ay, by) = Axis(rect.Height / 2, r);
 
-            // 上边
-            ctx.LineTo(TR(1.52866471, 0.00000000), true, false);
+            Point TL(double x, double y) => new(rect.X + x * r, rect.Y + y * r);
+            Point TR(double x, double y) => new(rect.Right - x * r, rect.Y + y * r);
+            Point BR(double x, double y) => new(rect.Right - x * r, rect.Bottom - y * r);
+            Point BL(double x, double y) => new(rect.X + x * r, rect.Bottom - y * r);
 
-            // 右上角
-            ctx.BezierTo(TR(1.08849323, 0.00000000), TR(0.86840689, 0.00000000), TR(0.66993427, 0.06549600), true, false);
-            ctx.LineTo(TR(0.63149399, 0.07491100), true, false);
-            ctx.BezierTo(TR(0.37282392, 0.16905899), TR(0.16906013, 0.37282401), TR(0.07491176, 0.63149399), true, false);
-            ctx.BezierTo(TR(0.00000000, 0.86840701), TR(0.00000000, 1.08849299), TR(0.00000000, 1.52866483), true, false);
+            // 顺时针：上边 → 右上 → 右边 → 右下 → 下边 → 左下 → 左边 → 左上。
+            // 每个角 3 段贝塞尔：横轴段 → 中间段 → 纵轴段；横轴段用 (ex, ax, bx)，纵轴段用 (ey, ay, by)。
+            ctx.BeginFigure(TL(ex, 0), true, true);
+            ctx.LineTo(TR(ex, 0), true, false);
 
-            // 右边
-            ctx.LineTo(BR(0.00000000, 1.52866471), true, false);
+            ctx.BezierTo(TR(ax, 0), TR(bx, 0), TR(D, I), true, false);
+            ctx.BezierTo(TR(Q, N), TR(N, Q), TR(I, D), true, false);
+            ctx.BezierTo(TR(0, by), TR(0, ay), TR(0, ey), true, false);
 
-            // 右下角
-            ctx.BezierTo(BR(0.00000000, 1.08849323), BR(0.00000000, 0.86840689), BR(0.06549569, 0.66993493), true, false);
-            ctx.LineTo(BR(0.07491111, 0.63149399), true, false);
-            ctx.BezierTo(BR(0.16905883, 0.37282392), BR(0.37282392, 0.16905883), BR(0.63149399, 0.07491111), true, false);
-            ctx.BezierTo(BR(0.86840689, 0.00000000), BR(1.08849323, 0.00000000), BR(1.52866471, 0.00000000), true, false);
+            ctx.LineTo(BR(0, ey), true, false);
 
-            // 下边
-            ctx.LineTo(BL(1.52866483, 0.00000000), true, false);
+            ctx.BezierTo(BR(0, ay), BR(0, by), BR(I, D), true, false);
+            ctx.BezierTo(BR(N, Q), BR(Q, N), BR(D, I), true, false);
+            ctx.BezierTo(BR(bx, 0), BR(ax, 0), BR(ex, 0), true, false);
 
-            // 左下角
-            ctx.BezierTo(BL(1.08849299, 0.00000000), BL(0.86840701, 0.00000000), BL(0.66993397, 0.06549569), true, false);
-            ctx.LineTo(BL(0.63149399, 0.07491111), true, false);
-            ctx.BezierTo(BL(0.37282401, 0.16905883), BL(0.16906001, 0.37282392), BL(0.07491100, 0.63149399), true, false);
-            ctx.BezierTo(BL(0.00000000, 0.86840689), BL(0.00000000, 1.08849323), BL(0.00000000, 1.52866471), true, false);
+            ctx.LineTo(BL(ex, 0), true, false);
 
-            // 左边
-            ctx.LineTo(TL(0.00000000, 1.52866483), true, false);
+            ctx.BezierTo(BL(bx, 0), BL(ax, 0), BL(D, I), true, false);
+            ctx.BezierTo(BL(Q, N), BL(N, Q), BL(I, D), true, false);
+            ctx.BezierTo(BL(0, by), BL(0, ay), BL(0, ey), true, false);
 
-            // 左上角
-            ctx.BezierTo(TL(0.00000000, 1.08849299), TL(0.00000000, 0.86840701), TL(0.06549600, 0.66993397), true, false);
-            ctx.LineTo(TL(0.07491100, 0.63149399), true, false);
-            ctx.BezierTo(TL(0.16906001, 0.37282401), TL(0.37282401, 0.16906001), TL(0.63149399, 0.07491100), true, false);
-            ctx.BezierTo(TL(0.86840701, 0.00000000), TL(1.08849299, 0.00000000), TL(1.52866483, 0.00000000), true, false);
+            ctx.LineTo(TL(0, ey), true, false);
+
+            ctx.BezierTo(TL(0, by), TL(0, ay), TL(I, D), true, false);
+            ctx.BezierTo(TL(N, Q), TL(Q, N), TL(D, I), true, false);
+            ctx.BezierTo(TL(ax, 0), TL(bx, 0), TL(ex, 0), true, false);
         }
         geo.Freeze();
         return geo;

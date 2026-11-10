@@ -37,9 +37,11 @@ internal sealed class DockMetrics(double iconSize, double maxSize, DockEdge edge
     /// Corner radius of the plate: a share of its height (the Dock grows rounder with bigger icons),
     /// within the range macOS stays in so the plate never looks like a pill or a rectangle.
     /// </summary>
-    // 超椭圆（n=5）在相同半径下看着比圆弧"更方"，所以半径得比圆弧版本给得大一点，
-    // 否则玻璃板就像直接切了直角。0.30 × 44 ≈ 13，比之前的 9 明显圆润。
-    public double PlateRadius => Math.Clamp(PlateThickness * 0.30, 12, 26);
+    // 连续圆角在**相同半径**下比圆弧看着更方（曲率被摊到更长的过渡段上），所以半径要给得比
+    // 圆弧版本更大才等效。0.30 那档是圆弧时代的比例，换成 Apple 曲线后就明显偏方。
+    // 0.40 × 44 ≈ 17.6：板高 44 的上限是 22（半高 = 胶囊），这里留 20% 直边。
+    // 半径再往上走由 Squircle 自己做空间压缩，不是硬截断。
+    public double PlateRadius => Math.Clamp(PlateThickness * 0.40, 12, 30);
     public double DotSize => Math.Max(3, Math.Round(IconSize * 0.085));
     /// <summary>Highest an icon can reach: magnified, or resting and bouncing.</summary>
     public double TallestIcon => Math.Max(MaxSize, IconSize * 1.7);
