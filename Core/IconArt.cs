@@ -74,8 +74,19 @@ internal static class IconArt
         "steam",           // Steam
         "telegram",        // Telegram
         "winmemorycleaner",// Windows Memory Cleaner（快捷方式指向桌面上的 exe）
+    };
+
+    /// <summary>
+    /// 需要**深色底板**的图标：图形本身是浅色的，套白底就成了白底白图，等于没画。
+    /// Nahimic Companion 那个 N 是白色描线，白底上几乎看不见。
+    /// </summary>
+    static readonly HashSet<string> DarkPlateTargets = new(StringComparer.OrdinalIgnoreCase)
+    {
         "nahimicnotifsys", // Nahimic Companion（NhNotifSys\nahimic\nahimicNotifSys.exe）
     };
+
+    /// <summary>深色底板的颜色：接近纯黑但比 #000 柔和，白色图形坐上去不刺眼。</summary>
+    static readonly Color DarkPlateColor = Color.FromRgb(0x1A, 0x1A, 0x1D);
 
     /// <summary>白色底板上图标占的边长比例。</summary>
     const double WhitePlateContent = 0.85;
@@ -97,7 +108,8 @@ internal static class IconArt
                 if (s == "raw") return AsRaw(icon, size);
                 if (s.StartsWith('#') && TryParseColor(s, out var custom)) return AsColorPlate(icon, size, custom);
             }
-            return WantsWhitePlate(hint) ? AsWhitePlate(icon, size) : AsFilled(icon, size);
+            if (WantsPlate(DarkPlateTargets, hint)) return AsColorPlate(icon, size, DarkPlateColor);
+            return WantsPlate(WhitePlateTargets, hint) ? AsWhitePlate(icon, size) : AsFilled(icon, size);
         }
         catch (Exception ex)
         {
@@ -162,7 +174,8 @@ internal static class IconArt
         return bitmap;
     }
 
-    static bool WantsWhitePlate(string? hint)
+    /// <summary>hint（exe / .lnk / AUMID）是否命中某个名单。名单里只写不含扩展名的裸名。</summary>
+    static bool WantsPlate(HashSet<string> names, string? hint)
     {
         if (string.IsNullOrWhiteSpace(hint)) return false;
         try
@@ -171,7 +184,7 @@ internal static class IconArt
             if (file.Length == 0) return false;
             // 去掉扩展名再比：exe 路径给的是 "Code.exe"，AUMID 给的是 "MSEdge"
             var bare = System.IO.Path.GetFileNameWithoutExtension(file);
-            return WhitePlateTargets.Contains(bare) || WhitePlateTargets.Contains(file);
+            return names.Contains(bare) || names.Contains(file);
         }
         catch { return false; }
     }
