@@ -434,9 +434,9 @@ internal static class IconArt
         {
             if (_launchpad is not null) return _launchpad;
             const int size = 176;
-            // 启动台图标比别的图标收一圈（约 86%），四周留白 —— 它是"唤起器"不是应用，
-            // 尺寸小一点既能把功能和普通 app 区分开，也让 3×3 的格子在视觉上不顶到边。
-            const double Inset = 0.07;
+            // 和其他图标同样大小（原来越过 0.07，用户要求统一）。
+            // 区分度改由 3×3 格子的留白体现，外形尺寸和 app 图标一致。
+            const double Inset = 0.0;
             double pad = size * Inset;
             double side = size - pad * 2;
 
