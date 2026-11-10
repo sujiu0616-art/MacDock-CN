@@ -16,16 +16,17 @@ internal sealed class DockMetrics(double iconSize, double maxSize, DockEdge edge
     /// <summary>Plate padding around the icons.</summary>
     /// <summary>
     /// 玻璃板上下（垂直于 Dock 走向的两侧）的内边距。
-    /// 原来是 IconSize * 0.06 ≈ 2px，图标几乎贴着玻璃边缘，板子显得扁而挤；
-    /// 调到 0.18 ≈ 6px，板高 32 + 12 = 44 DIU，上下都有明显的呼吸空间。
+    /// 0.28 × 32 ≈ 9 → 板高 50，图标/板高 = 0.64，和 macOS Dock 一致（48/76 ≈ 0.63）。
+    /// 板子太薄时，连续圆角的过渡段塞不进半个板高，曲线只能在起弯处留一个曲率跳变
+    /// （板高 44、半径 21 时起点曲率已经是 1/r 的 47%，肉眼就是"忽然起弯"）。
     /// </summary>
-    public double Pad => Math.Round(IconSize * 0.18);
+    public double Pad => Math.Round(IconSize * 0.28);
 
     /// <summary>
     /// 玻璃板左右两端的内边距。比上下（<see cref="Pad"/>）宽得多 ——
     /// 原来左右用的是同一个 2px，第一个/最后一个图标几乎贴着玻璃边缘，很局促。
     /// </summary>
-    public double SidePad => Math.Round(IconSize * 0.26);   // 板高 = 图标 + 2*Pad ≈ 1.12×（更扁；macOS 约 1.12~1.15×）
+    public double SidePad => Math.Round(IconSize * 0.26);   // 板高 = 图标 + 2*Pad ≈ 1.56×（macOS 约 1.58×）
     /// <summary>Space between two resting icons.</summary>
     public double Gap => IconSize * 0.17;   // 图标之间的间距（0.075 -> 0.105 -> 0.135 -> 0.17）
     /// <summary>Width of the separator slot between pinned and running apps (the line sits in its middle).</summary>
@@ -39,9 +40,9 @@ internal sealed class DockMetrics(double iconSize, double maxSize, DockEdge edge
     /// </summary>
     // 连续圆角在**相同半径**下比圆弧看着更方（曲率被摊到更长的过渡段上），所以半径要给得比
     // 圆弧版本更大才等效。0.30 那档是圆弧时代的比例，换成 Apple 曲线后就明显偏方。
-    // 0.40 × 44 ≈ 17.6：板高 44 的上限是 22（半高 = 胶囊），这里留 20% 直边。
-    // 半径再往上走由 Squircle 自己做空间压缩，不是硬截断。
-    public double PlateRadius => Math.Clamp(PlateThickness * 0.40, 12, 30);
+    // 0.38 × 50 = 19：此时过渡段还能塞进半个板高（half/r = 1.32），起点曲率只有 1/r 的 4%，
+    // 直边到圆角几乎没有跳变；再往上加就开始"忽然起弯"了 —— 半径不是越大越自然。
+    public double PlateRadius => Math.Clamp(PlateThickness * 0.38, 12, 30);
     public double DotSize => Math.Max(3, Math.Round(IconSize * 0.085));
     /// <summary>Highest an icon can reach: magnified, or resting and bouncing.</summary>
     public double TallestIcon => Math.Max(MaxSize, IconSize * 1.7);
