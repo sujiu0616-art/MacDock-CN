@@ -40,15 +40,25 @@ internal static class IconArt
         try
         {
             double radius = size * CornerRatio;
-            // 只做圆角裁切，不垫底板。
-            // 试过按图标平均色垫底板，结果每个图标变成一块不同颜色的方块，比原来更乱
-            // （用户："丑死了"）。Windows 图标本来就该保留原样，圆角统一就够了。
+            // 异形图标统一：先**吸取图标自己的边缘色填满整块画布**，再统一裁圆角。
+            //
+            // 为什么这么做：微信/B站/网易云这类图标本身是彩色方块，但四角是透明或圆的；
+            // 直接裁圆角的话，四角仍然透明，看着还是"圆的"，一排过去不齐。
+            // 先按图标边缘的颜色把画布填满，等于把它的"底板色"延伸到边界，
+            // 再裁圆角就得到"实心方块 + 圆角"。
+            //
+            // 取边缘色而不是平均色：图标中心通常是白色图形（微信的对话气泡），
+            // 平均下来会偏浅，填满后气泡周围一圈浅绿很脏。
 
             var visual = new DrawingVisual();
             using (var dc = visual.RenderOpen())
             {
                 var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
                 dc.PushClip(clip);
+
+                var plate = EdgeColor(icon);
+                if (plate is not null)
+                    dc.DrawRectangle(new SolidColorBrush(plate.Value), null, new Rect(0, 0, size, size));
 
                 // 铺满：取两轴里更"满"的那个比例，长条图居中裁切，不留白边
                 double scale = Math.Max(size / icon.Width, size / icon.Height);
@@ -67,6 +77,51 @@ internal static class IconArt
             Log.Error(ex, "Rounding an icon");
             return icon;
         }
+    }
+
+    /// <summary>
+    /// 采样图标"最外圈"的代表色，用来把画布填满。
+    ///
+    /// 从四条边向内扫，各自记录第一个不透明像素，取这些点的平均。
+    /// 用边缘而不是整体平均：微信那种图标中心是大片白色气泡，
+    /// 整体平均会偏浅，填满之后气泡周围一圈浅绿很脏。
+    /// </summary>
+    static Color? EdgeColor(ImageSource icon)
+    {
+        try
+        {
+            var bmp = ToBgra(icon);
+            if (bmp is null) return null;
+            int w = bmp.PixelWidth, h = bmp.PixelHeight;
+            int stride = w * 4;
+            var px = new byte[stride * h];
+            bmp.CopyPixels(px, stride, 0);
+
+            long r = 0, g = 0, b = 0;
+            int n = 0;
+            void Add(int x, int y)
+            {
+                int i = y * stride + x * 4;
+                b += px[i]; g += px[i + 1]; r += px[i + 2];
+                n++;
+            }
+
+            // 四条边各自向内扫，找到第一个不透明像素就停（避开抗锯齿的半透明边）
+            for (int y = 0; y < h; y += 2)
+            {
+                for (int x = 0; x < w / 4; x++) { int i = y * stride + x * 4; if (px[i + 3] >= 200) { Add(x, y); break; } }
+                for (int x = w - 1; x >= w * 3 / 4; x--) { int i = y * stride + x * 4; if (px[i + 3] >= 200) { Add(x, y); break; } }
+            }
+            for (int x = 0; x < w; x += 2)
+            {
+                for (int y = 0; y < h / 4; y++) { int i = y * stride + x * 4; if (px[i + 3] >= 200) { Add(x, y); break; } }
+                for (int y = h - 1; y >= h * 3 / 4; y--) { int i = y * stride + x * 4; if (px[i + 3] >= 200) { Add(x, y); break; } }
+            }
+
+            if (n < 8) return null;     // 边缘几乎没有实色：纯图形图标，不填
+            return Color.FromRgb((byte)(r / n), (byte)(g / n), (byte)(b / n));
+        }
+        catch { return null; }
     }
 
     /// <summary>
