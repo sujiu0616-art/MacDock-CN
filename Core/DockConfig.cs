@@ -95,6 +95,16 @@ internal sealed class DockItemConfig
     /// 在高 DPI 下是模糊位图，或者根本不是想要的样式，这里让用户直接指定。
     /// </summary>
     public string? IconPath { get; set; }
+
+    /// <summary>
+    /// 这个图标的处理方式，**逐项指定**（不再一刀切）：
+    ///   null / "auto"  → 按默认规则（6 个异形图标套白底，其余吸边缘色填满）
+    ///   "white"        → 统一白底，原图标占 85%
+    ///   "fill"         → 吸图标自己的边缘色填满画布
+    ///   "raw"          → 只裁圆角，什么都不填（保留透明背景）
+    ///   "#RRGGBB"      → 用指定颜色填满
+    /// </summary>
+    public string? IconStyle { get; set; }
 }
 
 internal sealed class DockConfig

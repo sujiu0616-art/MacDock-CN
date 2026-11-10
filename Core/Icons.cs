@@ -14,12 +14,12 @@ internal static class Icons
 {
     static readonly ConcurrentDictionary<string, ImageSource?> Cache = new(StringComparer.OrdinalIgnoreCase);
 
-    public static ImageSource? For(string target)
+    public static ImageSource? For(string target, string? style = null)
     {
         if (string.IsNullOrEmpty(target)) return null;
         if (Cache.TryGetValue(target, out var cached)) return cached;
         var raw = ShellItems.Icon(target);
-        ImageSource? icon = IconArt.Squircle(raw, 0, target);
+        ImageSource? icon = IconArt.Squircle(raw, 0, target, style);
 
         if (raw is null) Log.Info($"Icon: shell returned nothing for '{target}'");
         else if (icon is null) Log.Info($"Icon: squircle failed for '{target}' ({raw.PixelWidth}x{raw.PixelHeight})");
@@ -35,7 +35,7 @@ internal static class Icons
     /// 支持 png / ico / jpg 这类图片；如果是 exe / dll，走 shell 的资源图标。
     /// 加载结果同样过一遍 Squircle，保证和别的图标一样是圆角方块。
     /// </summary>
-    public static ImageSource? FromFile(string path)
+    public static ImageSource? FromFile(string path, string? style = null)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
         string full;
@@ -59,7 +59,7 @@ internal static class Icons
         catch (Exception ex) { Log.Info($"Icon: failed to load {full}: {ex.Message}"); }
 
         if (raw is null) { Cache[key] = null; return null; }
-        var icon = IconArt.Squircle(raw, 0, full);
+        var icon = IconArt.Squircle(raw, 0, full, style);
         Cache[key] = icon;
         Log.Info($"Icon: custom {Path.GetFileName(full)} -> {icon?.Width ?? 0}x{icon?.Height ?? 0}");
         return icon;

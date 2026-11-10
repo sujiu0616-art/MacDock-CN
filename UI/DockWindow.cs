@@ -1862,6 +1862,15 @@ internal sealed class DockWindow : Window
     /// 给这个 Dock 项指定自定义图标。选完立即生效并写进配置，
     /// 不用重启 —— Icons 的缓存清掉后 ReloadPinned 会重新构建图标。
     /// </summary>
+    /// <summary>改单个图标的处理方式，立刻重载。</summary>
+    void SetIconStyle(DockItem item, string? style)
+    {
+        item.Config.IconStyle = style;
+        _config.Save();
+        Icons.Invalidate();
+        ReloadPinned();
+        Log.Info($"IconStyle: {item.Name} -> {style ?? "default"}");
+    }
     void PickIcon(DockItem item)
     {
         var dlg = new Microsoft.Win32.OpenFileDialog
@@ -1930,6 +1939,16 @@ internal sealed class DockWindow : Window
                     Icons.Invalidate();
                     ReloadPinned();
                 });
+
+            // 图标样式逐项指定：默认按"6 个异形套白底、其余吸色"的规则，
+            // 个别图标可以单独改成白底/吸色/保持原样。
+            var styleMenu = options.AddSubmenu("图标样式");
+            string? current = item.Config.IconStyle?.Trim().ToLowerInvariant();
+            styleMenu.Add("跟随默认", () => SetIconStyle(item, null),
+                isChecked: string.IsNullOrEmpty(current) || current == "auto");
+            styleMenu.Add("白色底板", () => SetIconStyle(item, "white"), isChecked: current == "white");
+            styleMenu.Add("吸色填满", () => SetIconStyle(item, "fill"), isChecked: current == "fill");
+            styleMenu.Add("保持原样", () => SetIconStyle(item, "raw"), isChecked: current == "raw");
             var revealPath = RevealPathOf(item);
             options.Add(Loc.T("Show in File Explorer"), () => Reveal(revealPath!), enabled: revealPath is not null);
             menu.AddSeparator();

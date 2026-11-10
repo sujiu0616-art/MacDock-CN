@@ -53,20 +53,89 @@ internal static class IconArt
     const double WhitePlateContent = 0.85;
 
     /// <param name="hint">图标来源（exe 路径或自定义文件路径），用来判断要不要套白底。</param>
-    public static ImageSource? Squircle(ImageSource? icon, int size = 0, string? hint = null)
+    public static ImageSource? Squircle(ImageSource? icon, int size = 0, string? hint = null, string? style = null)
     {
         if (icon is null) return null;
         if (size <= 0) size = ShellItems.IconPixels;
         try
         {
-            if (WantsWhitePlate(hint)) return AsWhitePlate(icon, size);
-            return AsFilled(icon, size);
+            // 逐项指定优先：style 非空就用它，否则按 hint 推断默认路径。
+            // 这样 6 个异形图标是默认规则，个别图标可以在配置里单独改成 white/fill/raw/#RRGGBB。
+            string s = style?.Trim().ToLowerInvariant() ?? "";
+            if (s.Length > 0 && s != "auto")
+            {
+                if (s == "white") return AsWhitePlate(icon, size);
+                if (s == "fill") return AsFilled(icon, size);
+                if (s == "raw") return AsRaw(icon, size);
+                if (s.StartsWith('#') && TryParseColor(s, out var custom)) return AsColorPlate(icon, size, custom);
+            }
+            return WantsWhitePlate(hint) ? AsWhitePlate(icon, size) : AsFilled(icon, size);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Rounding an icon");
             return icon;
         }
+    }
+
+    /// <summary>解析 #RGB / #RRGGBB。</summary>
+    static bool TryParseColor(string text, out Color color)
+    {
+        color = default;
+        var hex = text.TrimStart('#');
+        try
+        {
+            if (hex.Length == 3)
+                hex = string.Concat(hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]);
+            if (hex.Length != 6) return false;
+            color = Color.FromRgb(
+                Convert.ToByte(hex[..2], 16),
+                Convert.ToByte(hex[2..4], 16),
+                Convert.ToByte(hex[4..6], 16));
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>只裁圆角，什么都不填（保留图标原本的透明背景）。</summary>
+    static ImageSource AsRaw(ImageSource icon, int size)
+    {
+        double radius = size * CornerRatio;
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
+            dc.PushClip(clip);
+            double scale = Math.Max(size / icon.Width, size / icon.Height);
+            double w = icon.Width * scale, h = icon.Height * scale;
+            dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
+            dc.Pop();
+        }
+        var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        bitmap.Freeze();
+        return bitmap;
+    }
+
+    /// <summary>用指定颜色填满，再叠原图标（铺满）+ 裁圆角。</summary>
+    static ImageSource AsColorPlate(ImageSource icon, int size, Color color)
+    {
+        double radius = size * CornerRatio;
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
+            dc.PushClip(clip);
+            dc.DrawRectangle(new SolidColorBrush(color), null, new Rect(0, 0, size, size));
+            double scale = Math.Max(size / icon.Width, size / icon.Height);
+            double w = icon.Width * scale, h = icon.Height * scale;
+            dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
+            dc.Pop();
+        }
+        var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        bitmap.Freeze();
+        return bitmap;
     }
 
     static bool WantsWhitePlate(string? hint)
