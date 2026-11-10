@@ -18,8 +18,22 @@ namespace MacDock.Core;
 /// </summary>
 internal static class IconArt
 {
-    /// <summary>圆角半径占边长的比例（macOS 的 squircle 约 22.4%）。</summary>
+    /// <summary>
+    /// 圆角半径占边长的比例。
+    /// Rosenfeld 用 CGPath 逐点反解验证过：**continuous 曲线 + 0.225** 和 macOS 图标模板的
+    /// 像素误差为 0（换成圆弧想要同样观感得再调大 10~15%）。这个数不能按"看起来差不多圆"改。
+    /// </summary>
     const double CornerRatio = 0.225;
+
+    /// <summary>
+    /// 图标的形状：Apple 连续圆角，和玻璃板同一套曲线。
+    /// 图标是正方形，短边空间永远够（half/r = 0.5/0.225 ≈ 2.22 > K），拿到的是完整 squircle。
+    ///
+    /// 注意这里必须写全名：<c>IconArt</c> 自己有个叫 <c>Squircle</c> 的方法，
+    /// 裸写 <c>Squircle.Create</c> 会被解析成那个方法组。
+    /// </summary>
+    static Geometry IconShape(Rect rect, double side) =>
+        global::MacDock.Core.Squircle.Create(rect, side * CornerRatio);
 
     /// <summary>
     /// 内容在底板上的填充比例。
@@ -103,12 +117,10 @@ internal static class IconArt
     /// <summary>只裁圆角，什么都不填（保留图标原本的透明背景）。</summary>
     static ImageSource AsRaw(ImageSource icon, int size)
     {
-        double radius = size * CornerRatio;
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
-            var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
-            dc.PushClip(clip);
+            dc.PushClip(IconShape(new Rect(0, 0, size, size), size));
             double scale = Math.Max(size / icon.Width, size / icon.Height);
             double w = icon.Width * scale, h = icon.Height * scale;
             dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
@@ -123,12 +135,10 @@ internal static class IconArt
     /// <summary>用指定颜色填满，再叠原图标（铺满）+ 裁圆角。</summary>
     static ImageSource AsColorPlate(ImageSource icon, int size, Color color)
     {
-        double radius = size * CornerRatio;
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
-            var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
-            dc.PushClip(clip);
+            dc.PushClip(IconShape(new Rect(0, 0, size, size), size));
             dc.DrawRectangle(new SolidColorBrush(color), null, new Rect(0, 0, size, size));
             double scale = Math.Max(size / icon.Width, size / icon.Height);
             double w = icon.Width * scale, h = icon.Height * scale;
@@ -158,13 +168,11 @@ internal static class IconArt
     /// <summary>白色底板：满画布的白色圆角方块，原图标缩到 85% 居中。</summary>
     static ImageSource AsWhitePlate(ImageSource icon, int size)
     {
-        double radius = size * CornerRatio;
         double content = size * WhitePlateContent;
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
-            var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
-            dc.PushClip(clip);
+            dc.PushClip(IconShape(new Rect(0, 0, size, size), size));
             dc.DrawRectangle(Brushes.White, null, new Rect(0, 0, size, size));
 
             double scale = Math.Min(content / icon.Width, content / icon.Height);
@@ -190,13 +198,11 @@ internal static class IconArt
     static ImageSource AsFilled(ImageSource icon, int size)
     {
         const double Bleed = 0.04;          // 单边溢出比例
-        double radius = size * CornerRatio;
         double over = size * Bleed;
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
-            var clip = new RectangleGeometry(new Rect(0, 0, size, size), radius, radius);
-            dc.PushClip(clip);
+            dc.PushClip(IconShape(new Rect(0, 0, size, size), size));
 
             var plate = EdgeColor(icon);
             if (plate is not null)
@@ -444,9 +450,7 @@ internal static class IconArt
             using (var dc = visual.RenderOpen())
             {
                 // 底板收进 pad，圆角按缩小后的边长算，保持同样的圆润度
-                double radius = side * CornerRatio;
-                var clip = new RectangleGeometry(new Rect(pad, pad, side, side), radius, radius);
-                dc.PushClip(clip);
+                dc.PushClip(IconShape(new Rect(pad, pad, side, side), side));
                 dc.DrawRectangle(new LinearGradientBrush(
                     Color.FromRgb(0xEE, 0xEF, 0xF3), Color.FromRgb(0xD2, 0xD4, 0xDB), 90), null,
                     new Rect(pad, pad, side, side));
