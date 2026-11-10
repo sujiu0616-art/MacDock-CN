@@ -127,9 +127,14 @@ internal static class LaunchpadModel
         "Git Bash",
         "Visual Studio Installer",
         "HFSS 15.0 Maintenance",
-        // Office 里不用的组件
-        "OneNote",
+        // Office 整套都不要
+        "Word",
+        "Excel",
         "PowerPoint",
+        "OneNote",
+        "Outlook",
+        "Access",
+        "Publisher",
         "Node.js",
         "Office 语言首选项",
         // LibreOffice 的各模块（本体也一起，用户不要）
