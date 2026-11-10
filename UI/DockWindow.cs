@@ -3251,9 +3251,10 @@ internal sealed class DockWindow : Window
         _label.BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1F, 0x00, 0x00, 0x00));
         _labelText.Foreground = new SolidColorBrush(dark ? Color.FromRgb(0xF5, 0xF5, 0xF7) : Color.FromRgb(0x1D, 0x1D, 0x1F));
         // 描边：一整圈闭合轮廓，实色，不带渐变、也没有第二道高光。
-        // 去掉了高光层之后这条线就是唯一的轮廓定义，所以要比"高光还在"的年代更实一点，
-        // 但仍然只是玻璃边缘的暗示（深色 27% 白 / 浅色 22% 黑）。
-        _plateRim.Stroke = new SolidColorBrush(dark ? Color.FromArgb(0x44, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x38, 0x00, 0x00, 0x00));
+        // 两种主题都用**白色**描边：它表达的是"玻璃边缘的反光"，跟主题无关。
+        // 早先浅色主题用的是 22% 黑，可浅色 tint 只是一层半透明白 —— 叠在深色壁纸上板子仍然是深灰，
+        // 黑描边直接消失（用户截图反馈的"浅色模式不行"）。玻璃越亮，白线就越需要更高的 alpha。
+        _plateRim.Stroke = new SolidColorBrush(Color.FromArgb(dark ? (byte)0x44 : (byte)0x5C, 0xFF, 0xFF, 0xFF));
         double shadowAlpha = dark ? 0x4A : 0x18;   // 最内层的不透明度
         for (int i = 0; i < _plateShadows.Length; i++)
         {
