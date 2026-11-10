@@ -108,7 +108,7 @@ internal static class IconArt
                 if (s == "raw") return AsRaw(icon, size);
                 if (s.StartsWith('#') && TryParseColor(s, out var custom)) return AsColorPlate(icon, size, custom);
             }
-            if (WantsPlate(DarkPlateTargets, hint)) return AsColorPlate(icon, size, DarkPlateColor);
+            if (WantsPlate(DarkPlateTargets, hint)) return AsDarkPlate(icon, size);
             return WantsPlate(WhitePlateTargets, hint) ? AsWhitePlate(icon, size) : AsFilled(icon, size);
         }
         catch (Exception ex)
@@ -190,14 +190,20 @@ internal static class IconArt
     }
 
     /// <summary>白色底板：满画布的白色圆角方块，原图标缩到 85% 居中。</summary>
-    static ImageSource AsWhitePlate(ImageSource icon, int size)
+    static ImageSource AsWhitePlate(ImageSource icon, int size) => AsPlate(icon, size, Colors.White);
+
+    /// <summary>深色底板：排版和白色底板完全一样（图标同样缩到 85%），只是底色换成深灰。</summary>
+    static ImageSource AsDarkPlate(ImageSource icon, int size) => AsPlate(icon, size, DarkPlateColor);
+
+    /// <summary>实色底板 + 缩放居中的图标。</summary>
+    static ImageSource AsPlate(ImageSource icon, int size, Color background)
     {
         double content = size * WhitePlateContent;
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
             dc.PushClip(IconShape(new Rect(0, 0, size, size), size));
-            dc.DrawRectangle(Brushes.White, null, new Rect(0, 0, size, size));
+            dc.DrawRectangle(new SolidColorBrush(background), null, new Rect(0, 0, size, size));
 
             double scale = Math.Min(content / icon.Width, content / icon.Height);
             double w = icon.Width * scale, h = icon.Height * scale;
