@@ -103,6 +103,47 @@ internal static class LaunchpadModel
         ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
     ];
 
+    /// <summary>
+    /// 用户明确不想在启动台看到的条目：工具、组件、命令行。
+    /// 这些在开始菜单里确实存在，但启动台是"点开就用"的地方，混进来只是噪音。
+    /// 精确名匹配（忽略大小写），改这里就能增减。
+    /// </summary>
+    static readonly HashSet<string> HiddenNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // 系统/开发工具
+        "7-Zip File Manager",
+        "Inno Setup Compiler",
+        "Remote Simulation Manager Maintenance",
+        "Register with RSM",
+        "Unregister with RSM",
+        "Windows App Cert Kit",
+        "Windows Media Player Legacy",
+        // 命令行
+        "Git CMD",
+        "Git GUI",
+        "Node.js",
+        "Office 语言首选项",
+        // LibreOffice 的各模块（本体也一起，用户不要）
+        "LibreOffice",
+        "LibreOffice Base",
+        "LibreOffice Calc",
+        "LibreOffice Draw",
+        "LibreOffice Impress",
+        "LibreOffice Math",
+        "LibreOffice Writer",
+    };
+
+    /// <summary>
+    /// 多版本 / 带括号后缀的组件：IDLE (Python 3.11 64-bit)、Python 3.12 这类。
+    /// 版本号会越装越多，全挡掉。
+    /// </summary>
+    static readonly System.Text.RegularExpressions.Regex HiddenPattern = new(
+        @"^(IDLE\s*\(Python[^)]*\)|Python\s+\d+(?:\.\d+)*)$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    static bool IsHiddenName(string name) =>
+        HiddenNames.Contains(name) || HiddenPattern.IsMatch(name);
     /// <summary>WSL 发行版给开始菜单塞的应用（"Thunar (Ubuntu-24.04)"）：留着只会把启动台淹掉。</summary>
     static readonly System.Text.RegularExpressions.Regex DistroSuffix = new(
         @"\s*\((?:ubuntu|debian|kali|fedora|arch|manjaro|opensuse|alpine|almalinux|rocky)[^)]*\)\s*$",
@@ -165,7 +206,7 @@ internal static class LaunchpadModel
     public static List<LaunchpadEntry> Scan()
     {
         var byTarget = new Dictionary<string, LaunchpadEntry>(StringComparer.OrdinalIgnoreCase);
-        int considered = 0, skippedDistro = 0, skippedNoise = 0, skippedNotApp = 0, skippedSystem = 0, merged = 0;
+        int considered = 0, skippedDistro = 0, skippedNoise = 0, skippedNotApp = 0, skippedSystem = 0, merged = 0, skippedHidden = 0;
         using var targets = new ShortcutTargets();
 
         foreach (var root in Folders())
@@ -180,6 +221,7 @@ internal static class LaunchpadModel
 
                 if (DistroSuffix.IsMatch(name)) { skippedDistro++; continue; }
                 if (IsNoise(name)) { skippedNoise++; continue; }
+                if (IsHiddenName(name)) { skippedHidden++; continue; }
 
                 var target = targets.Target(file);
                 if (!IsApplication(target)) { skippedNotApp++; continue; }
@@ -202,7 +244,8 @@ internal static class LaunchpadModel
         var entries = byTarget.Values.ToList();
         entries.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
         Log.Info($"Launchpad: {entries.Count} apps kept of {considered} shortcuts " +
-                 $"(distro {skippedDistro}, noise {skippedNoise}, not-an-app {skippedNotApp}, system {skippedSystem}, merged {merged})");
+                 $"(distro {skippedDistro}, noise {skippedNoise}, not-an-app {skippedNotApp}, " +
+                  $"system {skippedSystem}, hidden {skippedHidden}, merged {merged})");
         return entries;
     }
 
