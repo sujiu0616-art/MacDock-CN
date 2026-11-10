@@ -179,9 +179,19 @@ internal static class IconArt
     }
 
     /// <summary>方形图标：吸自己的边缘色填满画布，再裁圆角。</summary>
+    /// <summary>
+    /// 方形图标：吸自己的边缘色填满画布，再叠原图标，最后裁圆角。
+    ///
+    /// 关键在 **bleed**：填色矩形和图标都比画布大 4%，超出部分由圆角裁掉。
+    /// 不这么做的话，图标边缘那一圈抗锯齿的半透明像素会落在画布内部，
+    /// 和底下的填色叠出一条淡淡的缝 —— 看着就是"没有浑然一体"。
+    /// 放大 4% 之后，裁切边界落在图标的实心区域里，边缘就是纯粹的同一种颜色。
+    /// </summary>
     static ImageSource AsFilled(ImageSource icon, int size)
     {
+        const double Bleed = 0.04;          // 单边溢出比例
         double radius = size * CornerRatio;
+        double over = size * Bleed;
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
@@ -190,9 +200,11 @@ internal static class IconArt
 
             var plate = EdgeColor(icon);
             if (plate is not null)
-                dc.DrawRectangle(new SolidColorBrush(plate.Value), null, new Rect(0, 0, size, size));
+                dc.DrawRectangle(new SolidColorBrush(plate.Value), null,
+                    new Rect(-over, -over, size + over * 2, size + over * 2));
 
-            double scale = Math.Max(size / icon.Width, size / icon.Height);
+            // 图标同样放大 4%：裁切边界落在图标实心区域内部
+            double scale = Math.Max(size / icon.Width, size / icon.Height) * (1 + Bleed * 2);
             double w = icon.Width * scale, h = icon.Height * scale;
             dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
             dc.Pop();
