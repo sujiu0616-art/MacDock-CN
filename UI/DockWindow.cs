@@ -3254,7 +3254,8 @@ internal sealed class DockWindow : Window
         // 两种主题都用**白色**描边：它表达的是"玻璃边缘的反光"，跟主题无关。
         // 早先浅色主题用的是 22% 黑，可浅色 tint 只是一层半透明白 —— 叠在深色壁纸上板子仍然是深灰，
         // 黑描边直接消失（用户截图反馈的"浅色模式不行"）。玻璃越亮，白线就越需要更高的 alpha。
-        _plateRim.Stroke = new SolidColorBrush(Color.FromArgb(dark ? (byte)0x44 : (byte)0x5C, 0xFF, 0xFF, 0xFF));
+        // 亮度再压 12%：描边只负责勾出轮廓，不该成为视觉焦点（0x44→0x3C / 0x5C→0x50）。
+        _plateRim.Stroke = new SolidColorBrush(Color.FromArgb(dark ? (byte)0x3C : (byte)0x50, 0xFF, 0xFF, 0xFF));
         double shadowAlpha = dark ? 0x4A : 0x18;   // 最内层的不透明度
         for (int i = 0; i < _plateShadows.Length; i++)
         {
