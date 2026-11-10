@@ -9,10 +9,11 @@ namespace MacDock.Core;
 /// </summary>
 internal sealed class LaunchpadEntry
 {
-    public LaunchpadEntry(string name, string shortcut)
+    public LaunchpadEntry(string name, string shortcut, string? target = null)
     {
         Name = name;
         Shortcut = shortcut;
+        Target = target;
         Lowered = name.ToLowerInvariant();
         Letters = KeepLetters(Lowered);
         Initials = PinyinIndex.Initials(name);
@@ -23,6 +24,14 @@ internal sealed class LaunchpadEntry
 
     /// <summary>磁盘上的 .lnk：启动、"在文件资源管理器中显示"都用它。</summary>
     public string Shortcut { get; }
+
+    /// <summary>
+    /// 快捷方式解析出来的真实目标（exe 路径，UWP 条目为 null）。
+    /// 图标样式必须按它判断 —— Dock 那边拿到的是配置里的 Target，启动台如果拿 .lnk 文件名去比对，
+    /// "Google Chrome.lnk" 匹配不上白底名单里的 "chrome"，同一个程序在两个地方就长得不一样。
+    /// 缓存条目里是 null，<see cref="LoadIcons"/> 会在后台线程补解析一次并回填。
+    /// </summary>
+    public string? Target { get; set; }
 
     /// <summary>小写后的名称，用于"名称包含"。</summary>
     public string Lowered { get; }
@@ -180,7 +189,7 @@ internal static class LaunchpadModel
     static string CachePath => System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MacDock", "launchpad-cache.json");
 
-    sealed record CachedEntry(string Name, string Shortcut);
+    sealed record CachedEntry(string Name, string Shortcut, string? Target = null);
 
     /// <summary>读缓存（可能为 null）。几十毫秒级，可以直接在 UI 线程调用。</summary>
     public static List<LaunchpadEntry>? LoadCached()
@@ -195,7 +204,7 @@ internal static class LaunchpadModel
             {
                 if (string.IsNullOrEmpty(row.Shortcut) || string.IsNullOrEmpty(row.Name)) continue;
                 if (!System.IO.File.Exists(row.Shortcut)) continue;   // 卸载掉的程序不留
-                list.Add(new LaunchpadEntry(row.Name, row.Shortcut));
+                list.Add(new LaunchpadEntry(row.Name, row.Shortcut, row.Target));
             }
             return list.Count > 0 ? list : null;
         }
@@ -211,7 +220,7 @@ internal static class LaunchpadModel
     {
         try
         {
-            var rows = entries.Select(e => new CachedEntry(e.Name, e.Shortcut)).ToList();
+            var rows = entries.Select(e => new CachedEntry(e.Name, e.Shortcut, e.Target)).ToList();
             var json = System.Text.Json.JsonSerializer.Serialize(rows);
             System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(CachePath)!);
             System.IO.File.WriteAllText(CachePath, json);
@@ -253,10 +262,10 @@ internal static class LaunchpadModel
                 {
                     merged++;
                     // 名字取更短的那条："微信" 胜过 "微信 (64-bit)"。
-                    if (name.Length < existing.Name.Length) byTarget[key] = new LaunchpadEntry(name, file);
+                    if (name.Length < existing.Name.Length) byTarget[key] = new LaunchpadEntry(name, file, target);
                     continue;
                 }
-                byTarget[key] = new LaunchpadEntry(name, file);
+                byTarget[key] = new LaunchpadEntry(name, file, target);
             }
         }
 
@@ -362,12 +371,17 @@ internal static class LaunchpadModel
     /// </summary>
     public static void LoadIcons(IReadOnlyList<LaunchpadEntry> entries, Action<LaunchpadEntry> loaded, CancellationToken token)
     {
+        // 目标解析要开 COM（IShellLink），一次建好复用。
+        // 缓存里读出来的条目没有 Target，这里现解析一条 —— 否则 hint 会退化成 .lnk 文件名，
+        // 白底名单（chrome / msedge / code …）全匹配不上，启动台和 Dock 就会长得不一样。
+        using var targets = new ShortcutTargets();
         foreach (var entry in entries)
         {
             if (token.IsCancellationRequested) return;
             try
             {
-                entry.Icon = IconArt.Squircle(ShellItems.Icon(entry.Shortcut), 128, entry.Shortcut);
+                if (string.IsNullOrEmpty(entry.Target)) entry.Target = targets.Target(entry.Shortcut);
+                entry.Icon = IconArt.Squircle(ShellItems.Icon(entry.Shortcut), 128, entry.Target ?? entry.Shortcut);
             }
             catch (Exception ex)
             {
