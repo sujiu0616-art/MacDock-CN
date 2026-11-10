@@ -139,7 +139,7 @@ internal static class LaunchpadModel
     /// 版本号会越装越多，全挡掉。
     /// </summary>
     static readonly System.Text.RegularExpressions.Regex HiddenPattern = new(
-        @"^(IDLE\s*\(Python[^)]*\)|Python\s+\d+(?:\.\d+)*(?:\s+Module\s+Docs)?)$",
+        @"^(IDLE\s*\(Python[^)]*\)|Python\s+\d+(?:\.\d+)*(?:\s+Module\s+Docs)?|LibreOffice(?:\s*[\(（].*[\)）])?)$",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase |
         System.Text.RegularExpressions.RegexOptions.Compiled);
 
