@@ -39,14 +39,17 @@ internal static class IconArt
     /// Chrome/Edge/Firefox 的圆形 —— 吸色填满会把它们糊成一块，只能套白底。
     /// 其余图标（微信/B站/网易云这类本身就是彩色方块的）继续吸自己的边缘色。
     /// </summary>
+    /// 只写**不含扩展名**的名字。因为它们既可能出现在 exe 路径里（…\Code.exe），
+    /// 也可能出现在 UWP 的 AUMID 里（shell:AppsFolder\MSEdge）——
+    /// 按带 .exe 的全名匹配会漏掉 AUMID 那种（Edge 就是这么漏的）。
     static readonly HashSet<string> WhitePlateTargets = new(StringComparer.OrdinalIgnoreCase)
     {
-        "code.exe",        // Visual Studio Code
-        "flclash.exe",     // FlClash
-        "obsidian.exe",    // Obsidian
-        "chrome.exe",      // Google Chrome
-        "msedge.exe",      // Microsoft Edge
-        "firefox.exe",     // Firefox
+        "code",            // Visual Studio Code
+        "flclash",         // FlClash
+        "obsidian",        // Obsidian
+        "chrome",          // Google Chrome
+        "msedge",          // Microsoft Edge（配置里是 shell:AppsFolder\MSEdge）
+        "firefox",         // Firefox
     };
 
     /// <summary>白色底板上图标占的边长比例。</summary>
@@ -144,7 +147,10 @@ internal static class IconArt
         try
         {
             var file = System.IO.Path.GetFileName(hint.Trim().Trim('"'));
-            return file.Length > 0 && WhitePlateTargets.Contains(file);
+            if (file.Length == 0) return false;
+            // 去掉扩展名再比：exe 路径给的是 "Code.exe"，AUMID 给的是 "MSEdge"
+            var bare = System.IO.Path.GetFileNameWithoutExtension(file);
+            return WhitePlateTargets.Contains(bare) || WhitePlateTargets.Contains(file);
         }
         catch { return false; }
     }
