@@ -59,8 +59,8 @@ internal static class IconArt
     /// <summary>深色底板的颜色：接近纯黑但比 #000 柔和，白色图形坐上去不刺眼。</summary>
     static readonly Color DarkPlateColor = Color.FromRgb(0x1A, 0x1A, 0x1D);
 
-    /// <summary>无畏契约图标自带的红（VALORANT 品牌红 #FF4655，图标里实测 #FE4553）。</summary>
-    static readonly Color ValorantRed = Color.FromRgb(0xFE, 0x45, 0x53);
+    /// <summary>无畏契约图标自带的深黑底（实测 #0F1923）。底板用它，切掉红框后看不出接缝。</summary>
+    static readonly Color ValorantBlack = Color.FromRgb(0x0F, 0x19, 0x23);
 
     /// <summary>底板上图标默认占的边长比例。</summary>
     const double PlateContent = 0.85;
@@ -105,11 +105,10 @@ internal static class IconArt
                                         //   收到 76% 才留出一圈白。
 
         // ── 彩色/深色底板 ──
-        ["aclos-launcher"] = new(ValorantRed, 0.90, Trim: 0.05),
-                                        // 无畏契约（E:\ACLOS\aclos-launcher.exe）：原图标是"红框（约 4%）+ 深黑底 + 红 V"。
-                                        //   直接吸色铺满时红框贴着被裁的圆角走，四角发虚、粗细也不匀。
-                                        //   现在先切掉自带的那圈红（5%），留出约 5% 的红色底板当描边：
-                                        //   红边完整跟随 squircle 圆角，粗细一致，里面还是原来的黑底红 V。
+        ["aclos-launcher"] = new(ValorantBlack, 1.0, Trim: 0.075),
+                                        // 无畏契约（E:\ACLOS\aclos-launcher.exe）：原图标是"红框（约 4.7%）+ 深黑底 + 红 V"。
+                                        //   用户要纯黑底、不要那圈红：先切掉自带红框（7.5%，留出抗锯齿的余量），
+                                        //   再铺满同色的深黑底板，接缝看不出来，剩下的就是黑底 + 红 V。
         ["mpc-be64"] = Dark(0.72),      // MPC-BE x64：黑色胶片图形，缩到 72% 在黑底四周留出呼吸空间。
     };
 
