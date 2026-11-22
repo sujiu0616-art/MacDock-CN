@@ -398,10 +398,18 @@ internal sealed class DockWindow : Window
         {
             EnsureShellVisible();
             // 低级钩子会被 Windows 在异常情况下悄悄摘掉；掉了就重装，保证 Win/F4 一直可用
+            bool keyLog = Environment.GetCommandLineArgs().Contains("--keylog");
             if (!KeyLauncher.HookAlive)
             {
                 Log.Info("Key hook lost - reinstalling");
-                KeyLauncher.Install(_config.Settings.LaunchpadKey, Environment.GetCommandLineArgs().Contains("--keylog"));
+                KeyLauncher.Reinstall(_config.Settings.LaunchpadKey, keyLog);
+            }
+            else if (KeyLauncher.NeedsRefresh)
+            {
+                // 句柄非零不等于钩子还在（系统摘钩后句柄照样有效），所以定期无条件重建：
+                // 否则用户会遇到"按 F4 没反应，重启外壳才好"（2026-11-22 报的问题）。
+                Log.Info("Key hook refresh");
+                KeyLauncher.Reinstall(_config.Settings.LaunchpadKey, keyLog);
             }
         };
 
@@ -2372,7 +2380,8 @@ internal sealed class DockWindow : Window
         // 按 Win：第一时间把菜单栏 + Dock 放出来（原生开始菜单由系统自己弹，我们不碰键）
         KeyLauncher.OnWinDown = OnWinKeyDown;
         KeyLauncher.OnLaunchpadTap = OnLaunchpadKey;
-        KeyLauncher.Install(_config.Settings.LaunchpadKey, Environment.GetCommandLineArgs().Contains("--keylog"));
+        // 锁屏/睡眠回来正是系统摘钩的时候：重建而不是"看着还活着就跳过"
+        KeyLauncher.Reinstall(_config.Settings.LaunchpadKey, Environment.GetCommandLineArgs().Contains("--keylog"));
         _trashTimer?.Start();
         Revalidate();
         _settleTimer.Stop();

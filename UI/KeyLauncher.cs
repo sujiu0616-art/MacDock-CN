@@ -71,9 +71,25 @@ internal static class KeyLauncher
     static bool _keyLog;
     static int _boundKey;
     static long _lastOpenTicks;
+    static long _lastModifierLog;
+
+    /// <summary>
+    /// 钩子装上的时刻。Windows 会在"回调超时 / 锁屏解锁 / DWM 重启"之后悄悄摘掉低层钩子，
+    /// 而句柄一直是非零的 —— 于是 <see cref="HookAlive"/> 照样返回 true，健康检查形同虚设，
+    /// 表现就是"按 F4 一点反应都没有，重启外壳才好"（2026-11-22 用户报的就是这个）。
+    /// 没有 API 能问"这个钩子还生效吗"，只能定期重建。
+    /// </summary>
+    static long _installedAt;
+
+    /// <summary>多久无条件重建一次钩子。重建是 Unhook + SetWindowsHookEx，毫秒级，代价可以忽略。</summary>
+    const long RefreshMilliseconds = 5 * 60 * 1000;
 
     /// <summary>钩子是否还活着（Windows 在异常情况下会悄悄摘掉钩子）。</summary>
     public static bool HookAlive => _hook != IntPtr.Zero && _thread is not null;
+
+    /// <summary>到了该重建的时候；配合 <see cref="Reinstall"/> 用。</summary>
+    public static bool NeedsRefresh =>
+        HookAlive && Environment.TickCount64 - _installedAt > RefreshMilliseconds;
 
     /// <summary>启动台热键的动作；由 DockWindow 接管（用于判断全屏时不响应）。</summary>
     public static Action? OnLaunchpadTap;
@@ -100,6 +116,13 @@ internal static class KeyLauncher
         _thread.Start();
     }
 
+    /// <summary>拆掉再装：系统摘钩之后句柄看不出来，只能这样自救（也会更新重建时间戳）。</summary>
+    public static void Reinstall(int boundKey, bool keyLog)
+    {
+        Uninstall();
+        Install(boundKey, keyLog);
+    }
+
     static void HookLoop()
     {
         _threadId = (uint)GetCurrentThreadId();
@@ -111,6 +134,7 @@ internal static class KeyLauncher
             return;
         }
         Log.Info($"KeyLauncher: hook installed (launchpadKey={_boundKey})");
+        _installedAt = Environment.TickCount64;
         if (_keyLog) Log.Info("KeyLauncher: key log is on - press the key you want, then look at log.txt");
 
         while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
@@ -127,9 +151,13 @@ internal static class KeyLauncher
         var thread = _thread;
         if (thread is null) return;
         if (_threadId != 0) PostThreadMessage(_threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+        // 等它真的退出再清字段：重装是"先拆后装"，拆没拆干净就装会出现两个钩子线程，
+        // 同一个键会被处理两次（启动台开了又关）。
+        thread.Join(TimeSpan.FromSeconds(1));
         _thread = null;
         _threadId = 0;
         _hook = IntPtr.Zero;
+        _installedAt = 0;
     }
 
     static IntPtr Callback(int code, IntPtr wParam, IntPtr lParam)
@@ -171,8 +199,19 @@ internal static class KeyLauncher
                                         || (GetAsyncKeyState(0x11) & 0x8000) != 0
                                         || (GetAsyncKeyState(0x10) & 0x8000) != 0
                                         || (GetAsyncKeyState(0x5B) & 0x8000) != 0;
-                    if (_boundKey != 0 && info.vkCode == (uint)_boundKey && !modifiersHeld)
+                    if (_boundKey != 0 && info.vkCode == (uint)_boundKey)
                     {
+                        if (modifiersHeld)
+                        {
+                            // 按了热键却没反应的一大来源：修饰键"卡住"（Win 键常因组合键残留）
+                            long t = Environment.TickCount64;
+                            if (t - _lastModifierLog > 5000)
+                            {
+                                _lastModifierLog = t;
+                                Log.Info("Launchpad key: a modifier key is held, ignored");
+                            }
+                            return CallNextHookEx(_hook, code, wParam, lParam);
+                        }
                         long now = Environment.TickCount64;
                         if (now - _lastOpenTicks > 220)
                         {
