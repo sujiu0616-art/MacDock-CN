@@ -266,23 +266,25 @@ internal static class IconArt
     }
 
     /// <summary>
-    /// 方形图标：把图标铺满画布，四周由它的边缘色自然延伸出去，最后裁圆角。
+    /// 方形图标：图标按原比例铺满画布，四周的透明区域用**图标边缘自己的颜色**一层层长出去，
+    /// 最后按 squircle 裁切。
     ///
-    /// 关键在 **bleed**：图标比画布大 4%，超出部分由圆角裁掉。
-    /// 不这么做的话，图标边缘那一圈抗锯齿的半透明像素会落在画布内部，
-    /// 和底下的填色叠出一条淡淡的缝 —— 看着就是"没有浑然一体"。
+    /// 关键在 **bleed**：图标比画布大 4%，超出部分由圆角裁掉 ——
+    /// 不这么做的话，图标边缘那一圈抗锯齿的半透明像素会落在画布内部，和底色叠出一条淡缝。
     ///
-    /// 底板不再是"一个众数色"：渐变图标（HuionTablet 是青→蓝渐变）四角的颜色本来就各不相同，
-    /// 填一个中间调必定出现色差。改成"边缘延展"——图标没盖到的像素用同一行/列最近的实色外推，
-    /// 填出来的颜色天然和图标边缘连续，渐变也接得上。
+    /// 边缘颜色为什么不用"取最外圈众数色填满一片"：渐变图标（HuionTablet 是青→蓝）
+    /// 四角颜色本来就不一样，填一个中间调必有色差。
+    /// 也不用"逐像素按行列 clamp"（试过）：那会把图标内部半透明的高光当成空洞糊掉，
+    /// HFSS / AutoHotkey 这种带光泽的图标会出一身条纹。
+    /// 现在走多源 BFS：只有图标外面的未知像素会被填，颜色取已知邻居的平均，图标本体一个像素都不动。
     /// </summary>
     static ImageSource AsFilled(ImageSource icon, int size)
     {
-        const double Bleed = 0.04;          // 单边溢出比例
+        const double Bleed = 0.04;      // 单边溢出比例
         double scale = Math.Max(size / icon.Width, size / icon.Height) * (1 + Bleed * 2);
         double w = icon.Width * scale, h = icon.Height * scale;
 
-        // 第一遍：图标铺满画布（先不裁切），拿到"图标摊在画布上的样子"
+        // 先把图标铺到画布（不裁切）
         var spread = new DrawingVisual();
         using (var dc = spread.RenderOpen())
             dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
@@ -290,13 +292,19 @@ internal static class IconArt
         canvas.Render(spread);
         canvas.Freeze();
 
-        // 第二遍：透明处用邻近实色补齐，再按 squircle 裁切
-        var filled = ExtendEdges(canvas) ?? (ImageSource?)FallbackPlate(canvas, icon, size);
+        // 圆形图标的四角离圆周最远约 27px（画布对角线的一半减半径），要长到 30 才盖得住；
+        // 方形图标只有圆角处是空的，8 层就够。
+        int steps = OpaqueCoverage(icon) < 0.9 ? 32 : 8;
+        var grown = GrowEdges(canvas, steps) ?? (ImageSource)canvas;
+
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
             dc.PushClip(IconShape(new Rect(0, 0, size, size), size));
-            if (filled is not null) dc.DrawImage(filled, new Rect(0, 0, size, size));
+            // 兜底底色：边缘没长到的地方（极少数异形图标）不至于露出透明
+            if (EdgeColor(icon) is { } plate)
+                dc.DrawRectangle(new SolidColorBrush(plate), null, new Rect(0, 0, size, size));
+            dc.DrawImage(grown, new Rect(0, 0, size, size));
             dc.Pop();
         }
         var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
@@ -306,86 +314,74 @@ internal static class IconArt
     }
 
     /// <summary>
-    /// 兜底：图标连一个完全实心的像素都没有（全图半透明）时，退回原来的单片色。
-    /// 少见，但没这条就会画出一块透明画布。
+    /// 多源 BFS 把不透明区域向外扩 <paramref name="steps"/> 层：每层只填"贴着已知像素"的透明像素，
+    /// 颜色取它周围 3×3 里已知像素的平均。渐变会随之连续地铺开，图标内部不受影响。
+    /// 返回 null 表示整幅图没有任何不透明像素。
     /// </summary>
-    static BitmapSource? FallbackPlate(BitmapSource canvas, ImageSource icon, int size)
-    {
-        var plate = EdgeColor(icon);
-        if (plate is null) return canvas;
-        var visual = new DrawingVisual();
-        using (var dc = visual.RenderOpen())
-        {
-            dc.DrawRectangle(new SolidColorBrush(plate.Value), null, new Rect(0, 0, size, size));
-            dc.DrawImage(canvas, new Rect(0, 0, size, size));
-        }
-        var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(visual);
-        bitmap.Freeze();
-        return bitmap;
-    }
-
-    /// <summary>
-    /// 边缘延展（clamp-to-edge）：透明像素换成同一行最近的实色；整行都透明时再由列方向补。
-    ///
-    /// 先横后竖，因为绝大多数图标是"左右满、上下也满"，只有四个圆角是空的 ——
-    /// 横着外推一步就够，竖着只为兜底。返回 null 表示图里没有完全实心的像素。
-    /// </summary>
-    static BitmapSource? ExtendEdges(BitmapSource source)
+    static BitmapSource? GrowEdges(BitmapSource canvas, int steps)
     {
         try
         {
-            int w = source.PixelWidth, h = source.PixelHeight, stride = w * 4;
+            int w = canvas.PixelWidth, h = canvas.PixelHeight, stride = w * 4;
             var px = new byte[stride * h];
-            source.CopyPixels(px, stride, 0);
+            canvas.CopyPixels(px, stride, 0);
 
-            // 只拿完全不透明的像素当色源：半透明边的颜色是预乘过的，直接复制会带进脏色
-            const byte Solid = 255;
-            bool any = false;
+            int count = w * h;
+            var depth = new short[count];
+            Array.Fill(depth, (short)-1);
 
-            static void Take(byte[] px, int from, int to)
+            // 种子：足够不透明的像素。阈值不能用 255 —— Pbgra32 走 PNG/预乘一圈，
+            // "完全不透明"会变成 254，卡死就等于一个种子都没有。
+            var queue = new Queue<int>();
+            for (int i = 0; i < count; i++)
             {
-                px[to] = px[from];
-                px[to + 1] = px[from + 1];
-                px[to + 2] = px[from + 2];
-                px[to + 3] = 255;
+                if (px[i * 4 + 3] < 200) continue;
+                px[i * 4 + 3] = 255;
+                depth[i] = 0;
+                queue.Enqueue(i);
             }
+            if (queue.Count == 0) return null;
 
-            for (int y = 0; y < h; y++)
+            while (queue.Count > 0)
             {
-                int row = y * stride, last = -1;
-                for (int x = 0; x < w; x++)
+                int idx = queue.Dequeue();
+                int d = depth[idx];
+                if (d >= steps) continue;
+                int x = idx % w, y = idx / w;
+                for (int dy = -1; dy <= 1; dy++)
                 {
-                    int i = row + x * 4;
-                    if (px[i + 3] == Solid) { last = i; any = true; }
-                    else if (last >= 0) Take(px, last, i);
-                }
-                last = -1;
-                for (int x = w - 1; x >= 0; x--)
-                {
-                    int i = row + x * 4;
-                    if (px[i + 3] == Solid) last = i;
-                    else if (last >= 0) Take(px, last, i);
-                }
-            }
+                    int ny = y + dy;
+                    if (ny < 0 || ny >= h) continue;
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        int nx = x + dx;
+                        if (nx < 0 || nx >= w) continue;
+                        int nidx = ny * w + nx;
+                        if (depth[nidx] >= 0) continue;
 
-            if (!any) return null;
+                        int r = 0, g = 0, b = 0, n = 0;
+                        for (int ky = -1; ky <= 1; ky++)
+                        {
+                            int yy = ny + ky;
+                            if (yy < 0 || yy >= h) continue;
+                            for (int kx = -1; kx <= 1; kx++)
+                            {
+                                int xx = nx + kx;
+                                if (xx < 0 || xx >= w) continue;
+                                int k = yy * w + xx;
+                                if (depth[k] < 0) continue;
+                                b += px[k * 4]; g += px[k * 4 + 1]; r += px[k * 4 + 2]; n++;
+                            }
+                        }
+                        if (n == 0) continue;
 
-            for (int x = 0; x < w; x++)
-            {
-                int last = -1;
-                for (int y = 0; y < h; y++)
-                {
-                    int i = y * stride + x * 4;
-                    if (px[i + 3] == Solid) last = i;
-                    else if (last >= 0) Take(px, last, i);
-                }
-                last = -1;
-                for (int y = h - 1; y >= 0; y--)
-                {
-                    int i = y * stride + x * 4;
-                    if (px[i + 3] == Solid) last = i;
-                    else if (last >= 0) Take(px, last, i);
+                        px[nidx * 4] = (byte)(b / n);
+                        px[nidx * 4 + 1] = (byte)(g / n);
+                        px[nidx * 4 + 2] = (byte)(r / n);
+                        px[nidx * 4 + 3] = 255;
+                        depth[nidx] = (short)(d + 1);
+                        queue.Enqueue(nidx);
+                    }
                 }
             }
 
@@ -394,7 +390,7 @@ internal static class IconArt
             bmp.Freeze();
             return bmp;
         }
-        catch { return null; }
+        catch (Exception ex) { Log.Error(ex, "Growing icon edges"); return null; }
     }
 
     /// <summary>

@@ -102,5 +102,13 @@ internal static class IconPreview
         encoder.Save(stream);
     }
 
+    /// <summary>诊断用：把中间产物落盘（只在 --icon-preview 的调试路径上调用）。</summary>
+    internal static void Dump(ImageSource? source, string path)
+    {
+        if (source is not BitmapSource bitmap) { Out($"dump skipped (not a bitmap): {path}"); return; }
+        Save(bitmap, path);
+        Out($"dump: {path}");
+    }
+
     static void Out(string line) => Console.WriteLine(line);
 }
