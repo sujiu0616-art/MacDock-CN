@@ -25,6 +25,7 @@ internal static class IconPreview
         var targets = new List<string>();
         string? style = null;
         string? outDir = null;
+        bool rawHint = false;
 
         for (int i = 0; i < args.Count; i++)
         {
@@ -32,6 +33,8 @@ internal static class IconPreview
             {
                 case "--style" when i + 1 < args.Count: style = args[++i]; break;
                 case "--out" when i + 1 < args.Count: outDir = args[++i]; break;
+                // 不解析 .lnk：用来复现"Dock 固定项拿 lnk 名字当 hint"那条路
+                case "--raw-hint": rawHint = true; break;
                 default: targets.Add(args[i]); break;
             }
         }
@@ -55,9 +58,11 @@ internal static class IconPreview
                 continue;
             }
             // 和启动台同一条路：图标从 .lnk 解（那才是它实际显示的），底板名单按快捷方式的目标判断
-            string hint = target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
-                ? shortcuts.Target(target) ?? target
-                : target;
+            string hint = rawHint
+                ? target
+                : target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+                    ? shortcuts.Target(target) ?? target
+                    : target;
             Save(raw, Path.Combine(outDir, $"raw-{Path.GetFileNameWithoutExtension(target)}.png"));
 
             var icon = IconArt.Squircle(raw, Cell, hint, style) as BitmapSource;

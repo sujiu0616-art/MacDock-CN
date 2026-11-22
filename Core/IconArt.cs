@@ -86,6 +86,9 @@ internal static class IconArt
         ["flclash"] = White(),          // FlClash
         ["obsidian"] = White(),         // Obsidian
         ["chrome"] = White(),           // Google Chrome
+        ["google chrome"] = White(),    // Dock 里的固定项指向 "…\Google Chrome.lnk"，
+                                        //   裸名是 "Google Chrome"（不带 "chrome"），名单里必须单独写一条，
+                                        //   否则同一张图标在启动台是白底、在 Dock 里被吸成满幅（2026-11-22）
         ["msedge"] = White(),           // Microsoft Edge（配置里是 shell:AppsFolder\MSEdge）
         ["firefox"] = White(),          // Firefox
         ["chrome_proxy"] = White(),     // Gmail —— Windows 上的 Gmail 是 Chrome PWA，目标是 chrome_proxy.exe；
