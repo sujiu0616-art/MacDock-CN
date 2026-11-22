@@ -19,12 +19,31 @@ internal static class Icons
         if (string.IsNullOrEmpty(target)) return null;
         if (Cache.TryGetValue(target, out var cached)) return cached;
         var raw = ShellItems.Icon(target);
-        ImageSource? icon = IconArt.Squircle(raw, 0, target, style);
+        ImageSource? icon = IconArt.Squircle(raw, 0, HintFor(target), style);
 
         if (raw is null) Log.Info($"Icon: shell returned nothing for '{target}'");
         else if (icon is null) Log.Info($"Icon: squircle failed for '{target}' ({raw.PixelWidth}x{raw.PixelHeight})");
         Cache[target] = icon;
         return icon;
+    }
+
+    /// <summary>
+    /// 判断底板名单用的 hint：快捷方式要换成它指向的 exe。
+    ///
+    /// 名单是按 exe 名写的（"chrome" / "firefox"…），而 Dock 里的固定项常常是
+    /// "...\Google Chrome.lnk" —— 拿 lnk 名字（"Google Chrome"）去比永远对不上，
+    /// 于是同一张图标在启动台是白底、在 Dock 里却变成吸色满幅（2026-11-22 用户报的就是这个）。
+    /// </summary>
+    static string HintFor(string target)
+    {
+        if (!target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return target;
+        try
+        {
+            using var shortcuts = new LaunchpadModel.ShortcutTargets();
+            var exe = shortcuts.Target(target);
+            return string.IsNullOrWhiteSpace(exe) ? target : exe;
+        }
+        catch { return target; }
     }
 
     /// <summary>清空缓存（用户换了自定义图标后要重新解一次）。</summary>
