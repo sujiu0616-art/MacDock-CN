@@ -127,14 +127,17 @@ internal static class KeyLauncher
     {
         _threadId = (uint)GetCurrentThreadId();
         _proc ??= Callback;
+        // 时间戳先记：装好钩子的那一刻 _hook 就非零了，健康检查（NeedsRefresh）随时会读到它，
+        // 后写会有一个"钩子已在、时间戳还是 0"的瞬间，那一下就白白重建一次。
+        _installedAt = Environment.TickCount64;
         _hook = SetWindowsHookEx(WH_KEYBOARD_LL, _proc, GetModuleHandle(null), 0);
         if (_hook == IntPtr.Zero)
         {
             Log.Info("KeyLauncher: the keyboard hook was refused");
+            _installedAt = 0;
             return;
         }
         Log.Info($"KeyLauncher: hook installed (launchpadKey={_boundKey})");
-        _installedAt = Environment.TickCount64;
         if (_keyLog) Log.Info("KeyLauncher: key log is on - press the key you want, then look at log.txt");
 
         while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
