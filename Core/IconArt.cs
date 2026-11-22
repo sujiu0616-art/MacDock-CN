@@ -105,10 +105,10 @@ internal static class IconArt
                                         //   收到 76% 才留出一圈白。
 
         // ── 彩色/深色底板 ──
-        ["aclos-launcher"] = new(ValorantBlack, 1.0, Trim: 0.075),
-                                        // 无畏契约（E:\ACLOS\aclos-launcher.exe）：原图标是"红框（约 4.7%）+ 深黑底 + 红 V"。
-                                        //   用户要纯黑底、不要那圈红：先切掉自带红框（7.5%，留出抗锯齿的余量），
-                                        //   再铺满同色的深黑底板，接缝看不出来，剩下的就是黑底 + 红 V。
+        ["aclos-launcher"] = new(ValorantBlack, 1.0, Trim: 0.12),
+                                        // 无畏契约（E:\ACLOS\aclos-launcher.exe）：原图标是"红框 + 深黑底 + 红 V"。
+                                        //   用户要纯黑底、不要那圈红：先切掉自带红框（实测约 9%，取 12% 留余量），
+                                        //   再铺满同色的深黑底板（#0F1923 取自图标自身），接缝看不出来，剩下的就是黑底 + 红 V。
         ["mpc-be64"] = Dark(0.72),      // MPC-BE x64：黑色胶片图形，缩到 72% 在黑底四周留出呼吸空间。
     };
 
@@ -218,27 +218,19 @@ internal static class IconArt
     static ImageSource AsPlate(ImageSource icon, int size, PlateSpec spec)
     {
         double content = size * spec.Content;
-        double inset = (size - content) / 2;
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
             dc.PushClip(IconShape(new Rect(0, 0, size, size), size));
             dc.DrawRectangle(new SolidColorBrush(spec.Background), null, new Rect(0, 0, size, size));
 
-            if (spec.Trim > 0)
+            if (spec.Trim > 0 && CropSource(icon, spec.Trim) is { } cropped)
             {
-                // Viewbox 取源图中间那块（相对坐标），Stretch.Uniform 把它铺满内容框：
-                // 等于"先裁剪再缩放"，一次绘制完成，不额外生成中间位图。
-                var brush = new ImageBrush(icon)
-                {
-                    Stretch = Stretch.Uniform,
-                    AlignmentX = AlignmentX.Center,
-                    AlignmentY = AlignmentY.Center,
-                    ViewboxUnits = BrushMappingMode.RelativeToBoundingBox,
-                    Viewbox = new Rect(spec.Trim, spec.Trim, 1 - spec.Trim * 2, 1 - spec.Trim * 2),
-                };
-                brush.Freeze();
-                dc.DrawRectangle(brush, null, new Rect(inset, inset, content, content));
+                // 先裁源像素再缩放：ImageBrush 的 Viewbox 在这条路上不裁（试过，红边原样留着），
+                // CroppedBitmap 是像素级裁剪，量多少切多少。
+                double trimScale = Math.Min(content / cropped.PixelWidth, content / cropped.PixelHeight);
+                double cw = cropped.PixelWidth * trimScale, ch = cropped.PixelHeight * trimScale;
+                dc.DrawImage(cropped, new Rect((size - cw) / 2, (size - ch) / 2, cw, ch));
             }
             else
             {
@@ -253,6 +245,24 @@ internal static class IconArt
         bitmap.Render(visual);
         bitmap.Freeze();
         return bitmap;
+    }
+
+    /// <summary>把图标中间那块裁出来（四边各切 <paramref name="trim"/>），用来去掉自带的描边。</summary>
+    static BitmapSource? CropSource(ImageSource icon, double trim)
+    {
+        try
+        {
+            var source = icon as BitmapSource ?? ToBgra(icon);
+            if (source is null) return null;
+            int dx = (int)Math.Round(source.PixelWidth * trim);
+            int dy = (int)Math.Round(source.PixelHeight * trim);
+            int w = source.PixelWidth - dx * 2, h = source.PixelHeight - dy * 2;
+            if (w < 4 || h < 4) return null;
+            var cropped = new CroppedBitmap(source, new Int32Rect(dx, dy, w, h));
+            cropped.Freeze();
+            return cropped;
+        }
+        catch (Exception ex) { Log.Error(ex, "Cropping an icon"); return null; }
     }
 
     /// <summary>
