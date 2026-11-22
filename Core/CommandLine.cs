@@ -44,6 +44,9 @@ internal static class CommandLine
                 return SetAutostart(args.ElementAtOrDefault(1));
             case "--selftest":
                 return SelfTest();
+            case "--icon-preview":
+                // 调图标观感用：把原图和加工后的图标渲染成 PNG，不用开外壳（见 Core/IconPreview.cs）
+                return IconPreview.Run(args.Skip(1).ToList());
             case "--version":
                 Print(Version);
                 return 0;

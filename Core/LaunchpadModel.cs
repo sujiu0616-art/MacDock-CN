@@ -465,8 +465,9 @@ internal static class LaunchpadModel
     /// <summary>
     /// 解快捷方式的目标路径。用一次 WScript.Shell 的后期绑定调用，比每条都起一个 COM 对象快得多；
     /// 失败就返回 null（调用方按"未知目标"处理，不会因为一条坏链接丢掉整份清单）。
+    /// 预览工具（--icon-preview）也用它，保证调图标时看到的就是启动台里那一条。
     /// </summary>
-    sealed class ShortcutTargets : IDisposable
+    internal sealed class ShortcutTargets : IDisposable
     {
         readonly object? _shell;
 

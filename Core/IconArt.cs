@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -46,76 +47,113 @@ internal static class IconArt
     /// <summary>底板的不透明度。0xFF 是实心，图标坐在一块实色板上会显闷。</summary>
     const byte PlateAlpha = 0xC0;
 
-    // 176 足够：Dock 图标放大到最大也只有 76 DIU（150% 下 114px），256 是 2.2 倍过采样、每张多占 150KB。
     /// <summary>
-    /// 需要**白色底板**的图标（按 exe 文件名匹配）。
-    /// 这几个是"异形"：VSCode 的斜方块、FlClash/Obsidian 的抽象形状、
-    /// Chrome/Edge/Firefox 的圆形 —— 吸色填满会把它们糊成一块，只能套白底。
-    /// 其余图标（微信/B站/网易云这类本身就是彩色方块的）继续吸自己的边缘色。
+    /// 底板规格：垫什么颜色的板 + 图标在底板上占多大 + 先切掉图标自带的多少描边。
+    /// <see cref="Content"/> 是图标边长相对画布的比例：1.0 铺满，小于 1 四周留白，
+    /// 大于 1 表示故意放大到出血（让圆角裁掉多余部分）。
+    /// <see cref="Trim"/> 是**先**从图标四条边各切掉的比例，用来去掉原图自带的描边，
+    /// 再让底板色充当新的、粗细均匀的描边。
     /// </summary>
-    /// 只写**不含扩展名**的名字。因为它们既可能出现在 exe 路径里（…\Code.exe），
-    /// 也可能出现在 UWP 的 AUMID 里（shell:AppsFolder\MSEdge）——
-    /// 按带 .exe 的全名匹配会漏掉 AUMID 那种（Edge 就是这么漏的）。
-    static readonly HashSet<string> WhitePlateTargets = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "code",            // Visual Studio Code
-        "flclash",         // FlClash
-        "obsidian",        // Obsidian
-        "chrome",          // Google Chrome
-        "msedge",          // Microsoft Edge（配置里是 shell:AppsFolder\MSEdge）
-        "firefox",         // Firefox
-        // 2026-11-10 用户点名要白底的：
-        "chrome_proxy",    // Gmail —— Windows 上的 Gmail 是 Chrome PWA，目标是 chrome_proxy.exe；
-                           //   其它 Chrome PWA 也走这个 exe，会一起变白底（视觉上不算错）
-        "matlab",          // MATLAB R2024a（D:\matlab\bin\matlab.exe）
-        "canva",           // Canva
-        "wxwork",          // 企业微信
-        "pycharm64",       // PyCharm 2026.1
-        "steam",           // Steam
-        "telegram",        // Telegram
-        "winmemorycleaner",// Windows Memory Cleaner（快捷方式指向桌面上的 exe）
-    };
-
-    /// <summary>
-    /// 需要**深色底板**的图标：图形本身是浅色的，套白底就成了白底白图，等于没画。
-    /// Nahimic Companion 那个 N 是白色描线，白底上几乎看不见。
-    /// </summary>
-    static readonly HashSet<string> DarkPlateTargets = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "nahimicnotifsys", // Nahimic Companion（NhNotifSys\nahimic\nahimicNotifSys.exe）
-    };
+    readonly record struct PlateSpec(Color Background, double Content, double Trim = 0);
 
     /// <summary>深色底板的颜色：接近纯黑但比 #000 柔和，白色图形坐上去不刺眼。</summary>
     static readonly Color DarkPlateColor = Color.FromRgb(0x1A, 0x1A, 0x1D);
 
-    /// <summary>白色底板上图标占的边长比例。</summary>
-    const double WhitePlateContent = 0.85;
+    /// <summary>无畏契约图标自带的红（VALORANT 品牌红 #FF4655，图标里实测 #FE4553）。</summary>
+    static readonly Color ValorantRed = Color.FromRgb(0xFE, 0x45, 0x53);
+
+    /// <summary>底板上图标默认占的边长比例。</summary>
+    const double PlateContent = 0.85;
+
+    static PlateSpec White(double content = PlateContent) => new(Colors.White, content);
+    static PlateSpec Dark(double content = PlateContent) => new(DarkPlateColor, content);
+
+    // 176 足够：Dock 图标放大到最大也只有 76 DIU（150% 下 114px），256 是 2.2 倍过采样、每张多占 150KB。
+    /// <summary>
+    /// 逐应用底板名单，一条记录同时管"底色"和"留白"。
+    ///
+    /// 之前白底和深色底是两份 HashSet、留白是一个全局常量，于是"这个图标再把图形缩小一点"
+    /// 这种要求无处可写，只能一刀切。合成一张表之后每项都能单独调。
+    ///
+    /// 只写**不含扩展名**的名字。因为它们既可能出现在 exe 路径里（…\Code.exe），
+    /// 也可能出现在 UWP 的 AUMID 里（shell:AppsFolder\MSEdge）——
+    /// 按带 .exe 的全名匹配会漏掉 AUMID 那种（Edge 就是这么漏的）。
+    /// </summary>
+    static readonly Dictionary<string, PlateSpec> PlateTargets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // ── 白底：异形/透明背景的图形图标，吸色填满会把它们糊成一块 ──
+        ["code"] = White(),             // Visual Studio Code
+        ["flclash"] = White(),          // FlClash
+        ["obsidian"] = White(),         // Obsidian
+        ["chrome"] = White(),           // Google Chrome
+        ["msedge"] = White(),           // Microsoft Edge（配置里是 shell:AppsFolder\MSEdge）
+        ["firefox"] = White(),          // Firefox
+        ["chrome_proxy"] = White(),     // Gmail —— Windows 上的 Gmail 是 Chrome PWA，目标是 chrome_proxy.exe；
+                                        //   其它 Chrome PWA 也走这个 exe，会一起变白底（视觉上不算错）
+        ["matlab"] = White(),           // MATLAB R2024a（D:\matlab\bin\matlab.exe）
+        ["canva"] = White(),            // Canva
+        ["wxwork"] = White(),           // 企业微信
+        ["pycharm64"] = White(),        // PyCharm 2026.1
+        ["steam"] = White(),            // Steam
+        ["telegram"] = White(),         // Telegram
+        ["winmemorycleaner"] = White(), // Windows Memory Cleaner（快捷方式指向桌面上的 exe）
+        // 2026-11-22 用户点名：
+        ["artcraft-launcher"] = White(),// ArtCraft Launcher：图标只有一枚蓝色 A 字形、四周全透明，
+                                        //   吸色会把它填成一整块蓝（A 和底同色，等于没画）。
+        ["nahimicnotifsys"] = White(0.76),  // Nahimic Companion：原来是深色底板，用户改要白底 ——
+                                        //   图标是纯黑的 N，占满 256 画布；按 85% 摆放时 N 会顶到白板边缘，
+                                        //   收到 76% 才留出一圈白。
+
+        // ── 彩色/深色底板 ──
+        ["aclos-launcher"] = new(ValorantRed, 0.90, Trim: 0.05),
+                                        // 无畏契约（E:\ACLOS\aclos-launcher.exe）：原图标是"红框（约 4%）+ 深黑底 + 红 V"。
+                                        //   直接吸色铺满时红框贴着被裁的圆角走，四角发虚、粗细也不匀。
+                                        //   现在先切掉自带的那圈红（5%），留出约 5% 的红色底板当描边：
+                                        //   红边完整跟随 squircle 圆角，粗细一致，里面还是原来的黑底红 V。
+        ["mpc-be64"] = Dark(0.72),      // MPC-BE x64：黑色胶片图形，缩到 72% 在黑底四周留出呼吸空间。
+    };
 
     /// <param name="hint">图标来源（exe 路径或自定义文件路径），用来判断要不要套白底。</param>
+    /// <param name="style">
+    /// 逐项覆盖，可带留白比例：<c>white</c> / <c>dark</c>（别名 <c>black</c>）/ <c>fill</c> / <c>raw</c> /
+    /// <c>#RRGGBB</c>，后面可以跟 <c>:0.72</c> 这种内容比例，例如 <c>dark:0.7</c>、<c>#1A1A1D:1.1</c>。
+    /// </param>
     public static ImageSource? Squircle(ImageSource? icon, int size = 0, string? hint = null, string? style = null)
     {
         if (icon is null) return null;
         if (size <= 0) size = ShellItems.IconPixels;
         try
         {
-            // 逐项指定优先：style 非空就用它，否则按 hint 推断默认路径。
-            // 这样 6 个异形图标是默认规则，个别图标可以在配置里单独改成 white/fill/raw/#RRGGBB。
+            // 逐项指定优先：style 非空就用它，否则按 hint 查默认名单。
+            // 这样异形图标是默认规则，个别图标可以在配置里单独改底色和留白。
             string s = style?.Trim().ToLowerInvariant() ?? "";
             if (s.Length > 0 && s != "auto")
             {
-                if (s == "white") return AsWhitePlate(icon, size);
-                if (s == "fill") return AsFilled(icon, size);
-                if (s == "raw") return AsRaw(icon, size);
-                if (s.StartsWith('#') && TryParseColor(s, out var custom)) return AsColorPlate(icon, size, custom);
+                var (kind, content) = SplitStyle(s);
+                if (kind == "white") return AsPlate(icon, size, White(content));
+                if (kind is "dark" or "black") return AsPlate(icon, size, Dark(content));
+                if (kind == "fill") return AsFilled(icon, size);
+                if (kind == "raw") return AsRaw(icon, size);
+                if (kind.StartsWith('#') && TryParseColor(kind, out var custom)) return AsPlate(icon, size, new(custom, content));
             }
-            if (WantsPlate(DarkPlateTargets, hint)) return AsDarkPlate(icon, size);
-            return WantsPlate(WhitePlateTargets, hint) ? AsWhitePlate(icon, size) : AsFilled(icon, size);
+            return TryGetPlate(hint, out var spec) ? AsPlate(icon, size, spec) : AsFilled(icon, size);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Rounding an icon");
             return icon;
         }
+    }
+
+    /// <summary>拆 "white:0.72" → ("white", 0.72)。没写比例就用默认值。</summary>
+    static (string Kind, double Content) SplitStyle(string style)
+    {
+        int colon = style.LastIndexOf(':');
+        // "#RRGGBB" 里没有冒号，所以这里的冒号一定是比例分隔符
+        if (colon > 0 && double.TryParse(style[(colon + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+            && value > 0.1 && value < 1.6)
+            return (style[..colon], value);
+        return (style, PlateContent);
     }
 
     /// <summary>解析 #RGB / #RRGGBB。</summary>
@@ -155,28 +193,10 @@ internal static class IconArt
         return bitmap;
     }
 
-    /// <summary>用指定颜色填满，再叠原图标（铺满）+ 裁圆角。</summary>
-    static ImageSource AsColorPlate(ImageSource icon, int size, Color color)
+    /// <summary>hint（exe / .lnk / AUMID）命中名单就拿到它的底板规格。名单里只写不含扩展名的裸名。</summary>
+    static bool TryGetPlate(string? hint, out PlateSpec spec)
     {
-        var visual = new DrawingVisual();
-        using (var dc = visual.RenderOpen())
-        {
-            dc.PushClip(IconShape(new Rect(0, 0, size, size), size));
-            dc.DrawRectangle(new SolidColorBrush(color), null, new Rect(0, 0, size, size));
-            double scale = Math.Max(size / icon.Width, size / icon.Height);
-            double w = icon.Width * scale, h = icon.Height * scale;
-            dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
-            dc.Pop();
-        }
-        var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(visual);
-        bitmap.Freeze();
-        return bitmap;
-    }
-
-    /// <summary>hint（exe / .lnk / AUMID）是否命中某个名单。名单里只写不含扩展名的裸名。</summary>
-    static bool WantsPlate(HashSet<string> names, string? hint)
-    {
+        spec = default;
         if (string.IsNullOrWhiteSpace(hint)) return false;
         try
         {
@@ -184,30 +204,50 @@ internal static class IconArt
             if (file.Length == 0) return false;
             // 去掉扩展名再比：exe 路径给的是 "Code.exe"，AUMID 给的是 "MSEdge"
             var bare = System.IO.Path.GetFileNameWithoutExtension(file);
-            return names.Contains(bare) || names.Contains(file);
+            return PlateTargets.TryGetValue(bare, out spec) || PlateTargets.TryGetValue(file, out spec);
         }
         catch { return false; }
     }
 
-    /// <summary>白色底板：满画布的白色圆角方块，原图标缩到 85% 居中。</summary>
-    static ImageSource AsWhitePlate(ImageSource icon, int size) => AsPlate(icon, size, Colors.White);
-
-    /// <summary>深色底板：排版和白色底板完全一样（图标同样缩到 85%），只是底色换成深灰。</summary>
-    static ImageSource AsDarkPlate(ImageSource icon, int size) => AsPlate(icon, size, DarkPlateColor);
-
-    /// <summary>实色底板 + 缩放居中的图标。</summary>
-    static ImageSource AsPlate(ImageSource icon, int size, Color background)
+    /// <summary>
+    /// 实色底板 + 缩放居中的图标。
+    ///
+    /// <c>spec.Content</c> 大于 1 时图标比画布还大，多出来的部分被圆角裁掉；
+    /// <c>spec.Trim</c> 大于 0 时先从原图标四条边各切掉这么多，再填进内容框 ——
+    /// 切掉的是图标自带的描边，底板的颜色就成了新的描边（无畏契约那圈红框）。
+    /// </summary>
+    static ImageSource AsPlate(ImageSource icon, int size, PlateSpec spec)
     {
-        double content = size * WhitePlateContent;
+        double content = size * spec.Content;
+        double inset = (size - content) / 2;
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
             dc.PushClip(IconShape(new Rect(0, 0, size, size), size));
-            dc.DrawRectangle(new SolidColorBrush(background), null, new Rect(0, 0, size, size));
+            dc.DrawRectangle(new SolidColorBrush(spec.Background), null, new Rect(0, 0, size, size));
 
-            double scale = Math.Min(content / icon.Width, content / icon.Height);
-            double w = icon.Width * scale, h = icon.Height * scale;
-            dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
+            if (spec.Trim > 0)
+            {
+                // Viewbox 取源图中间那块（相对坐标），Stretch.Uniform 把它铺满内容框：
+                // 等于"先裁剪再缩放"，一次绘制完成，不额外生成中间位图。
+                var brush = new ImageBrush(icon)
+                {
+                    Stretch = Stretch.Uniform,
+                    AlignmentX = AlignmentX.Center,
+                    AlignmentY = AlignmentY.Center,
+                    ViewboxUnits = BrushMappingMode.RelativeToBoundingBox,
+                    Viewbox = new Rect(spec.Trim, spec.Trim, 1 - spec.Trim * 2, 1 - spec.Trim * 2),
+                };
+                brush.Freeze();
+                dc.DrawRectangle(brush, null, new Rect(inset, inset, content, content));
+            }
+            else
+            {
+                // Min 而不是 Max：铺满的是"内容框"，不是画布本身
+                double scale = Math.Min(content / icon.Width, content / icon.Height);
+                double w = icon.Width * scale, h = icon.Height * scale;
+                dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
+            }
             dc.Pop();
         }
         var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
@@ -216,39 +256,136 @@ internal static class IconArt
         return bitmap;
     }
 
-    /// <summary>方形图标：吸自己的边缘色填满画布，再裁圆角。</summary>
     /// <summary>
-    /// 方形图标：吸自己的边缘色填满画布，再叠原图标，最后裁圆角。
+    /// 方形图标：把图标铺满画布，四周由它的边缘色自然延伸出去，最后裁圆角。
     ///
-    /// 关键在 **bleed**：填色矩形和图标都比画布大 4%，超出部分由圆角裁掉。
+    /// 关键在 **bleed**：图标比画布大 4%，超出部分由圆角裁掉。
     /// 不这么做的话，图标边缘那一圈抗锯齿的半透明像素会落在画布内部，
     /// 和底下的填色叠出一条淡淡的缝 —— 看着就是"没有浑然一体"。
-    /// 放大 4% 之后，裁切边界落在图标的实心区域里，边缘就是纯粹的同一种颜色。
+    ///
+    /// 底板不再是"一个众数色"：渐变图标（HuionTablet 是青→蓝渐变）四角的颜色本来就各不相同，
+    /// 填一个中间调必定出现色差。改成"边缘延展"——图标没盖到的像素用同一行/列最近的实色外推，
+    /// 填出来的颜色天然和图标边缘连续，渐变也接得上。
     /// </summary>
     static ImageSource AsFilled(ImageSource icon, int size)
     {
         const double Bleed = 0.04;          // 单边溢出比例
-        double over = size * Bleed;
+        double scale = Math.Max(size / icon.Width, size / icon.Height) * (1 + Bleed * 2);
+        double w = icon.Width * scale, h = icon.Height * scale;
+
+        // 第一遍：图标铺满画布（先不裁切），拿到"图标摊在画布上的样子"
+        var spread = new DrawingVisual();
+        using (var dc = spread.RenderOpen())
+            dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
+        var canvas = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+        canvas.Render(spread);
+        canvas.Freeze();
+
+        // 第二遍：透明处用邻近实色补齐，再按 squircle 裁切
+        var filled = ExtendEdges(canvas) ?? (ImageSource?)FallbackPlate(canvas, icon, size);
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
             dc.PushClip(IconShape(new Rect(0, 0, size, size), size));
-
-            var plate = EdgeColor(icon);
-            if (plate is not null)
-                dc.DrawRectangle(new SolidColorBrush(plate.Value), null,
-                    new Rect(-over, -over, size + over * 2, size + over * 2));
-
-            // 图标同样放大 4%：裁切边界落在图标实心区域内部
-            double scale = Math.Max(size / icon.Width, size / icon.Height) * (1 + Bleed * 2);
-            double w = icon.Width * scale, h = icon.Height * scale;
-            dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
+            if (filled is not null) dc.DrawImage(filled, new Rect(0, 0, size, size));
             dc.Pop();
         }
         var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(visual);
         bitmap.Freeze();
         return bitmap;
+    }
+
+    /// <summary>
+    /// 兜底：图标连一个完全实心的像素都没有（全图半透明）时，退回原来的单片色。
+    /// 少见，但没这条就会画出一块透明画布。
+    /// </summary>
+    static BitmapSource? FallbackPlate(BitmapSource canvas, ImageSource icon, int size)
+    {
+        var plate = EdgeColor(icon);
+        if (plate is null) return canvas;
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle(new SolidColorBrush(plate.Value), null, new Rect(0, 0, size, size));
+            dc.DrawImage(canvas, new Rect(0, 0, size, size));
+        }
+        var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        bitmap.Freeze();
+        return bitmap;
+    }
+
+    /// <summary>
+    /// 边缘延展（clamp-to-edge）：透明像素换成同一行最近的实色；整行都透明时再由列方向补。
+    ///
+    /// 先横后竖，因为绝大多数图标是"左右满、上下也满"，只有四个圆角是空的 ——
+    /// 横着外推一步就够，竖着只为兜底。返回 null 表示图里没有完全实心的像素。
+    /// </summary>
+    static BitmapSource? ExtendEdges(BitmapSource source)
+    {
+        try
+        {
+            int w = source.PixelWidth, h = source.PixelHeight, stride = w * 4;
+            var px = new byte[stride * h];
+            source.CopyPixels(px, stride, 0);
+
+            // 只拿完全不透明的像素当色源：半透明边的颜色是预乘过的，直接复制会带进脏色
+            const byte Solid = 255;
+            bool any = false;
+
+            static void Take(byte[] px, int from, int to)
+            {
+                px[to] = px[from];
+                px[to + 1] = px[from + 1];
+                px[to + 2] = px[from + 2];
+                px[to + 3] = 255;
+            }
+
+            for (int y = 0; y < h; y++)
+            {
+                int row = y * stride, last = -1;
+                for (int x = 0; x < w; x++)
+                {
+                    int i = row + x * 4;
+                    if (px[i + 3] == Solid) { last = i; any = true; }
+                    else if (last >= 0) Take(px, last, i);
+                }
+                last = -1;
+                for (int x = w - 1; x >= 0; x--)
+                {
+                    int i = row + x * 4;
+                    if (px[i + 3] == Solid) last = i;
+                    else if (last >= 0) Take(px, last, i);
+                }
+            }
+
+            if (!any) return null;
+
+            for (int x = 0; x < w; x++)
+            {
+                int last = -1;
+                for (int y = 0; y < h; y++)
+                {
+                    int i = y * stride + x * 4;
+                    if (px[i + 3] == Solid) last = i;
+                    else if (last >= 0) Take(px, last, i);
+                }
+                last = -1;
+                for (int y = h - 1; y >= 0; y--)
+                {
+                    int i = y * stride + x * 4;
+                    if (px[i + 3] == Solid) last = i;
+                    else if (last >= 0) Take(px, last, i);
+                }
+            }
+
+            var bmp = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
+            bmp.WritePixels(new Int32Rect(0, 0, w, h), px, stride, 0);
+            bmp.Freeze();
+            return bmp;
+        }
+        catch { return null; }
     }
 
     /// <summary>
