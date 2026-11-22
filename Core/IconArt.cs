@@ -112,6 +112,20 @@ internal static class IconArt
         ["mpc-be64"] = Dark(0.72),      // MPC-BE x64：黑色胶片图形，缩到 72% 在黑底四周留出呼吸空间。
     };
 
+    /// <summary>
+    /// 走"边缘长出颜色"（<see cref="AsGrown"/>）而不是默认"众数色铺满"的图标。
+    ///
+    /// 2026-11-22 用户点名的这三个：渐变图标（HuionTablet 青→蓝）和圆形图标（HFSS、AutoHotkey），
+    /// 边缘本来就不是一个颜色，铺众数色四角必出色差。
+    /// **只勾这三个**：其余图标保持原来的观感，不为三个图标把全站换算法。
+    /// </summary>
+    static readonly HashSet<string> GrowEdgeTargets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "huiontablet",   // HuionTablet（C:\Program Files\HuionTablet\HuionTablet.exe）
+        "hfss",          // HFSS 15.0（E:\Program Files\AnsysEM\HFSS15.0\Win64\hfss.exe）
+        "autohotkeyux",  // AutoHotkey Dash（C:\Program Files\AutoHotkey\UX\AutoHotkeyUX.exe）
+    };
+
     /// <param name="hint">图标来源（exe 路径或自定义文件路径），用来判断要不要套白底。</param>
     /// <param name="style">
     /// 逐项覆盖，可带留白比例：<c>white</c> / <c>dark</c>（别名 <c>black</c>）/ <c>fill</c> / <c>raw</c> /
@@ -135,7 +149,8 @@ internal static class IconArt
                 if (kind == "raw") return AsRaw(icon, size);
                 if (kind.StartsWith('#') && TryParseColor(kind, out var custom)) return AsPlate(icon, size, new(custom, content));
             }
-            return TryGetPlate(hint, out var spec) ? AsPlate(icon, size, spec) : AsFilled(icon, size);
+            if (TryGetPlate(hint, out var spec)) return AsPlate(icon, size, spec);
+            return WantsGrow(hint) ? AsGrown(icon, size) : AsFilled(icon, size);
         }
         catch (Exception ex)
         {
@@ -196,16 +211,28 @@ internal static class IconArt
     static bool TryGetPlate(string? hint, out PlateSpec spec)
     {
         spec = default;
-        if (string.IsNullOrWhiteSpace(hint)) return false;
+        return BareName(hint) is { } bare && PlateTargets.TryGetValue(bare, out spec);
+    }
+
+    /// <summary>这个图标要不要走"边缘长出颜色"那条路。</summary>
+    static bool WantsGrow(string? hint) =>
+        BareName(hint) is { } bare && GrowEdgeTargets.Contains(bare);
+
+    /// <summary>
+    /// 取文件名（不含扩展名）当名单的键。
+    /// exe 路径给的是 "Code.exe"，UWP 的 AUMID 给的是 "MSEdge"，两种都要能对上。
+    /// </summary>
+    static string? BareName(string? hint)
+    {
+        if (string.IsNullOrWhiteSpace(hint)) return null;
         try
         {
             var file = System.IO.Path.GetFileName(hint.Trim().Trim('"'));
-            if (file.Length == 0) return false;
-            // 去掉扩展名再比：exe 路径给的是 "Code.exe"，AUMID 给的是 "MSEdge"
+            if (file.Length == 0) return null;
             var bare = System.IO.Path.GetFileNameWithoutExtension(file);
-            return PlateTargets.TryGetValue(bare, out spec) || PlateTargets.TryGetValue(file, out spec);
+            return bare.Length == 0 ? null : bare;
         }
-        catch { return false; }
+        catch { return null; }
     }
 
     /// <summary>
@@ -266,19 +293,50 @@ internal static class IconArt
     }
 
     /// <summary>
-    /// 方形图标：图标按原比例铺满画布，四周的透明区域用**图标边缘自己的颜色**一层层长出去，
-    /// 最后按 squircle 裁切。
+    /// 方形图标：吸自己的边缘色填满画布，再叠原图标，最后裁圆角。
     ///
-    /// 关键在 **bleed**：图标比画布大 4%，超出部分由圆角裁掉 ——
-    /// 不这么做的话，图标边缘那一圈抗锯齿的半透明像素会落在画布内部，和底色叠出一条淡缝。
-    ///
-    /// 边缘颜色为什么不用"取最外圈众数色填满一片"：渐变图标（HuionTablet 是青→蓝）
-    /// 四角颜色本来就不一样，填一个中间调必有色差。
-    /// 也不用"逐像素按行列 clamp"（试过）：那会把图标内部半透明的高光当成空洞糊掉，
-    /// HFSS / AutoHotkey 这种带光泽的图标会出一身条纹。
-    /// 现在走多源 BFS：只有图标外面的未知像素会被填，颜色取已知邻居的平均，图标本体一个像素都不动。
+    /// 关键在 **bleed**：填色矩形和图标都比画布大 4%，超出部分由圆角裁掉。
+    /// 不这么做的话，图标边缘那一圈抗锯齿的半透明像素会落在画布内部，
+    /// 和底下的填色叠出一条淡淡的缝 —— 看着就是"没有浑然一体"。
+    /// 放大 4% 之后，裁切边界落在图标的实心区域里，边缘就是纯粹的同一种颜色。
     /// </summary>
     static ImageSource AsFilled(ImageSource icon, int size)
+    {
+        const double Bleed = 0.04;          // 单边溢出比例
+        double over = size * Bleed;
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.PushClip(IconShape(new Rect(0, 0, size, size), size));
+
+            var plate = EdgeColor(icon);
+            if (plate is not null)
+                dc.DrawRectangle(new SolidColorBrush(plate.Value), null,
+                    new Rect(-over, -over, size + over * 2, size + over * 2));
+
+            // 图标同样放大 4%：裁切边界落在图标实心区域内部
+            double scale = Math.Max(size / icon.Width, size / icon.Height) * (1 + Bleed * 2);
+            double w = icon.Width * scale, h = icon.Height * scale;
+            dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
+            dc.Pop();
+        }
+        var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        bitmap.Freeze();
+        return bitmap;
+    }
+
+    /// <summary>
+    /// 只给点名过的图标用：图标铺满画布，四周的透明区域用**图标边缘自己的颜色**向外长出去。
+    ///
+    /// 全站默认还是 <see cref="AsFilled"/>（一个众数色铺满）；这条只挂在 <see cref="GrowEdgeTargets"/> 上，
+    /// 因为"取众数色"遇到渐变图标（HuionTablet 青→蓝）和圆形图标（HFSS）时四角必出色差。
+    ///
+    /// 实现是多源 BFS：只有图标外面的未知像素会被填，颜色取已知邻居的平均，图标本体一个像素都不改。
+    /// 试过两条错路：逐像素按行列 clamp 会把图标内部半透明的高光当空洞糊掉（出一身条纹）；
+    /// 把图标平移叠加则连中心内容一起画 32 次，出重影。
+    /// </summary>
+    static ImageSource AsGrown(ImageSource icon, int size)
     {
         const double Bleed = 0.04;      // 单边溢出比例
         double scale = Math.Max(size / icon.Width, size / icon.Height) * (1 + Bleed * 2);
