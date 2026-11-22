@@ -112,6 +112,9 @@ internal static class Launcher
                     Arguments = item.Config.Arguments ?? "",
                 };
                 if (!string.IsNullOrEmpty(dir)) psi.WorkingDirectory = dir;
+                // Electron 应用看到这条变量会以纯 Node 模式跑（无窗口、秒退 0）。外壳自己启动时已经清过，
+                // 这里再清一次：免得中途被别的父进程塞回来（UseShellExecute=false 才能改子进程环境）。
+                psi.Environment.Remove("ELECTRON_RUN_AS_NODE");
             }
             else
             {

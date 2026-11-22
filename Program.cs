@@ -10,6 +10,17 @@ internal static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        // 环境里的 ELECTRON_RUN_AS_NODE 会让 Electron 应用以纯 Node 模式跑：不建窗口、立刻退出 0。
+        // 外壳若是从 Node 工具链的终端里拉起来的，这条变量会一直跟着它，再传给每一个子进程 ——
+        // 表现就是"从 Dock 点 ZCode / 智谱清言没反应"（2026-11-22 实测：带它启动 exit 0，去掉就正常）。
+        // 这里先记录再清掉，免得外壳把会话环境原样转交给应用。
+        string? electronNode = Environment.GetEnvironmentVariable("ELECTRON_RUN_AS_NODE");
+        if (!string.IsNullOrEmpty(electronNode))
+        {
+            Environment.SetEnvironmentVariable("ELECTRON_RUN_AS_NODE", null);
+            Log.Info($"Environment: ELECTRON_RUN_AS_NODE={electronNode} inherited - cleared for child processes");
+        }
+
         // The guard runs this same app under another name, without any UI (see Core/Guard.cs).
         switch (args.FirstOrDefault())
         {
