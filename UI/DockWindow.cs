@@ -1073,9 +1073,12 @@ internal sealed class DockWindow : Window
 
     void UpdatePlate(double slide)
     {
-        double v0 = Math.Max(0, _m.EdgeGap - slide);
-        double v1 = _m.EdgeGap + _plateThickness - slide;
-        bool visible = !_fullscreen && v1 - v0 > 0.5;
+        // 板在屏幕上的**静止**矩形：收起/展开的位移交给玻璃窗口内部的变换，窗口尺寸一帧都不变。
+        // 以前是把板按 slide 压扁再逐帧 SetWindowPos 一个更小的窗口 —— 分层窗口每改一次尺寸都要
+        // 重建整块表面，那就是收起动画不丝滑、还顺带在屏幕边上留残影的原因。
+        double v0 = _m.EdgeGap;
+        double v1 = _m.EdgeGap + _plateThickness;
+        bool visible = !_fullscreen && v1 - slide > 0.5;
         if (visible)
         {
             // 顶部呼吸：底板高度不动，只让它在左右方向跟着张一点（左右有空间）
@@ -1089,11 +1092,11 @@ internal sealed class DockWindow : Window
             // 玻璃、1px 描边、三层阴影现在都由 BackdropWindow 画，一次调用排完 —— 三者只有一次
             // 可见性切换，DWM 合成不可能只画出阴影而漏掉玻璃（那正是"屏幕上留一条黑边"的成因）。
             // 拖动中被拖图标的槽位会关闭、板随之缩窄，这时候不画边缘：差一帧就会露出半截深色。
-            _backdrop.SetPlate(bounds, (int)Math.Round(_m.PlateRadius * _scale), Edge, !_dragging);
+            _backdrop.SetPlate(bounds, (int)Math.Round(_m.PlateRadius * _scale), Edge, !_dragging, slide);
         }
         else
         {
-            _backdrop.SetPlate(default, 0, Edge, false);
+            _backdrop.SetPlate(default, 0, Edge, false, 0);
         }
         _backdrop.SetVisible(visible && !_launchpadOpen);
     }

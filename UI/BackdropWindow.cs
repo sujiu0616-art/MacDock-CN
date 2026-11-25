@@ -43,6 +43,10 @@ internal sealed class BackdropWindow : Window
     const double RimInset = 0.5;
 
     readonly Canvas _root = new();
+    /// <summary>整块板（玻璃+描边+阴影）在窗口内的平移量。收起/展开只动它 —— 窗口本身尺寸不动。</summary>
+    readonly TranslateTransform _slide = new();
+    /// <summary>开机滑入动画挂在这一层，和日常的 <see cref="_slide"/> 互不打架。</summary>
+    readonly Grid _outer = new();
     readonly Border _tint = new();
     readonly Path _rim = new()
     {
@@ -91,7 +95,9 @@ internal sealed class BackdropWindow : Window
         _root.Children.Add(_tint);
         foreach (var layer in _shadows) _root.Children.Add(layer);
         _root.Children.Add(_rim);
-        Content = _root;
+        _root.RenderTransform = _slide;
+        _outer.Children.Add(_root);
+        Content = _outer;
     }
 
     public IntPtr Handle { get; private set; }
@@ -109,13 +115,20 @@ internal sealed class BackdropWindow : Window
     /// 摆放玻璃板（物理像素），并把描边与阴影按同一条 squircle 画在它外面。
     /// <paramref name="edges"/> 为 false 时只画玻璃（拖动中被拖图标的槽位会关闭、板随之缩窄，
     /// 这时候阴影跟着重排会和玻璃差一帧，用户截图抓到过"露出半截深色"）。
+    /// <paramref name="slideDiu"/> 是收起/展开时整块板沿"离开屏幕"方向的位移量（DIU）：
+    /// 只改内容变换，窗口矩形保持静止 —— 每帧改分层窗口的尺寸都要重建整块表面，
+    /// 那是收起动画一顿一顿的来源。
     /// </summary>
-    public void SetPlate(RECT platePx, int radiusPx, DockEdge edge, bool edges)
+    public void SetPlate(RECT platePx, int radiusPx, DockEdge edge, bool edges, double slideDiu)
     {
         if (Handle == IntPtr.Zero) return;
         bool show = platePx.Width > 0 && platePx.Height > 0;
         double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
         if (scale <= 0) scale = 1;
+
+        // 滑动量每帧都在变，必须放在几何缓存之前 —— 缓存只拦"重排"，不拦平移。
+        _slide.X = edge switch { DockEdge.Left => -slideDiu, DockEdge.Right => slideDiu, _ => 0 };
+        _slide.Y = edge switch { DockEdge.Top => -slideDiu, DockEdge.Bottom => slideDiu, _ => 0 };
 
         // 窗口要装下阴影：按最外圈带宽外扩，方向取决于 Dock 贴哪条边。
         int bandPx = (int)Math.Ceiling(ShadowBand * scale);
@@ -247,8 +260,9 @@ internal sealed class BackdropWindow : Window
     /// </summary>
     public void SlideIn(int ms, double fromDiu)
     {
+        // 挂在 _outer 上：_root 的变换归日常的收起/展开滑动（_slide）所有，两者不能共用一个实例。
         var slide = new TranslateTransform(0, fromDiu);
-        _root.RenderTransform = slide;
+        _outer.RenderTransform = slide;
         var motion = new System.Windows.Media.Animation.DoubleAnimation(fromDiu, 0, TimeSpan.FromMilliseconds(ms))
         {
             EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut },
