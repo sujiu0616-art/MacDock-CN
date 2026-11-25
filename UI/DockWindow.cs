@@ -1030,11 +1030,11 @@ internal sealed class DockWindow : Window
         _layout.Compute(_m, _slots, _length,
             _pointer, _magnify, 1, 1,          // 鼠标悬停
             // 呼吸：B 是中心，A/C 只轻轻跟一点，再往外一律不动。
-            // Range = IconSize * 2.6 = 83 DIU，系数 0.694575 → 半径 57.6 DIU（用户三次要求两侧幅度各再大 5%，
+            // Range = IconSize * 2.6 = 83 DIU，系数 0.729304 → 半径 60.5 DIU（用户四次要求两侧幅度各再大 5%，
             // 原系数是 0.60；半径再大，同一格距离上的 Falloff 就抬起来，中心图标幅度不变、两侧变大）；
             // 一格的中心距是 36.3，所以 A/C 落在 Falloff ≈ 0.19 → 幅度约 3.4%（B 仍是 18%，
             // 网格 2 的 72 DIU 仍在半径外，不参与）。
-            breatheIndex, _breath, 0.694575);
+            breatheIndex, _breath, 0.729304);
         _breathe = _breath * _m.IconSize;
 
         _hoverIndex = -1;
