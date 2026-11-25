@@ -73,6 +73,15 @@ internal sealed class BackdropWindow : Window
     DockEdge _lastEdge = (DockEdge)(-1);
     /// <summary>上次写进 SetWindowPos 的窗口矩形（含阴影外扩），只在这上面去重。</summary>
     RECT _lastWindow = new(-32768, -32768, -32768, -32768);
+    /// <summary>窗口宽度的下限（只增）。放大/呼吸时板变宽不回缩，避免每帧重建表面。</summary>
+    int _winWidthPx;
+
+    /// <summary>图标集合变了（增删固定项、运行项出现/消失）：允许窗口重新收缩到实际需要的宽度。</summary>
+    public void ResetPlateWidth()
+    {
+        _winWidthPx = 0;
+        _lastWindow = new RECT(-32768, -32768, -32768, -32768);
+    }
 
     public BackdropWindow()
     {
@@ -137,8 +146,17 @@ internal sealed class BackdropWindow : Window
         int leftPx = edge == DockEdge.Right ? 0 : bandPx;
         int rightPx = edge == DockEdge.Left ? 0 : bandPx;
 
+        // 窗口宽度只增不减：放大与呼吸让板一帧宽一帧窄，窗口跟着改尺寸就等于每帧重建分层表面。
+        // 板在窗口里居中绘制，多出来的那圈是全透明的，看不出来。图标集合变了才由 ResetPlateWidth 收缩。
+        int needWidthPx = platePx.Width + leftPx + rightPx;
+        if (needWidthPx > _winWidthPx) _winWidthPx = needWidthPx;
+        int winWidthPx = Math.Max(_winWidthPx, needWidthPx);
+        int winHeightPx = platePx.Height + upPx + downPx;
+
         var window = show
-            ? new RECT(platePx.Left - leftPx, platePx.Top - upPx, platePx.Right + rightPx, platePx.Bottom + downPx)
+            ? new RECT(
+                (platePx.Left + platePx.Right) / 2 - winWidthPx / 2, platePx.Top - upPx,
+                (platePx.Left + platePx.Right) / 2 - winWidthPx / 2 + winWidthPx, platePx.Top - upPx + winHeightPx)
             : default;
 
         if (show && !window.Equals(_lastWindow))
@@ -174,9 +192,9 @@ internal sealed class BackdropWindow : Window
         }
         _hidden = false;
 
-        // 板在窗口内的位置（DIU）：窗口 = 板外扩，所以原点往里缩 leftPx / upPx。
-        double x = leftPx / scale;
-        double y = upPx / scale;
+        // 板在窗口内的位置（DIU）：窗口宽度按最大板宽固定，板居中 —— 放大/呼吸只重画矢量，不动窗口。
+        double x = (platePx.Left - window.Left) / scale;
+        double y = (platePx.Top - window.Top) / scale;
         double w = platePx.Width / scale;
         double h = platePx.Height / scale;
         double radius = Math.Max(0, radiusPx) / scale;

@@ -58,6 +58,24 @@ internal sealed class DockItemView
 
     public DockItem Item { get; }
 
+    BitmapScalingMode _scaling = BitmapScalingMode.HighQuality;
+
+    /// <summary>
+    /// 图标在放大/呼吸动画进行时用线性采样，动画停下立刻切回高质量。
+    ///
+    /// 官方文档点名的掉帧主因就是这里：动画化位图缩放时，默认的高质量重采样（Fant）
+    /// 会吃掉足够多的算力把帧率拖下去。静止帧人眼要求高（图标要锐），而缩放中的过渡帧
+    /// 在 18% 的幅度内两种采样的差别看不出来 —— 所以按"动画中/静止"切换，观感一点不变。
+    /// </summary>
+    public void SetAnimatedScaling(bool animated)
+    {
+        if (_image is null) return;
+        var mode = animated ? BitmapScalingMode.Linear : BitmapScalingMode.HighQuality;
+        if (mode == _scaling) return;
+        _scaling = mode;
+        RenderOptions.SetBitmapScalingMode(_image, mode);
+    }
+
     /// <summary>图标元素的固定边长：放大动画只改 ScaleTransform，不再每帧改 Width/Height。</summary>
     public void SetIconBase(double size)
     {

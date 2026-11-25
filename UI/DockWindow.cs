@@ -60,6 +60,8 @@ internal sealed class DockWindow : Window
     double _plateThickness; // the plate follows the tallest icon while the dock magnifies
     double _breathe;        // 顶部呼吸幅度（DIU）：底板左右胀
     double _breath;         // 平滑后的呼吸量 0..1
+    /// <summary>图标当前是不是处于"动画中"的采样模式（见 DockItemView.SetAnimatedScaling）。</summary>
+    bool _iconsAnimating;
     double _breathPtr;      // 平滑后的呼吸中心（DIU）
     bool _breathPtrSet;
     AppBar? _appBar;
@@ -143,6 +145,7 @@ internal sealed class DockWindow : Window
     // Drag state: reordering / removing a pinned icon, and dropping a file on the dock
     Point _pressPos;
     bool _dragging;
+    int _entryCount = -1;    // 上一帧的图标数量：变化了才让玻璃窗口收缩宽度
     bool _dragRemove;
     DockItem? _dragItem;
     double _dragU, _dragV, _dragFracU, _dragFracV, _iconBase;
@@ -840,9 +843,17 @@ internal sealed class DockWindow : Window
             if (_views.ContainsKey(item)) continue;
             var view = new DockItemView(item);
             view.AddTo(_canvas);
+            view.SetAnimatedScaling(_iconsAnimating);   // 新建的图标跟上当前的采样模式
             _views.Add(item, view);
         }
         if (_pressed is not null && !_entries.Contains(_pressed)) _pressed = null;
+
+        // 图标数量变了才允许玻璃窗口收回实际宽度（放大/呼吸期间的宽度变化不回缩，见 ResetPlateWidth）。
+        if (_entries.Count != _entryCount)
+        {
+            _entryCount = _entries.Count;
+            _backdrop.ResetPlateWidth();
+        }
     }
 
     // ───────────────────────── Frame ─────────────────────────
@@ -899,6 +910,15 @@ internal sealed class DockWindow : Window
         if (breathTarget > 0) _breathPtrSet = true;
         _breath = Approach(_breath, breathTarget, dt, 0.05);
         _breathPtr = Approach(_breathPtr, ptrTarget, dt, 0.06);
+
+        // 缩放进行中才换采样模式：静止帧保持高质量（图标要锐），过渡帧用线性（Fant 重采样是官方
+        // 点名的掉帧主因）。观感不变，省的是每帧对每个放大图标的整图重采样。
+        bool iconsAnimating = Math.Abs(_magnify - magnifyTarget) > 0.001 || _breath > 0.004;
+        if (iconsAnimating != _iconsAnimating)
+        {
+            _iconsAnimating = iconsAnimating;
+            foreach (var view in _views.Values) view.SetAnimatedScaling(iconsAnimating);
+        }
         // 有应用正在启动（Launch 跳）或有通知（Attention 跳）时不要收起：
         // 前者是"点了图标、鼠标一移开 Dock 就藏了，看不到启动过程"，
         // 后者是"有通知时只让图标在跳、Dock 藏着根本看不见"。
