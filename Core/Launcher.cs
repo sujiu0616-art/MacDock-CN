@@ -84,7 +84,17 @@ internal static class Launcher
         return Environment.ExpandEnvironmentVariables(item.Target);
     }
 
-    public static void Launch(DockItem item)
+    /// <summary>
+    /// 启动器在 manifest 里要求管理员权限的目标（无畏契约登录器、燕云 launcher 都是）。
+    /// 这类 exe 走 <c>UseShellExecute=false</c> 的 CreateProcess 会直接抛 740，
+    /// 必须先失败一次才知道 —— 记住它，之后直接走提权。
+    /// </summary>
+    static readonly HashSet<string> NeedsElevation = new(StringComparer.OrdinalIgnoreCase);
+
+    const int ERROR_ELEVATION_REQUIRED = 740;
+
+    /// <param name="owner">我们的前台窗口。提权回退要用它做 UAC 的 owner，否则提示框会缩在任务栏闪烁。</param>
+    public static void Launch(DockItem item, IntPtr owner = default)
     {
         try
         {
@@ -93,6 +103,12 @@ internal static class Launcher
             // 先把隐藏窗口叫回来，别去起第二个实例（单实例程序会立刻自己退出，看着像点了没反应）。
             if (target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && WindowActions.SurfaceHiddenWindows(target))
                 return;
+            // 已知要提权：直接交给 shell 弹 UAC，省掉一次注定失败的 CreateProcess。
+            if (NeedsElevation.Contains(target))
+            {
+                LaunchAsAdmin(item, owner);
+                return;
+            }
             // 让新进程有权把自己切到前台：否则它常被前台锁挡在别的窗口后面，看上去像"点了没反应"。
             try { AllowSetForegroundWindow(ASFW_ANY); } catch (Exception) { /* 非关键路径 */ }
 
@@ -122,7 +138,20 @@ internal static class Launcher
                 psi = new ProcessStartInfo(target) { UseShellExecute = true, Arguments = item.Config.Arguments ?? "" };
                 if (!string.IsNullOrEmpty(dir)) psi.WorkingDirectory = dir;
             }
-            var started = Process.Start(psi);
+
+            System.Diagnostics.Process? started;
+            try
+            {
+                started = Process.Start(psi);
+            }
+            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == ERROR_ELEVATION_REQUIRED)
+            {
+                // 目标 manifest 写了 requireAdministrator：CreateProcess 拿它没辙，交给 shell 的 runas 动词。
+                NeedsElevation.Add(target);
+                Log.Info($"{item.Name}: needs elevation, relaunching through the shell");
+                LaunchAsAdmin(item, owner);
+                return;
+            }
             if (started is not null) AfterLaunch(item, target, started);
         }
         catch (Exception ex)

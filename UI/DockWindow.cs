@@ -1777,7 +1777,7 @@ internal sealed class DockWindow : Window
         }
         if (item.IsTrash)
         {
-            Launcher.Launch(item);
+            Launcher.Launch(item, _hwnd);
             return;
         }
         if (item.IsFolder)
@@ -1820,7 +1820,7 @@ internal sealed class DockWindow : Window
             Launcher.LaunchAsAdmin(item, _hwnd);
             return;
         }
-        Launcher.Launch(item);
+        Launcher.Launch(item, _hwnd);
     }
 
     /// <summary>
@@ -1857,7 +1857,7 @@ internal sealed class DockWindow : Window
         var menu = new DockMenu();
         if (item.IsTrash)
         {
-            menu.Add(Loc.T("Open"), () => Launcher.Launch(item));
+            menu.Add(Loc.T("Open"), () => Launcher.Launch(item, _hwnd));
             menu.Add(Loc.T("Empty Recycle Bin"), () =>
             {
                 RecycleBin.Empty(_hwnd);
@@ -1867,7 +1867,7 @@ internal sealed class DockWindow : Window
         }
         if (item.IsFolder)
         {
-            menu.Add(Loc.T("Open"), () => Launcher.Launch(item));
+            menu.Add(Loc.T("Open"), () => Launcher.Launch(item, _hwnd));
             menu.Add(Loc.T("Show in File Explorer"), () => Reveal(Environment.ExpandEnvironmentVariables(item.Target)));
             menu.AddSeparator();
             menu.Add(Loc.T("Remove from Dock"), () => Unpin(item));

@@ -679,7 +679,7 @@ internal sealed class LaunchpadWindow : Window
     void Launch(LaunchpadEntry entry)
     {
         if (_closing) return;
-        LaunchpadModel.Launch(entry);
+        LaunchpadModel.Launch(entry, _hwnd);
         Close(); // 启动后自动收起，和 mac 一样
     }
 

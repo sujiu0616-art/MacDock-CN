@@ -394,12 +394,12 @@ internal static class LaunchpadModel
     }
 
     /// <summary>启动：交给 Launcher（它负责 shell: 路径、出错记日志），和 Dock 上的图标走同一条路。</summary>
-    public static void Launch(LaunchpadEntry entry)
+    public static void Launch(LaunchpadEntry entry, System.IntPtr owner = default)
     {
         if (string.IsNullOrEmpty(entry.Shortcut)) return;
         try
         {
-            Launcher.Launch(new DockItem(new DockItemConfig { Name = entry.Name, Target = entry.Shortcut }));
+            Launcher.Launch(new DockItem(new DockItemConfig { Name = entry.Name, Target = entry.Shortcut }), owner);
         }
         catch (Exception ex)
         {
