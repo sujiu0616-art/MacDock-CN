@@ -1030,11 +1030,11 @@ internal sealed class DockWindow : Window
         _layout.Compute(_m, _slots, _length,
             _pointer, _magnify, 1, 1,          // 鼠标悬停
             // 呼吸：B 是中心，A/C 只轻轻跟一点，再往外一律不动。
-            // Range = IconSize * 2.6 = 83 DIU，系数 0.63 → 半径 52.3 DIU（用户要求两侧幅度再大 5%，
-            // 原系数是 0.60；半径一大，同一格距离上的 Falloff 就抬起来，中心图标幅度不变、两侧变大）；
+            // Range = IconSize * 2.6 = 83 DIU，系数 0.6615 → 半径 54.9 DIU（用户两次要求两侧幅度各再大 5%，
+            // 原系数是 0.60；半径再大，同一格距离上的 Falloff 就抬起来，中心图标幅度不变、两侧变大）；
             // 一格的中心距是 36.3，所以 A/C 落在 Falloff ≈ 0.19 → 幅度约 3.4%（B 仍是 18%，
             // 网格 2 的 72 DIU 仍在半径外，不参与）。
-            breatheIndex, _breath, 0.63);
+            breatheIndex, _breath, 0.6615);
         _breathe = _breath * _m.IconSize;
 
         _hoverIndex = -1;
@@ -1103,8 +1103,8 @@ internal sealed class DockWindow : Window
         if (visible)
         {
             // 顶部呼吸：底板高度不动，只让它在左右方向跟着张一点（左右有空间）。
-            // 系数 0.3675 = 原来的 0.35 × 1.05：用户要求两侧呼吸幅度再大 5%。
-            double grow = Edge == DockEdge.Top ? _breathe * 0.3675 : 0;
+            // 系数 0.38588 = 0.35 × 1.05 × 1.05：用户两次要求两侧呼吸幅度各再大 5%。
+            double grow = Edge == DockEdge.Top ? _breathe * 0.38588 : 0;
             var r = ToWindow(_layout.PlateStart - grow, v0, (_layout.PlateEnd - _layout.PlateStart) + grow * 2, v1 - v0);
             var bounds = new RECT(
                 _windowPx.Left + (int)Math.Round(r.Left * _scale),
