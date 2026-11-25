@@ -23,8 +23,6 @@ internal sealed class DockWindow : Window
 {
     const double RevealDelayMs = 150;
     const double HideDelayMs = 350;
-    /// <summary>Width of the soft shadow hugging the plate, in device-independent pixels.</summary>
-    const double PlateShadowBand = 7;
 
     readonly DockConfig _config;
     readonly BackdropWindow _backdrop;
@@ -46,32 +44,8 @@ internal sealed class DockWindow : Window
     // alpha 必须 >= 2：分层窗口里 alpha=1 的像素会被当成完全透明直接穿透（鼠标到不了窗口），
     // 收起状态下顶部那条唤醒带就形同消失，鼠标推到最上面也唤不出 Dock。
     readonly Rectangle _hitArea = new() { Fill = new SolidColorBrush(Color.FromArgb(2, 0, 0, 0)) };
-    // The plate's own edges: DWM gives the glass its blur, nothing in it gives a rim or a shadow.
-    // 阴影三层叠加：外圈最宽最淡、内圈最窄最深 → 不用 BlurEffect 也能得到自然衰减，
-    // 单层同 alpha 的环一旦看边角就是一整圈"相框"。
-    // 三层都用 squircle Path 而不是 Border：Border 的 CornerRadius 是圆弧，角上会和玻璃板错位，
-    // 阴影在角部就会露出一截"方"的边。
-    static readonly double[] PlateShadowBands = { PlateShadowBand, PlateShadowBand * 0.62, PlateShadowBand * 0.3 };
-    static readonly double[] PlateShadowAlphas = { 0.32, 0.55, 1.0 };
-    readonly System.Windows.Shapes.Path[] _plateShadows = { NewShadowLayer(), NewShadowLayer(), NewShadowLayer() };
-
-    static System.Windows.Shapes.Path NewShadowLayer() => new()
-    {
-        IsHitTestVisible = false,
-        Visibility = Visibility.Collapsed,
-        StrokeLineJoin = PenLineJoin.Round,
-    };
-
-    // 外沿描边必须**贴着 squircle 轮廓**走。之前用的是 Border + CornerRadius：它画的是四分之一圆弧，
-    // 和玻璃板的连续圆角不是同一条线 —— 过渡段里圆弧提前离开直边，角上就成了"描边先收弯、玻璃还在直走"
-    // 的错位（放大看正是角部那道歪掉的双线）。改成 Path + 同一个 Squircle 几何，两者严丝合缝。
-    readonly System.Windows.Shapes.Path _plateRim = new()
-    {
-        IsHitTestVisible = false,
-        Visibility = Visibility.Collapsed,
-        StrokeThickness = 1,
-        StrokeLineJoin = PenLineJoin.Round,
-    };
+    // 玻璃、1px 描边、三层阴影全部由 BackdropWindow 画（同一个窗口）：
+    // 它们分属两个窗口时，DWM 合成会让"阴影还在、玻璃没出来"的那一帧露在屏幕上。
     readonly Border _label;
     readonly TextBlock _labelText;
     readonly DockLayout _layout = new();
@@ -85,10 +59,6 @@ internal sealed class DockWindow : Window
     DockMetrics _m;
     double _plateThickness; // the plate follows the tallest icon while the dock magnifies
     double _breathe;        // 顶部呼吸幅度（DIU）：底板左右胀
-    // 初值给 -1：default(RECT) 是全 0，恰好等于"还没 Place 完"的那一帧算出来的矩形，
-    // 于是第一次 SetBounds 被缓存吃掉，玻璃板会停在窗口默认的 -32768 位置上。
-    RECT _lastPlateBounds = new RECT { Left = -1, Top = -1, Right = -1, Bottom = -1 };
-    int _lastGlassRadius = -1;
     double _breath;         // 平滑后的呼吸量 0..1
     double _breathPtr;      // 平滑后的呼吸中心（DIU）
     bool _breathPtrSet;
@@ -234,8 +204,6 @@ internal sealed class DockWindow : Window
 
         // Under the icons (added first): a magnified icon reaches above the plate and must not be crossed by the rim.
         _canvas.Children.Add(_hitArea);
-        foreach (var layer in _plateShadows) _canvas.Children.Add(layer);
-        _canvas.Children.Add(_plateRim);
         _canvas.Children.Add(_label);
         foreach (var itemConfig in config.Items) _pinned.Add(new DockItem(itemConfig));
         foreach (var folderConfig in config.Folders) _folders.Add(new DockItem(folderConfig));
@@ -1118,100 +1086,16 @@ internal sealed class DockWindow : Window
                 _windowPx.Top + (int)Math.Round(r.Top * _scale),
                 _windowPx.Left + (int)Math.Round(r.Right * _scale),
                 _windowPx.Top + (int)Math.Round(r.Bottom * _scale));
-            int radius = (int)Math.Round(_m.PlateRadius * _scale);
-            // 玻璃板是**独立窗口**，SetBounds 会走一次 SetWindowPos —— 每帧都发的话呼吸就抖。
-            // 只在像素级真的变了才动它；位置一像素都没变时连圆角都不用重设。
-            if (radius != _lastGlassRadius)
-            {
-                _lastGlassRadius = radius;
-                _backdrop.SetGlassRadius(radius);
-            }
-            if (!bounds.Equals(_lastPlateBounds))
-            {
-                _lastPlateBounds = bounds;
-                _backdrop.SetBounds(bounds);
-            }
-            PlacePlateEdges(r);
+            // 玻璃、1px 描边、三层阴影现在都由 BackdropWindow 画，一次调用排完 —— 三者只有一次
+            // 可见性切换，DWM 合成不可能只画出阴影而漏掉玻璃（那正是"屏幕上留一条黑边"的成因）。
+            // 拖动中被拖图标的槽位会关闭、板随之缩窄，这时候不画边缘：差一帧就会露出半截深色。
+            _backdrop.SetPlate(bounds, (int)Math.Round(_m.PlateRadius * _scale), Edge, !_dragging);
         }
         else
         {
-            PlacePlateEdges(Rect.Empty);
+            _backdrop.SetPlate(default, 0, Edge, false);
         }
         _backdrop.SetVisible(visible && !_launchpadOpen);
-    }
-
-    /// <summary>
-    /// The two things the glass cannot draw itself: a 1px closed rim (which also hides the stepped edge
-    /// of its window region) and a soft three-layer shadow. Both are squircle paths so they follow the
-    /// plate's continuous corners exactly. An empty rect hides them while the dock slides away or a
-    /// full-screen app is in front.
-    /// </summary>
-    /// <summary>PlacePlateEdges 上一次排过的像素矩形；呼吸每帧给的浮点差异不该都变成一次布局。</summary>
-    Rect _lastEdgePlate = Rect.Empty;
-
-    void PlacePlateEdges(Rect plate)
-    {
-        // 拖动中被拖的图标槽位会关闭，玻璃板随之缩窄；浅色玻璃和深色阴影层是两个窗口，
-        // 重绘不同步时会露出半截深色（用户截图抓到过）。拖动期间干脆不画阴影。
-        bool shown = plate.Width > 0.5 && plate.Height > 0.5 && !_dragging;
-        if (!shown)
-        {
-            _lastEdgePlate = Rect.Empty;   // 隐藏后下次显示必须重排，不能命中缓存
-        }
-        else
-        {
-            // 呼吸每帧给的浮点差异不该每帧都变成一次布局：按像素量化，相同就跳过。
-            // 注意只能对有效矩形做量化 —— Rect.Empty / NaN 会让 new Rect 直接抛异常。
-            var key = new Rect(Math.Round(plate.X), Math.Round(plate.Y), Math.Round(plate.Width), Math.Round(plate.Height));
-            if (key.Equals(_lastEdgePlate)) return;
-            _lastEdgePlate = key;
-        }
-        var visibility = shown ? Visibility.Visible : Visibility.Collapsed;
-        _plateRim.Visibility = visibility;
-        foreach (var layer in _plateShadows) layer.Visibility = visibility;
-        if (!shown) return;
-
-        // Snapped to whole screen pixels: a hairline that falls between two pixels is drawn as two grey ones.
-        double Snap(double v) => Math.Round(v * _scale) / _scale;
-        var rim = new Rect(Snap(plate.Left), Snap(plate.Top), Math.Max(0, Snap(plate.Right) - Snap(plate.Left)),
-            Math.Max(0, Snap(plate.Bottom) - Snap(plate.Top)));
-        // 玻璃层用的整数像素半径（见 SetGlassRadius），这里对齐到同一栅格，圆角才没有台阶
-        double radius = Math.Round(_m.PlateRadius * _scale) / _scale;
-
-        // 描边：一整圈**闭合**的 squircle，一条实色线，没有渐变、没有第二道高光。
-        // 0.5px 内缩让 1px 线落在整像素上，线宽正好覆盖 [0,1] 那一列像素。
-        const double rimInset = 0.5;
-        _plateRim.Data = Squircle.Create(
-            new Rect(rim.Left + rimInset, rim.Top + rimInset,
-                Math.Max(0, rim.Width - 2 * rimInset), Math.Max(0, rim.Height - 2 * rimInset)),
-            Math.Max(0, radius - rimInset));
-        Canvas.SetLeft(_plateRim, 0);
-        Canvas.SetTop(_plateRim, 0);
-
-        // 阴影层同样是 squircle：Border 的 CornerRadius 是圆弧，角上会比玻璃板多出一截。
-        // 描边中线放在"外扩边界再往里半个带宽"，露出来的阴影正好是 [板边, 板边+band]。
-        for (int i = 0; i < _plateShadows.Length; i++)
-        {
-            double band = PlateShadowBands[i];
-            double growUp = Edge is DockEdge.Bottom or DockEdge.Top ? 0 : band;   // 上沿（底部/顶部是横向 Dock，上沿不扩）
-            double growDown = Edge == DockEdge.Top ? band * 0.35 : band;   // 顶部：阴影收窄，否则会漏到玻璃板下面一截
-            double growLeft = Edge == DockEdge.Right ? 0 : band;    // 左沿
-            double growRight = Edge == DockEdge.Left ? 0 : band;    // 右沿
-            var layer = _plateShadows[i];
-            // 圆角要跟着"实际最小的扩张量"走，不能一律用 radius + band。
-            // 顶部 Dock 时上方根本不扩（growUp = 0），却按 band 放大圆角，
-            // 四个角就会比板子多出一截弧线 —— 那就是两端看着像多了条灰边的来源。
-            double grow = Math.Min(Math.Min(growLeft, growRight), Math.Min(growUp, growDown));
-            double half = band / 2;
-            layer.StrokeThickness = band;
-            layer.Data = Squircle.Create(
-                new Rect(rim.Left - growLeft + half, rim.Top - growUp + half,
-                    Math.Max(0, rim.Width + growLeft + growRight - band),
-                    Math.Max(0, rim.Height + growUp + growDown - band)),
-                Math.Max(0, radius + grow - half));
-            Canvas.SetLeft(layer, 0);
-            Canvas.SetTop(layer, 0);
-        }
     }
 
     void UpdateHitZone()
@@ -3259,18 +3143,7 @@ internal sealed class DockWindow : Window
         _label.Background = new SolidColorBrush(dark ? Color.FromArgb(0xE6, 0x10, 0x10, 0x14) : Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF));
         _label.BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1F, 0x00, 0x00, 0x00));
         _labelText.Foreground = new SolidColorBrush(dark ? Color.FromRgb(0xF5, 0xF5, 0xF7) : Color.FromRgb(0x1D, 0x1D, 0x1F));
-        // 描边：一整圈闭合轮廓，实色，不带渐变、也没有第二道高光。
-        // 两种主题都用**白色**描边：它表达的是"玻璃边缘的反光"，跟主题无关。
-        // 早先浅色主题用的是 22% 黑，可浅色 tint 只是一层半透明白 —— 叠在深色壁纸上板子仍然是深灰，
-        // 黑描边直接消失（用户截图反馈的"浅色模式不行"）。玻璃越亮，白线就越需要更高的 alpha。
-        // 亮度再压 12%：描边只负责勾出轮廓，不该成为视觉焦点（0x44→0x3C / 0x5C→0x50）。
-        _plateRim.Stroke = new SolidColorBrush(Color.FromArgb(dark ? (byte)0x3C : (byte)0x50, 0xFF, 0xFF, 0xFF));
-        double shadowAlpha = dark ? 0x4A : 0x18;   // 最内层的不透明度
-        for (int i = 0; i < _plateShadows.Length; i++)
-        {
-            int alpha = (int)Math.Round(shadowAlpha * PlateShadowAlphas[i]);
-            _plateShadows[i].Stroke = new SolidColorBrush(Color.FromArgb((byte)Math.Clamp(alpha, 0, 255), 0, 0, 0));
-        }
+        // 描边与阴影随 BackdropWindow 一起换色：它们在同一个窗口里，颜色也只在那里定义一次。
         foreach (var view in _views.Values) view.Refresh();
         _backdrop.ApplyTheme();
     }
