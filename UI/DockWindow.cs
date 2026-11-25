@@ -1103,8 +1103,8 @@ internal sealed class DockWindow : Window
         if (visible)
         {
             // 顶部呼吸：底板高度不动，只让它在左右方向跟着张一点（左右有空间）。
-            // 系数 0.405174 = 0.35 × 1.05³：用户三次要求两侧呼吸幅度各再大 5%。
-            double grow = Edge == DockEdge.Top ? _breathe * 0.405174 : 0;
+            // 系数 0.36466 = 0.35 × 1.05³ × 0.9：三次各 +5% 之后用户要求板张开缩小 10%。
+            double grow = Edge == DockEdge.Top ? _breathe * 0.36466 : 0;
             var r = ToWindow(_layout.PlateStart - grow, v0, (_layout.PlateEnd - _layout.PlateStart) + grow * 2, v1 - v0);
             var bounds = new RECT(
                 _windowPx.Left + (int)Math.Round(r.Left * _scale),
