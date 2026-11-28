@@ -63,7 +63,7 @@ internal sealed class PopMenu : IDisposable
     /// <summary>关掉所有打开的弹出菜单（Dock/菜单栏被点击时调用）。</summary>
     internal static void CloseAllOpen()
     {
-        foreach (var menu in Open.ToList()) menu.CloseAll();
+        foreach (var menu in Open.ToList()) menu.CloseAll("dock clicked");
         if (Open.Count == 0) MenuWatchdog.StopIfIdle();
     }
 
@@ -125,7 +125,7 @@ internal sealed class PopMenu : IDisposable
         {
             e.Handled = true;
             if (!enabled) return;
-            CloseAll();
+            CloseAll("item clicked");
             action();
         };
         _rows.Children.Add(row);
@@ -256,7 +256,7 @@ internal sealed class PopMenu : IDisposable
                 row.Background = HoverBrush;
                 // 移到本菜单的普通条目上：收起所有子菜单
                 foreach (var (_, child, leaf) in _entries)
-                    if (leaf) child?.Close();
+                    if (leaf) child?.Close("hovered another row");
             };
             row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
         }
@@ -302,9 +302,9 @@ internal sealed class PopMenu : IDisposable
         Show((int)origin.X - 4, (int)origin.Y + 6);
     }
 
-    public void Close()
+    public void Close(string? reason = null)
     {
-        if (_window.IsVisible) Log.Info($"PopMenu: closed ({_window.ActualWidth:0}x{_window.ActualHeight:0})");
+        if (_window.IsVisible) Log.Info($"PopMenu: closed ({_window.ActualWidth:0}x{_window.ActualHeight:0}){(reason is null ? "" : " - " + reason)}");
         // 先记账再判断可见性：窗口已经不可见时也要把菜单从 Open 里摘掉，
         // 否则低级鼠标钩子会一直挂着（全系统鼠标输入都要等我们的 UI 线程 → 别的软件像卡死）。
         bool wasOpen = Open.Remove(this);
@@ -316,16 +316,26 @@ internal sealed class PopMenu : IDisposable
         _ = wasOpen;
     }
 
-    void CloseAll()
+    /// <summary>
+    /// 关掉整棵树：所有祖先 + 自己 + **所有子菜单**。
+    /// 原来只关祖先和自己，父菜单走了子菜单还挂在屏幕上（用户："没消失"，2026-11-29）。
+    /// </summary>
+    void CloseAll(string? reason = null)
     {
-        for (var m = _parent; m is not null; m = m._parent) m.Close();
-        Close();
+        for (var m = _parent; m is not null; m = m._parent) m.Close(reason);
+        CloseTree(this, reason);
+    }
+
+    static void CloseTree(PopMenu menu, string? reason)
+    {
+        foreach (var child in menu._children.ToList()) CloseTree(child, reason);
+        menu.Close(reason);
     }
 
     void Watch()
     {
         if (!_window.IsVisible) { _watch.Stop(); return; }
-        if ((GetAsyncKeyState(0x1B /* VK_ESCAPE */) & 0x8000) != 0) { CloseAll(); return; }
+        if ((GetAsyncKeyState(0x1B /* VK_ESCAPE */) & 0x8000) != 0) { CloseAll("esc"); return; }
 
         // 只有根菜单做"指针离开就收"的判定：父子各判一次会互相打架。
         // 以前没有这条，子菜单开出来就一直挂着，只有 Esc / 点条目 / 点 Dock 才走（用户："消失不及时"）。
@@ -337,7 +347,7 @@ internal sealed class PopMenu : IDisposable
             return;
         }
         if (!_pointerWasInside) return;   // 刚弹出、指针还没进来：别自己关
-        if (++_outsideTicks >= 3) { _outsideTicks = 0; CloseAll(); }
+        if (++_outsideTicks >= 3) { _outsideTicks = 0; CloseAll("pointer left"); }
     }
 
     /// <summary>指针是否在"这棵菜单树"里（自己 + 所有子孙，子菜单开着时父菜单也算在里面）。</summary>
