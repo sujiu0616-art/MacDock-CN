@@ -46,6 +46,9 @@ internal sealed class PopMenu : IDisposable
     /// <summary>直接子菜单（自动收起时要连它们一起算命中区）。</summary>
     readonly List<PopMenu> _children = [];
 
+    /// <summary>这个子菜单是从哪一行弹出来的：指针还停在那行上时不该收（<c>null</c> 表示根菜单）。</summary>
+    Border? _ownerRow;
+
     /// <summary>指针进过菜单没有：刚弹出时指针还没移过来，不能立刻判"离开"（历史上误判过"弹出即消失"）。</summary>
     bool _pointerWasInside;
 
@@ -162,11 +165,21 @@ internal sealed class PopMenu : IDisposable
     public PopMenu AddSubmenu(string header)
     {
         var child = new PopMenu { _parent = this };
+        child._ownerRow = null;
         _children.Add(child);
 
         var row = Row(header, false, true, null, null, out var chevron);
+        child._ownerRow = row;
         chevron.Visibility = Visibility.Visible;
-        row.MouseEnter += (_, _) => child.ShowBeside(this, row);
+        row.MouseEnter += (_, _) =>
+        {
+            // 悬停到另一个带子菜单的行：先把**其它**子菜单整棵收掉（含它自己的孙子）。
+            // 只关"叶子行上的子菜单"是不够的 —— 兄弟子菜单会同时挂在屏幕上（2026-11-29 实测：
+            // 选项 + 图标样式 两个面板并排）。用 CloseTree 而不是 CloseAll，否则会把父菜单一起关掉。
+            foreach (var other in _children.ToList())
+                if (!ReferenceEquals(other, child)) CloseTree(other, "hovered another row");
+            child.ShowBeside(this, row);
+        };
 
         _rows.Children.Add(row);
         _entries.Add((row, child, false));
@@ -334,20 +347,93 @@ internal sealed class PopMenu : IDisposable
 
     void Watch()
     {
+        try { WatchCore(); }
+        catch (Exception ex) { Log.Error(ex, "PopMenu watchdog"); }   // 定时器里不许抛，抛了上层收不到
+    }
+
+    void WatchCore()
+    {
         if (!_window.IsVisible) { _watch.Stop(); return; }
         if ((GetAsyncKeyState(0x1B /* VK_ESCAPE */) & 0x8000) != 0) { CloseAll("esc"); return; }
 
-        // 只有根菜单做"指针离开就收"的判定：父子各判一次会互相打架。
-        // 以前没有这条，子菜单开出来就一直挂着，只有 Esc / 点条目 / 点 Dock 才走（用户："消失不及时"）。
-        if (_parent is not null) return;
-        if (IsPointerInsideTree())
+        // 每一层都盯自己的下一层：子菜单的子菜单也要跟着它那一行走（不能只有根菜单在管）。
+        // "整棵树都离开才关"只在根菜单做，否则父子各判一次会互相打架。
+        if (_parent is null)
         {
-            _pointerWasInside = true;
-            _outsideTicks = 0;
-            return;
+            bool inside = IsPointerInsideTree();
+            if (inside)
+            {
+                if (!_pointerWasInside) Log.Info($"PopMenu: pointer entered the menu tree ({DescribeTree()})");
+                _pointerWasInside = true;
+                _outsideTicks = 0;
+            }
+            else if (_pointerWasInside)
+            {
+                if (++_outsideTicks >= 3)
+                {
+                    _outsideTicks = 0;
+                    Log.Info($"PopMenu: pointer left the menu tree ({DescribeTree()})");
+                    CloseAll("pointer left");
+                    return;
+                }
+            }
         }
-        if (!_pointerWasInside) return;   // 刚弹出、指针还没进来：别自己关
-        if (++_outsideTicks >= 3) { _outsideTicks = 0; CloseAll("pointer left"); }
+
+        WatchChildren();
+
+        // 诊断：每秒一行，够定位"为什么没判成离开"。菜单是短暂存在的，不会刷屏。
+        long now = Environment.TickCount64;
+        if (_parent is null && now - _lastWatchLog >= 1000)
+        {
+            _lastWatchLog = now;
+            Log.Info($"PopMenu watchdog: wasInside={_pointerWasInside} ticks={_outsideTicks} {DescribeTree()}");
+        }
+    }
+
+    /// <summary>
+    /// 每个子菜单自己看守自己那一块：指针离开它（也没进它自己的子菜单）、并且不在它挂靠的那一行上，
+    /// 就把它（连同它的子孙）收掉。用户要的是"鼠标离开那个选项，子菜单就关"——
+    /// 只按"整棵树"判会让子菜单在父菜单里晃着也一直挂着（2026-11-29 用户澄清）。
+    /// </summary>
+    void WatchChildren()
+    {
+        if (_children.Count == 0) return;
+        if (!GetCursorPos(out var p)) return;
+        foreach (var child in _children.ToList())
+        {
+            if (!child._window.IsVisible) continue;
+            bool onOwnerRow = child._ownerRow?.IsMouseOver ?? false;
+            if (onOwnerRow || ContainsPoint(child, p)) { child._outsideTicks = 0; continue; }
+            if (++child._outsideTicks >= 4)          // ~160ms：够指针从行里斜着挪进子菜单
+            {
+                child._outsideTicks = 0;
+                Log.Info($"PopMenu: left the row, closing its submenu ({DescribeTree()})");
+                CloseTree(child, "left the row");
+            }
+        }
+    }
+
+    long _lastWatchLog;
+
+    /// <summary>诊断用：指针位置 + 这棵树里每个可见菜单的屏幕矩形。</summary>
+    string DescribeTree()
+    {
+        var parts = new List<string>();
+        if (GetCursorPos(out var p)) parts.Add($"cursor=({p.X},{p.Y})");
+        else parts.Add("cursor=(?)");
+        AppendRects(this, parts);
+        return string.Join(" ", parts);
+    }
+
+    static void AppendRects(PopMenu menu, List<string> parts)
+    {
+        if (menu._window.IsVisible)
+        {
+            var o = menu._window.PointToScreen(new Point(0, 0));
+            double scale = Dpi(menu._window);
+            parts.Add($"[{menu._window.ActualWidth * scale:0}x{menu._window.ActualHeight * scale:0} at {o.X:0},{o.Y:0}{(menu._parent is null ? " root" : "")}]");
+        }
+        foreach (var child in menu._children) AppendRects(child, parts);
     }
 
     /// <summary>指针是否在"这棵菜单树"里（自己 + 所有子孙，子菜单开着时父菜单也算在里面）。</summary>
