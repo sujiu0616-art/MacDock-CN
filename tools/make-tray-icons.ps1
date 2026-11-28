@@ -10,24 +10,59 @@ $out = Resolve-Path "$PSScriptRoot\.."
 
 # A filled crescent reads at 16-24 px; the Segoe Fluent "QuietHours" glyph is a thin outline and turns to mush
 # at tray size (that is why the icons looked blurry). Draw the moon as geometry instead: big disc minus a
-# shifted disc (CombinedGeometry/Exclude), then centre the outline bounding box on the plate.
-$probeEm = 96.0
+# shifted disc (CombinedGeometry/Exclude).
+#
+# Centring: for an asymmetric shape the outline box centre is NOT what the eye reads as "middle" - the hook
+# side carries more ink, so the moon looks pushed toward the thin side. The eye balances on the ink, so the
+# area centroid is what gets put on the plate's centre.
+$moonProbe = 256
 
-function Measure-MoonBox([int]$size) {
-    $s = [double]$size
+function Measure-MoonCentroid {
+    param([int]$Size)
+    $s = [double]$Size
     $r = $s * 0.32
-    $cx = $s * 0.50
-    $cy = $s * 0.52
+    $cx = $s / 2.0
+    $cy = $s / 2.0
     $discA = New-Object System.Windows.Media.EllipseGeometry((New-Object System.Windows.Point($cx, $cy)), $r, $r)
     $discB = New-Object System.Windows.Media.EllipseGeometry(
         (New-Object System.Windows.Point(($cx + $r * 0.62), ($cy - $r * 0.10))), ($r * 0.98), ($r * 0.98))
-    $moon = New-Object System.Windows.Media.CombinedGeometry([System.Windows.Media.GeometryCombineMode]::Exclude, $discA, $discB)
-    $bounds = $moon.Bounds
-    # computed first: `a / 2.0 - b, c` would parse the comma as part of the division's right operand
-    $dx = ($bounds.Left + $bounds.Right) / 2.0 - $s / 2.0
-    $dy = ($bounds.Top + $bounds.Bottom) / 2.0 - $s / 2.0
+    $crescent = New-Object System.Windows.Media.CombinedGeometry([System.Windows.Media.GeometryCombineMode]::Exclude, $discA, $discB)
+
+    $white = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Colors]::White)
+    $visual = New-Object System.Windows.Media.DrawingVisual
+    $dc = $visual.RenderOpen()
+    $dc.DrawGeometry($white, $null, $crescent)
+    $dc.Close()
+
+    $bitmap = New-Object System.Windows.Media.Imaging.RenderTargetBitmap($Size, $Size, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
+    $bitmap.Render($visual)
+    $stride = $Size * 4
+    $pixels = New-Object byte[] ($stride * $Size)
+    $bitmap.CopyPixels($pixels, $stride, 0)
+
+    $weight = 0.0
+    $sumX = 0.0
+    $sumY = 0.0
+    for ($y = 0; $y -lt $Size; $y++) {
+        $row = $y * $stride
+        for ($x = 0; $x -lt $Size; $x++) {
+            $alpha = $pixels[$row + $x * 4 + 3]
+            if ($alpha -eq 0) { continue }
+            $weight += $alpha
+            $sumX += $x * $alpha
+            $sumY += $y * $alpha
+        }
+    }
+    if ($weight -eq 0) { return @(0.0, 0.0) }
+    $dx = ($sumX / $weight) - $s / 2.0
+    $dy = ($sumY / $weight) - $s / 2.0
     return @($dx, $dy)
 }
+
+$centroid = Measure-MoonCentroid -Size $moonProbe
+$centroidX = $centroid[0] / $moonProbe
+$centroidY = $centroid[1] / $moonProbe
+Write-Output ("moon ink centroid offset (ratio of size): {0:0.0000} / {1:0.0000}" -f $centroidX, $centroidY)
 
 function Render-Png([int]$size, [string]$plate, [string]$moon, [double]$scale) {
     $s = [double]$size
@@ -40,11 +75,10 @@ function Render-Png([int]$size, [string]$plate, [string]$moon, [double]$scale) {
     $radius = [Math]::Round($s * 0.24)
     $dc.DrawRoundedRectangle($bg, $null, $rect, $radius, $radius)
 
-    # Moon: a filled crescent, scaled a little per state and nudged so its outline sits on the plate's centre.
+    # Moon: a filled crescent whose ink centroid sits on the plate's centre.
     $r = $s * 0.32 * $scale
-    $shift = Measure-MoonBox $size
-    $cx = $s / 2 - $shift[0] * $scale
-    $cy = $s / 2 - $shift[1] * $scale
+    $cx = $s / 2 - $centroidX * $s
+    $cy = $s / 2 - $centroidY * $s
     $discA = New-Object System.Windows.Media.EllipseGeometry((New-Object System.Windows.Point($cx, $cy)), $r, $r)
     $discB = New-Object System.Windows.Media.EllipseGeometry(
         (New-Object System.Windows.Point(($cx + $r * 0.62), ($cy - $r * 0.10))), ($r * 0.98), ($r * 0.98))
