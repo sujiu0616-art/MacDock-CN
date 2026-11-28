@@ -55,6 +55,7 @@ internal sealed class DockWindow : Window
     readonly DispatcherTimer _hideTimer;
 
     const int TaskbarHotkeyId = 1;
+    const int GameModeHotkeyId = 2;
 
     DockMetrics _m;
     double _plateThickness; // the plate follows the tallest icon while the dock magnifies
@@ -68,10 +69,13 @@ internal sealed class DockWindow : Window
     WindowTracker? _tracker;
     TaskbarReplacer? _replacer;
     Hotkey? _taskbarHotkey;
+    Hotkey? _gameModeHotkey;
     NumberShortcuts? _numberShortcuts;
     StackWindow? _stack;
     DockItem? _stackClosedItem;
     long _stackClosedAt;
+    /// <summary>通知相关日志的节流时间戳（微信一秒能闪好几条，不节流会把 log.txt 撑大）。</summary>
+    long _attentionLogAt;
     DispatcherTimer? _trashTimer;
     readonly DispatcherTimer _trashDebounce = new() { Interval = TimeSpan.FromMilliseconds(300) };
     RecycleBin.Watch? _trashWatch;
@@ -412,6 +416,12 @@ internal sealed class DockWindow : Window
     DockEdge Edge => _config.Settings.Edge;
     double Now => _clock.Elapsed.TotalSeconds;
 
+    /// <summary>
+    /// 勿扰生效中：手动开了打游戏勿扰模式，或者开了"进游戏自动勿扰"且前台是全屏应用。
+    /// 生效期间通知只记日志，不弹呼吸、不为了呼吸把 Dock 留在屏幕上（见 <see cref="OnAttentionRequested"/>）。
+    /// </summary>
+    bool NotifySuppressed => _config.Settings.GameMode || (_config.Settings.GameModeAuto && _fullscreen);
+
     DockMetrics BuildMetrics()
     {
         var s = _config.Settings;
@@ -432,6 +442,9 @@ internal sealed class DockWindow : Window
 
 
         _taskbarHotkey = Hotkey.Register(_hwnd, TaskbarHotkeyId, _config.Settings.TaskbarHotkey);
+        _gameModeHotkey = Hotkey.Register(_hwnd, GameModeHotkeyId, _config.Settings.GameModeHotkey);
+        // 一行现场：勿扰开关、自动勿扰、热键是否真的抢到了（被别的程序占用时 Hotkey.Register 只记日志）。
+        Log.Info($"DND: game mode={(_config.Settings.GameMode ? "on" : "off")} auto={_config.Settings.GameModeAuto} hotkey={(_gameModeHotkey?.Text ?? "none")}");
 
         _appBar = new AppBar(_hwnd);
         _appBar.Register();
@@ -544,6 +557,8 @@ internal sealed class DockWindow : Window
         Try(() => _replacer?.Dispose(), "Restoring the taskbar");
         _taskbarHotkey?.Dispose();
         _taskbarHotkey = null;
+        _gameModeHotkey?.Dispose();
+        _gameModeHotkey = null;
         _numberShortcuts?.Dispose();
         _numberShortcuts = null;
         _stack?.Close();
@@ -812,11 +827,65 @@ internal sealed class DockWindow : Window
     {
         // The app is already in front: nothing to call attention to.
         if (window.Handle == GetForegroundWindow()) return;
+        // 打游戏勿扰：通知到此为止。既不弹呼吸，也就不会把 Dock 从收起状态拉出来
+        // （见 OnRendering 里的 bouncing 判据）—— 游戏里被一条闪动的 Dock 抢视线是最要命的干扰。
+        if (NotifySuppressed)
+        {
+            // 微信这类应用的通知一秒来好几条，日志跟着刷会把 log.txt 撑大，按 10 秒节流一条。
+            if (Environment.TickCount64 - _attentionLogAt > 10_000)
+            {
+                _attentionLogAt = Environment.TickCount64;
+                Log.Info($"DND: attention ignored <{window.Title}>");
+            }
+            return;
+        }
         // 最小化到托盘的窗口不在任何分组里（OwnerOf 靠 Windows 列表匹配会落空），
         // 回退按身份找固定的那个图标 —— 否则托盘应用闪任务栏，Dock 一点反应都没有。
         var owner = OwnerOf(window) ?? _pinned.FirstOrDefault(p => p.Identity.Matches(window.Identity));
-        if (owner is not null) StartBounce(owner, BounceKind.Attention);
+        if (owner is null)
+        {
+            // 兜底日志：Dock 里没有这个窗口的图标（扩展坞之外的程序）。闪通知不出呼吸时先看这条。
+            if (Environment.TickCount64 - _attentionLogAt > 10_000)
+            {
+                _attentionLogAt = Environment.TickCount64;
+                Log.Info($"Bounce: attention for <{window.Title}> has no dock item");
+            }
+            return;
+        }
+        if (Environment.TickCount64 - _attentionLogAt > 10_000)
+        {
+            _attentionLogAt = Environment.TickCount64;
+            Log.Info($"Bounce: attention start, {owner.Name} (title={window.Title})");
+        }
+        StartBounce(owner, BounceKind.Attention);
         EnsureAnimating();
+    }
+
+    /// <summary>
+    /// 立刻收掉所有"有新消息"的呼吸。已经挂着的 Attention 不会因为开关翻过去就自己停
+    /// （它的停止条件是那个应用的窗口被激活），必须在这里主动收，否则"开了勿扰还在呼吸"。
+    /// </summary>
+    void StopAttentionBounces(string reason)
+    {
+        bool stopped = false;
+        foreach (var item in _pinned.Concat(_running))
+        {
+            if (item.Bounce.Kind != BounceKind.Attention) continue;
+            item.Bounce.Stop(Now);
+            stopped = true;
+        }
+        if (stopped) Log.Info($"DND: attention bounces stopped ({reason})");
+        EnsureAnimating();
+    }
+
+    /// <summary>打游戏勿扰模式的唯一开关（右键菜单、全局快捷键、设置窗口都走这里）。</summary>
+    void SetGameMode(bool on)
+    {
+        if (_config.Settings.GameMode == on) return;
+        _config.Settings.GameMode = on;
+        _config.Save();
+        Log.Info($"DND: game mode {(on ? "on" : "off")}");
+        if (on) StopAttentionBounces("game mode on");
     }
 
     DockItem? OwnerOf(TrackedWindow window) =>
@@ -890,6 +959,8 @@ internal sealed class DockWindow : Window
                 // "窗口已经调到前台了" Kind 还挂着 Attention，呼吸就永远停不下来。
                 _entries[i].Bounce.Offset(now);
                 if (!_entries[i].Bounce.IsActive) continue;
+                // 勿扰期间 Attention 不算"在跳"：万一有漏网的那个图标挂了通知，也不让它带着呼吸。
+                if (NotifySuppressed && _entries[i].Bounce.Kind == BounceKind.Attention) continue;
                 anyBouncing = true;
                 if (i < _layout.Starts.Length) ptrTarget = _layout.Starts[i] + _layout.Sizes[i] / 2;
             }
@@ -925,7 +996,9 @@ internal sealed class DockWindow : Window
         bool bouncing = false;
         foreach (var entry in _entries)
         {
-            if (entry.Bounce.Kind is BounceKind.Launch or BounceKind.Attention) { bouncing = true; break; }
+            // 勿扰（打游戏模式）下通知不算"要留着 Dock"：否则游戏里 Dock 会为了显示呼吸一直不收起。
+            bool attention = entry.Bounce.Kind == BounceKind.Attention && !NotifySuppressed;
+            if (entry.Bounce.Kind is BounceKind.Launch || attention) { bouncing = true; break; }
         }
         // （下面还有一处 busy 表示动画忙，别重名）
         // 无窗口（桌面）时的收起策略 —— 用户要的是：
@@ -2029,6 +2102,8 @@ internal sealed class DockWindow : Window
         }
 
         SetHideRequested(settings.AutoHide);
+        // 设置里刚改的两项（勿扰本身、自动勿扰）要立刻按新状态收掉正在呼吸的通知。
+        if (NotifySuppressed) StopAttentionBounces("settings");
         Place();
         UpdateFrame();
         EnsureAnimating();
@@ -2071,6 +2146,10 @@ internal sealed class DockWindow : Window
         var menu = new DockMenu();
         var replacer = _replacer!;
         menu.Add(Loc.T("{0} Settings…", AppInfo.Name), ShowSettings);
+        menu.AddSeparator();
+        // 游戏里摸不到菜单，但 Window 化的游戏仍然能看到 Dock，从这儿切最直观；全屏时用快捷键。
+        menu.Add(Loc.T("Game Mode"), () => SetGameMode(!_config.Settings.GameMode),
+            isChecked: _config.Settings.GameMode, gesture: _gameModeHotkey?.Text);
         menu.AddSeparator();
         menu.Add(Loc.T("Replace the Windows Taskbar"), () =>
         {
@@ -2420,6 +2499,11 @@ internal sealed class DockWindow : Window
                 break;
             case WM_HOTKEY when (int)wParam == TaskbarHotkeyId:
                 _replacer?.ToggleTemporarilyShown();
+                handled = true;
+                return IntPtr.Zero;
+            case WM_HOTKEY when (int)wParam == GameModeHotkeyId:
+                // 游戏里摸不到 Dock，只能靠键盘进/出勿扰。
+                SetGameMode(!_config.Settings.GameMode);
                 handled = true;
                 return IntPtr.Zero;
             case WM_QUERYENDSESSION:
@@ -2891,6 +2975,9 @@ internal sealed class DockWindow : Window
             ? $"Fullscreen: True (waited {(DateTime.UtcNow - _fullscreenWantedSince).TotalMilliseconds:0}ms{(immediate ? ", fast path" : "")}) <- {DescribeForeground()}"
             : "Fullscreen: False");
         _fullscreen = fullscreen;
+
+        // 进游戏（前台全屏）自动勿扰：全屏期间已经挂着的通知呼吸要当场收掉。
+        if (fullscreen && _config.Settings.GameModeAuto) StopAttentionBounces("fullscreen game");
 
         if (fullscreen)
         {

@@ -47,6 +47,16 @@ internal sealed class SettingsWindow : Window
         panel.Children.Add(Check(Loc.T("Replace the Windows taskbar"), _settings.ReplaceTaskbar, v => _settings.ReplaceTaskbar = v));
         panel.Children.Add(Check(Loc.T("Start with Windows"), _settings.StartWithWindows, v => _settings.StartWithWindows = v));
         panel.Children.Add(Check(Loc.T("Win+1 … Win+9 open the Dock's apps"), _settings.NumberShortcuts, v => _settings.NumberShortcuts = v));
+        panel.Children.Add(Check(Loc.T("Game Mode: no notification bouncing"), _settings.GameMode, v => _settings.GameMode = v));
+        panel.Children.Add(Check(Loc.T("Turn Game Mode on while a full-screen app is in front"), _settings.GameModeAuto, v => _settings.GameModeAuto = v));
+        panel.Children.Add(new TextBlock
+        {
+            Text = Loc.T("Game Mode shortcut: {0}", _settings.GameModeHotkey.Replace("+", " + ")),
+            Foreground = _subtle,
+            FontSize = 12,
+            Margin = new Thickness(0, 2, 0, 0),
+            TextWrapping = TextWrapping.Wrap,
+        });
         panel.Children.Add(LanguageRow());
         panel.Children.Add(new TextBlock
         {

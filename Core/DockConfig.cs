@@ -34,6 +34,18 @@ internal sealed class DockSettings
     /// <summary>Win+1 … Win+9 start / activate the dock's apps (taken away from Explorer while the dock runs).</summary>
     public bool NumberShortcuts { get; set; } = true;
 
+    /// <summary>
+    /// 打游戏勿扰模式：别的应用有通知（窗口闪任务栏）时，图标不弹呼吸、Dock 也不为了让人看见呼吸而
+    /// 一直留着。游戏全屏时 Dock 摸不到，所以另有全局快捷键 <see cref="GameModeHotkey"/> 切换它。
+    /// </summary>
+    public bool GameMode { get; set; }
+
+    /// <summary>进游戏（前台是全屏应用）时自动打开勿扰，回到桌面自动解除。</summary>
+    public bool GameModeAuto { get; set; } = true;
+
+    /// <summary>切换打游戏勿扰模式的全局快捷键，空 = 不绑定（与任务栏快捷键同一套写法）。</summary>
+    public string GameModeHotkey { get; set; } = "Ctrl+Alt+Shift+G";
+
     /// <summary>打开启动台的按键（Windows 虚拟键码，例如 0xB3 = 键盘上的"媒体选台"；0 = 不绑定）。</summary>
     public int LaunchpadKey { get; set; }
 
