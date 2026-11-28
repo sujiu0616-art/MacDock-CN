@@ -21,20 +21,23 @@ internal sealed class DndTray : IDisposable
 
     readonly IntPtr _hwnd;
     IntPtr _icon;
+    int _iconSize;
     bool _added;
     bool _lastState;
     bool _hasState;
 
     public DndTray(IntPtr hwnd) => _hwnd = hwnd;
 
-    /// <summary>按当前状态刷新图标与提示文字。重复调用无副作用。</summary>
+    /// <summary>按当前状态刷新图标与提示文字。重复调用无副作用（状态和图标尺寸都没变就直接返回）。</summary>
     public void Update(bool on, string tip)
     {
-        if (_hasState && _lastState == on && _added) return;
+        int size = IconPixels();
+        if (_hasState && _lastState == on && _added && _iconSize == size) return;
         _lastState = on;
         _hasState = true;
+        _iconSize = size;
 
-        IntPtr next = Load(on ? "MacDockDndOn.ico" : "MacDockDndOff.ico");
+        IntPtr next = Load(on ? "MacDockDndOn.ico" : "MacDockDndOff.ico", size);
         var data = new NOTIFYICONDATA
         {
             cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NOTIFYICONDATA>(),
@@ -81,7 +84,19 @@ internal sealed class DndTray : IDisposable
         Shell_NotifyIcon(NIM_MODIFY, ref data);
     }
 
-    static IntPtr Load(string file)
+    /// <summary>
+    /// 托盘图标在任务栏上的实际像素边长。以前 <c>LoadImage(0,0)</c> 拿的是 SM_CXICON=32 的帧，
+    /// Explorer 再缩到 24（150% DPI）显示 —— 重新采样一遍就糊了。按 DPI 精确取，1:1 不做缩放。
+    /// </summary>
+    int IconPixels()
+    {
+        uint dpi = GetDpiForWindow(_hwnd);
+        if (dpi == 0) dpi = 96;
+        int size = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        return size > 0 ? size : 16;
+    }
+
+    static IntPtr Load(string file, int size)
     {
         string path = Path.Combine(AppContext.BaseDirectory, file);
         if (!File.Exists(path))
@@ -89,8 +104,10 @@ internal sealed class DndTray : IDisposable
             Log.Info($"Tray: missing icon {path}");
             return IntPtr.Zero;
         }
-        // 0,0 = 让系统挑最合适的那一帧（ico 里 16…64 都有）
-        return LoadImage(IntPtr.Zero, path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE);
+        // cx/cy 给实际尺寸：ico 里有对应帧就用它（16/20/24/28/32/36/40…），不缩放
+        IntPtr icon = LoadImage(IntPtr.Zero, path, IMAGE_ICON, size, size, LR_LOADFROMFILE);
+        if (icon == IntPtr.Zero) icon = LoadImage(IntPtr.Zero, path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE);
+        return icon;
     }
 
     public void Dispose()

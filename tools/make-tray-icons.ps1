@@ -8,59 +8,26 @@ Add-Type -AssemblyName PresentationCore, WindowsBase
 
 $out = Resolve-Path "$PSScriptRoot\.."
 
-# The crescent glyph is lopsided (the hook curls inward), so centring it on the drawing origin looks visibly
-# off. Measure the bounding box of the white pixels once, then put that box centre on the plate's centre:
-# what people read as "the moon is in the middle" is the outline, not the ink centroid.
-$glyphFont = New-Object System.Windows.Media.Typeface('Segoe Fluent Icons, Segoe MDL2 Assets')
-$glyphChar = [string][char]0xE708
+# A filled crescent reads at 16-24 px; the Segoe Fluent "QuietHours" glyph is a thin outline and turns to mush
+# at tray size (that is why the icons looked blurry). Draw the moon as geometry instead: big disc minus a
+# shifted disc (CombinedGeometry/Exclude), then centre the outline bounding box on the plate.
 $probeEm = 96.0
 
-function Measure-GlyphBox {
-    param([double]$Em)
-    $box = [int][Math]::Ceiling($Em * 2.6)
-    $white = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Colors]::White)
-    $text = New-Object System.Windows.Media.FormattedText(
-        $glyphChar,
-        [Globalization.CultureInfo]::InvariantCulture,
-        [System.Windows.FlowDirection]::LeftToRight,
-        $glyphFont,
-        $Em,
-        $white,
-        (1.0))
-    $origin = New-Object System.Windows.Point(($Em * 0.8), ($Em * 0.8))
-    $visual = New-Object System.Windows.Media.DrawingVisual
-    $dc = $visual.RenderOpen()
-    $dc.DrawText($text, $origin)
-    $dc.Close()
-
-    $bitmap = New-Object System.Windows.Media.Imaging.RenderTargetBitmap($box, $box, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
-    $bitmap.Render($visual)
-    $stride = $box * 4
-    $pixels = New-Object byte[] ($stride * $box)
-    $bitmap.CopyPixels($pixels, $stride, 0)
-
-    $minX = $box; $maxX = -1; $minY = $box; $maxY = -1
-    for ($y = 0; $y -lt $box; $y++) {
-        $row = $y * $stride
-        for ($x = 0; $x -lt $box; $x++) {
-            if ($pixels[$row + $x * 4 + 3] -eq 0) { continue }
-            if ($x -lt $minX) { $minX = $x }
-            if ($x -gt $maxX) { $maxX = $x }
-            if ($y -lt $minY) { $minY = $y }
-            if ($y -gt $maxY) { $maxY = $y }
-        }
-    }
-    if ($maxX -lt 0) { return @(0.0, 0.0) }   # font missing the glyph: fall back to no correction
-    # box centre relative to the drawing origin, in em units
-    $offsetX = ((($minX + $maxX) / 2.0) - $origin.X) / $Em
-    $offsetY = ((($minY + $maxY) / 2.0) - $origin.Y) / $Em
-    return @($offsetX, $offsetY)
+function Measure-MoonBox([int]$size) {
+    $s = [double]$size
+    $r = $s * 0.32
+    $cx = $s * 0.50
+    $cy = $s * 0.52
+    $discA = New-Object System.Windows.Media.EllipseGeometry((New-Object System.Windows.Point($cx, $cy)), $r, $r)
+    $discB = New-Object System.Windows.Media.EllipseGeometry(
+        (New-Object System.Windows.Point(($cx + $r * 0.62), ($cy - $r * 0.10))), ($r * 0.98), ($r * 0.98))
+    $moon = New-Object System.Windows.Media.CombinedGeometry([System.Windows.Media.GeometryCombineMode]::Exclude, $discA, $discB)
+    $bounds = $moon.Bounds
+    # computed first: `a / 2.0 - b, c` would parse the comma as part of the division's right operand
+    $dx = ($bounds.Left + $bounds.Right) / 2.0 - $s / 2.0
+    $dy = ($bounds.Top + $bounds.Bottom) / 2.0 - $s / 2.0
+    return @($dx, $dy)
 }
-
-$boxCentre = Measure-GlyphBox -Em $probeEm
-$centroidX = $boxCentre[0]
-$centroidY = $boxCentre[1]
-Write-Output ("glyph box centre (em): {0:0.000} / {1:0.000}" -f $centroidX, $centroidY)
 
 function Render-Png([int]$size, [string]$plate, [string]$moon, [double]$scale) {
     $s = [double]$size
@@ -70,25 +37,19 @@ function Render-Png([int]$size, [string]$plate, [string]$moon, [double]$scale) {
     $bg = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($plate))
     $fg = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($moon))
     $rect = New-Object System.Windows.Rect(0, 0, $s, $s)
-    $radius = [Math]::Round($s * 0.26)
+    $radius = [Math]::Round($s * 0.24)
     $dc.DrawRoundedRectangle($bg, $null, $rect, $radius, $radius)
 
-    # Moon: the glyph from Segoe Fluent Icons (U+E708 QuietHours). Geometry maths for a crescent read as a
-    # ring at 16 px; a real icon glyph stays crisp at every size Windows asks for.
-    $em = $s * 0.66 * $scale
-    $text = New-Object System.Windows.Media.FormattedText(
-        $glyphChar,
-        [Globalization.CultureInfo]::InvariantCulture,
-        [System.Windows.FlowDirection]::LeftToRight,
-        $glyphFont,
-        $em,
-        $fg,
-        (1.0))
-    # centroid of the glyph at this em, then put it on the plate's centre
-    $at = New-Object System.Windows.Point(
-        ($s / 2 - $centroidX * $em),
-        ($s / 2 - $centroidY * $em))
-    $dc.DrawText($text, $at)
+    # Moon: a filled crescent, scaled a little per state and nudged so its outline sits on the plate's centre.
+    $r = $s * 0.32 * $scale
+    $shift = Measure-MoonBox $size
+    $cx = $s / 2 - $shift[0] * $scale
+    $cy = $s / 2 - $shift[1] * $scale
+    $discA = New-Object System.Windows.Media.EllipseGeometry((New-Object System.Windows.Point($cx, $cy)), $r, $r)
+    $discB = New-Object System.Windows.Media.EllipseGeometry(
+        (New-Object System.Windows.Point(($cx + $r * 0.62), ($cy - $r * 0.10))), ($r * 0.98), ($r * 0.98))
+    $crescent = New-Object System.Windows.Media.CombinedGeometry([System.Windows.Media.GeometryCombineMode]::Exclude, $discA, $discB)
+    $dc.DrawGeometry($fg, $null, $crescent)
     $dc.Close()
 
     $bitmap = New-Object System.Windows.Media.Imaging.RenderTargetBitmap($size, $size, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
@@ -125,6 +86,6 @@ function Write-Ico([string]$path, [int[]]$sizes, [string]$plate, [string]$moon, 
     Write-Output ("wrote {0} ({1} bytes, {2} frames)" -f $path, $all.Count, $count)
 }
 
-$sizes = @(16, 20, 24, 32, 40, 48, 64)
+$sizes = @(16, 20, 24, 28, 32, 36, 40, 48, 64, 96, 128, 256)
 Write-Ico (Join-Path $out 'MacDockDndOn.ico') $sizes '#5B4BC4' '#FFFFFF' 1.0
-Write-Ico (Join-Path $out 'MacDockDndOff.ico') $sizes '#C6C6CC' '#FFFFFF' 0.9
+Write-Ico (Join-Path $out 'MacDockDndOff.ico') $sizes '#C6C6CC' '#FFFFFF' 0.86

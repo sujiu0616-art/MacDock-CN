@@ -282,6 +282,15 @@ internal static partial class NativeMethods
     public const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4;
     public const uint IMAGE_ICON = 1, LR_LOADFROMFILE = 0x10, LR_DEFAULTSIZE = 0x40;
 
+    /// <summary>托盘图标在任务栏上的实际像素尺寸（150% DPI 下是 24，不是 16）。</summary>
+    public const int SM_CXSMICON = 49;
+
+    [DllImport("user32.dll")]
+    public static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetricsForDpi(int index, uint dpi);
+
     /// <summary>托盘图标的点击（回调消息里 lParam 带的就是这三个）。</summary>
     public const int WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205, WM_CONTEXTMENU = 0x007B;
 
