@@ -3156,18 +3156,11 @@ internal sealed class DockWindow : Window
         return GetWindowRect(root, out var r) && r.Width > 200 && r.Height > 150;
     }
 
-    static bool IsFullscreenRect(RECT rect, RECT bounds)
-    {
-        // 只看整块屏幕：四条边都要到达屏幕边界（8px 容差）。
-        // 旧判据是"压过菜单栏条与 Dock 条各一半"，菜单栏删除、任务栏挪到顶部后那套坐标失效，
-        // 最大化的窗口（矩形 (-11,-59) 2582x1622，四条边都甩到屏幕外）会被当成真全屏，
-        // 于是 Dock 被收起来（实测 dmghg）。最大化窗口的下边永远差一截，过不了这个判据。
-        const int tolerance = 8;
-        return rect.Left <= bounds.Left + tolerance
-               && rect.Top <= bounds.Top + tolerance
-               && rect.Right >= bounds.Right - tolerance
-               && rect.Bottom >= bounds.Bottom - tolerance;
-    }
+    /// <summary>
+    /// 矩形是否盖满整块屏幕 —— 判据本体在 <see cref="FullscreenGeometry.CoversScreen"/>（纯几何，有单测）。
+    /// 这里只做一次转发，别再往这个方法里塞逻辑。
+    /// </summary>
+    static bool IsFullscreenRect(RECT rect, RECT bounds) => FullscreenGeometry.CoversScreen(rect, bounds);
 
     /// <summary>窗口是否处于"最大化"状态（SW_SHOWMAXIMIZED = 3）。</summary>
     static bool IsMaximized(IntPtr hwnd)
