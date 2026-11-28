@@ -2718,8 +2718,40 @@ internal sealed class DockWindow : Window
         return IntPtr.Zero;
     }
 
+    /// <summary>
+    /// Dock 现在该不该显示：全屏应用在前、给原生任务栏让位、启动台打开 —— 任一条成立就藏。
+    ///
+    /// 这是**唯一**决定可见性的判据。以前 SetFullscreen / SuppressForNativeTaskbar / 不变量
+    /// 各写一半（后者看 `_suppressedByNativeTaskbar`、前两者不看对方），于是出现过
+    /// "Dock 和原生任务栏同时显示"（2026-11-29 审计）。
+    /// </summary>
+    bool ShouldShowDock() => !_launchpadOpen && !_fullscreen && !_suppressedByNativeTaskbar;
+
+    /// <summary>按 <see cref="ShouldShowDock"/> 同步窗口与玻璃板的可见性；<paramref name="reason"/> 只进日志。</summary>
+    void ApplyVisibility(string reason)
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        bool show = ShouldShowDock();
+        if (show == IsWindowVisible(_hwnd)) return;
+
+        if (show)
+        {
+            ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            _backdrop.SetVisible(true);
+            UpdateFrame();
+            Log.Info($"{reason}: dock back");
+        }
+        else
+        {
+            ShowWindow(_hwnd, SW_HIDE);
+            _backdrop.SetVisible(false);
+            Log.Info($"{reason}: dock hidden");
+        }
+    }
+
     /// <summary>Like the Dock, step aside while a full-screen app (video, game, presentation) is in front.</summary>
-    /// <summary>把"全屏时该藏的都藏、不该藏的都不藏"这件事强制成不变量。</summary>
+    /// <summary>把"全屏时该藏的藏、不该藏的别动"强制成不变量（判据在 <see cref="ShouldShowDock"/>）。</summary>
     void EnforceFullscreenInvariant()
     {
         if (_launchpadOpen || _hwnd == IntPtr.Zero) return;
@@ -2727,23 +2759,7 @@ internal sealed class DockWindow : Window
         if (Environment.TickCount64 < _fullscreenSuspendUntil) return;
         // 按 Win 之后的窗口期一律让路：用户主动要外壳出来，不能被全屏判定推翻。
         if (ShellHoldActive()) return;
-        bool hide = _fullscreen;
-        bool dockVisible = IsWindowVisible(_hwnd);
-
-        if (hide && dockVisible)
-        {
-            ShowWindow(_hwnd, SW_HIDE);
-            _backdrop.SetVisible(false);
-            Log.Info("Fullscreen invariant: dock was visible, hid it");
-        }
-        else if (!hide && !dockVisible && !_suppressedByNativeTaskbar)
-        {
-            ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
-            SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            if (_backdrop is not null) _backdrop.SetVisible(true);
-            UpdateFrame();
-            Log.Info("Fullscreen invariant: dock was hidden, showed it");
-        }
+        ApplyVisibility("Fullscreen invariant");
     }
 
     long _switchOverlaySeenAt;
@@ -2778,11 +2794,10 @@ internal sealed class DockWindow : Window
             if (IsIconic(hwnd)) return true;
 
             string cls = GetClassName(hwnd);
-            if (cls is "Progman" or "WorkerW" or "SHELLDLL_DefView"
-                     or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
-                     or "Windows.UI.Core.CoreWindow" or "ApplicationFrameWindow"
-                     or "XamlExplorerHostIslandWindow" or "XamlExplorerHostIslandWindow_WASDK"
-                     or "ForegroundStaging" or "MultitaskingViewFrame") return true;
+            // 外壳类统一走 OverlayApps；UWP 的 ApplicationFrameWindow 在这里也要跳过
+            // （它只是框架窗，UWP 应用真正绘制在 CoreWindow 里）
+            if (OverlayApps.IsShellHostClass(cls)
+                || cls.Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase)) return true;
 
             // 无标题且不是工具窗口之外的东西：多半是隐形辅助窗口
             if (GetWindowTextLength(hwnd) == 0) return true;
@@ -2840,21 +2855,10 @@ internal sealed class DockWindow : Window
     {
         if (nativeShown == _suppressedByNativeTaskbar) return;
         _suppressedByNativeTaskbar = nativeShown;
-        if (_launchpadOpen) return;
-        if (nativeShown)
-        {
-            ShowWindow(_hwnd, SW_HIDE);
-            _backdrop.SetVisible(false);
-            Log.Info("Native taskbar shown: stepping aside");
-        }
-        else if (!_fullscreen)
-        {
-            ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
-            SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            _backdrop.SetVisible(true);
-            UpdateFrame();
-            Log.Info("Native taskbar hidden: dock is back");
-        }
+        if (nativeShown) Log.Info("Native taskbar shown: stepping aside");
+        else Log.Info("Native taskbar hidden: dock is back");
+        // 只改标志，显示与否交给唯一判据（全屏期间即使任务栏收回也不能把 Dock 放出来）
+        ApplyVisibility("Native taskbar");
     }
 
     void OnFullscreenApp(bool fullscreen)
@@ -2882,9 +2886,9 @@ internal sealed class DockWindow : Window
     /// </summary>
     static bool IsNotAppFullscreen(IntPtr hwnd, string className, uint pid)
     {
-        if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return true;
-        if (className is "MultitaskingViewFrame" or "TaskSwitcherWnd" or "TaskListThumbnailWnd"
-            or "XamlExplorerHostIslandWindow" or "ForegroundStaging" or "Windows.UI.Core.CoreWindow") return true;
+        // 外壳类与进程名单都只有一份（Core/OverlayApps.cs），别在这里再抄一遍 —— 抄成两半就是
+        // 2026-11-28 那个"截图工具在快路径认得、慢路径不认得"的坑。
+        if (OverlayApps.IsShellHostClass(className)) return true;
         // 壁纸/桌面歌词这类"装饰层"也会铺满整屏，还会反复 True/False（网易云的 CloudMusicWallpaperView）。
         if (className.Contains("Wallpaper", StringComparison.OrdinalIgnoreCase)) return true;
         // 截图遮罩的结构性判据：工具窗样式 + 无重定向位图（见 Core/OverlayApps.IsPassiveOverlay）。
@@ -2920,30 +2924,8 @@ internal sealed class DockWindow : Window
     /// 由 Explorer 的 ABN_FULLSCREENAPP 或我们自己的检测（见 <see cref="DetectFullscreenApp"/>）驱动 ——
     /// 任务栏被隐藏后 Explorer 不一定还会发这个通知。
     /// <summary>这些进程的"全屏"窗口是厂商工具/通知弹窗，不是应用全屏。</summary>
-    /// <summary>
-    /// pid → 进程名，带 1 秒缓存。全屏检测每 120ms 跑一次，之前每次都 Process.GetProcessById
-    /// （每秒 ~25 次开句柄），系统忙的时候会明显拖慢 UI 线程。
-    /// </summary>
-    static readonly System.Collections.Generic.Dictionary<uint, (string Name, long At)> _processNames = new();
-    static readonly object _processNamesGate = new();
-
-    static string ProcessNameOf(uint pid)
-    {
-        long now = Environment.TickCount64;
-        lock (_processNamesGate)
-        {
-            if (_processNames.TryGetValue(pid, out var cached) && now - cached.At < 1000) return cached.Name;
-        }
-        string name;
-        try { name = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; }
-        catch (Exception) { name = "?"; }
-        lock (_processNamesGate)
-        {
-            if (_processNames.Count > 256) _processNames.Clear();
-            _processNames[pid] = (name, now);
-        }
-        return name;
-    }
+    /// <summary>pid → 进程名（实现只有一处：<see cref="ProcessNames"/>，带 1 秒缓存）。</summary>
+    static string ProcessNameOf(uint pid) => ProcessNames.Of(pid);
 
     static readonly System.Collections.Generic.HashSet<string> OemNoise = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -3039,8 +3021,7 @@ internal sealed class DockWindow : Window
         var fg = GetForegroundWindow();
         if (fg == IntPtr.Zero) return false;
         string cls = GetClassName(fg);
-        if (cls is not ("XamlExplorerHostIslandWindow" or "Windows.UI.Core.CoreWindow" or "MultitaskingViewFrame"))
-            return false;
+        if (!OverlayApps.IsStartMenuClass(cls)) return false;
         // Windows.UI.Core.CoreWindow 这个类太泛（设置、输入法候选、UWP 都用它），必须再按进程收窄：
         // 只认开始菜单/搜索/任务视图这几个 shell 宿主，否则游戏里打字弹出输入法也会被当成开始菜单，
         // 白白把全屏游戏的 Dock 拉出来。
@@ -3104,17 +3085,9 @@ internal sealed class DockWindow : Window
         RefreshForegroundGame();
         AnnounceGameMode(manual: false);
 
-        if (fullscreen)
-        {
-            ShowWindow(_hwnd, SW_HIDE);
-            _backdrop.SetVisible(false);
-        }
-        else
-        {
-            ShowWindow(_hwnd, SW_SHOWNOACTIVATE);
-            SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            UpdateFrame();
-        }
+        // 可见性只有一个决定点（ShouldShowDock）：退出全屏时若原生任务栏正露着，
+        // 就继续保持让位，而不是无条件把 Dock 放出来 —— 那是"Dock 和任务栏同时显示"的来源。
+        ApplyVisibility("Fullscreen");
     }
 
     /// <summary>前台窗口是否盖住了整块屏（含我们 app bar 那条）= 无边框全屏 / 全屏游戏。</summary>

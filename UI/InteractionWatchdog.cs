@@ -99,11 +99,7 @@ internal static class InteractionWatchdog
         Log.Info(line);
     }
 
-    static string ProcessName(uint pid)
-    {
-        try { return System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; }
-        catch (Exception) { return "?"; }
-    }
+    static string ProcessName(uint pid) => ProcessNames.Of(pid);
 
     static string ClassName(IntPtr hwnd)
     {

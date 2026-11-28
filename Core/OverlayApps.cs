@@ -26,6 +26,29 @@ internal static class OverlayApps
     };
 
     /// <summary>
+    /// 系统外壳自绘的窗口类：桌面、任务栏、开始菜单/搜索/任务视图宿主、任务切换器、输入法候选。
+    /// 它们"铺满屏幕"也不是应用全屏。**真实应用不在此列** —— UWP 的 ApplicationFrameWindow
+    /// 要留给调用方自己判断（StripGuard 不藏它，全屏判定也认它是应用）。
+    /// </summary>
+    static readonly HashSet<string> ShellHostClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Progman", "WorkerW", "SHELLDLL_DefView", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+        "MultitaskingViewFrame", "TaskSwitcherWnd", "TaskListThumbnailWnd",
+        "XamlExplorerHostIslandWindow", "XamlExplorerHostIslandWindow_WASDK",
+        "ForegroundStaging", "Windows.UI.Core.CoreWindow",
+        "EdgeUiInputTopWndClass", "Shell_InputSwitchTopLevelWindow",
+    };
+
+    /// <summary>
+    /// 开始菜单/搜索/任务视图的宿主类。比 <see cref="ShellHostClasses"/> 窄：只有这三个类可能承载
+    /// 开始菜单，用宽的那份会把"游戏里弹出的输入法候选窗"也当成开始菜单，白白把全屏游戏的 Dock 拉出来。
+    /// </summary>
+    static readonly HashSet<string> StartMenuClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "XamlExplorerHostIslandWindow", "Windows.UI.Core.CoreWindow", "MultitaskingViewFrame",
+    };
+
+    /// <summary>
     /// 遮罩窗口自己的类名。Win11 截图工具有两个顶层窗口都是遮罩：<c>XamlWindow</c> 与
     /// <c>SnipOverlayRootWindow</c>，进程名都还是 SnippingTool —— 进程判断命中就够了，这里再记一道。
     /// </summary>
@@ -42,6 +65,10 @@ internal static class OverlayApps
     public static bool IsCaptureTool(string? process) => process is not null && CaptureTools.Contains(process);
 
     public static bool IsOverlayClass(string? className) => className is not null && OverlayClasses.Contains(className);
+
+    public static bool IsShellHostClass(string? className) => className is not null && ShellHostClasses.Contains(className);
+
+    public static bool IsStartMenuClass(string? className) => className is not null && StartMenuClasses.Contains(className);
 
     /// <summary>这个前台不是"用户正在用的一个应用窗口"（shell 宿主 / 截图工具 / 遮罩类名）。</summary>
     public static bool IsNotAppForeground(string? process, string? className) =>

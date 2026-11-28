@@ -170,11 +170,10 @@ internal static class StripGuard
             }
 
             // 白名单优先：已知的小窗直接藏，其余的只按"小且与条相交"处理（尺寸限制见上）
-            // 系统外壳类不碰：桌面、任务栏、输入法候选、开始菜单宿主、通知宿主
-            if (className is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Progman" or "WorkerW"
-                or "EdgeUiInputTopWndClass" or "ForegroundStaging" or "Windows.UI.Core.CoreWindow"
-                or "XamlExplorerHostIslandWindow" or "MultitaskingViewFrame" or "TaskSwitcherWnd"
-                or "ApplicationFrameWindow" or "tooltips_class32" or "Shell_InputSwitchTopLevelWindow") return false;
+            // 系统外壳类不碰：名单在 Core/OverlayApps.cs（全站一份）；这里只额外排除
+            // UWP 框架窗与系统提示条 —— 它们不是外壳宿主，但也不该被藏。
+            if (OverlayApps.IsShellHostClass(className)
+                || className is "ApplicationFrameWindow" or "tooltips_class32") return false;
             if (className.Contains("Toast", StringComparison.OrdinalIgnoreCase)
                 || className.Contains("Notification", StringComparison.OrdinalIgnoreCase)
                 || className.Contains("Ime", StringComparison.OrdinalIgnoreCase)) return false;
