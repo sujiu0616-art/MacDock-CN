@@ -186,8 +186,7 @@ internal static class LaunchpadModel
 
     // ── 扫描结果缓存 ─────────────────────────────────────────────────────
     // 上次扫出来的 (Name, Shortcut) 存成 JSON；启动台先用它秒显，后台再核对一遍。
-    static string CachePath => System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MacDock", "launchpad-cache.json");
+    static string CachePath => System.IO.Path.Combine(AppPaths.Home, "launchpad-cache.json");
 
     sealed record CachedEntry(string Name, string Shortcut, string? Target = null);
 

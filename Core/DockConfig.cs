@@ -139,8 +139,11 @@ internal sealed class DockConfig
     /// <summary>当前生效的安全模式（由 Dock 启动时写入，WindowActions 等无实例的地方读它）。</summary>
     public static bool SafeMode { get; set; }
 
-    public static string Folder { get; } =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MacDock");
+    /// <summary>
+    /// 数据目录：默认 <c>%APPDATA%\MacDock</c>，启动器可用 <c>MACDOCK_HOME</c> 覆盖
+    /// （本机安装在 <c>D:\MacDock\data</c>，见 <see cref="AppPaths"/>）。
+    /// </summary>
+    public static string Folder { get; } = AppPaths.Home;
 
     public static string FilePath => Path.Combine(Folder, "config.json");
 

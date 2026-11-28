@@ -15,8 +15,8 @@ namespace MacDock.Core;
 ///
 /// 图标也交给那条脚本：Toast 只认 png/jpg（给 .ico 或 exe 路径就是空白），而 ico 里是 PNG 帧，
 /// System.Drawing 解出来是彩色噪点、WPF 的 IconBitmapDecoder 才对 —— 但那套在无 Application 的
-/// 命令行进程里跑会直接崩（0x40000015），放在脚本里就没有这个问题。转换结果缓存在
-/// <c>%APPDATA%\MacDock\notify-icon.png</c>，ico 变新才重做。
+/// 命令行进程里跑会直接崩（0x40000015），放在脚本里就没有这个问题。转换结果缓存在数据目录的
+/// <c>notify-icon.png</c>（默认 <c>%APPDATA%\MacDock</c>，可用 <c>MACDOCK_HOME</c> 改，见 <see cref="AppPaths"/>），ico 变新才重做。
 /// </summary>
 internal static class DndNotifier
 {
@@ -60,7 +60,11 @@ internal static class DndNotifier
                 "$ErrorActionPreference='Stop';"
                 + "$exe='" + Ps(exe) + "';"
                 + "$ico=Join-Path (Split-Path $exe -Parent) 'MacDock.ico';"
-                + "$png=Join-Path $env:APPDATA 'MacDock\\notify-icon.png';"
+                // 变量名不能叫 $home：PowerShell 里它是只读自动变量，赋值直接抛，
+                // 而脚本带 $ErrorActionPreference='Stop'，整条通知就静默不发了（2026-11-28 踩过）。
+                + "$mdhome='" + Ps(AppPaths.Home) + "';"
+                + "if(-not(Test-Path $mdhome)){New-Item -ItemType Directory -Path $mdhome -Force|Out-Null};"
+                + "$png=Join-Path $mdhome 'notify-icon.png';"
                 + "if((Test-Path $ico)-and((-not(Test-Path $png))-or((Get-Item $png).LastWriteTimeUtc-lt(Get-Item $ico).LastWriteTimeUtc))){"
                 + "Add-Type -AssemblyName PresentationCore,WindowsBase;"
                 + "$d=New-Object System.Windows.Media.Imaging.IconBitmapDecoder((New-Object Uri($ico)),"
