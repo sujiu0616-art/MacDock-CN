@@ -43,6 +43,12 @@ internal sealed class DockSettings
     /// <summary>进游戏（前台是全屏应用）时自动打开勿扰，回到桌面自动解除。</summary>
     public bool GameModeAuto { get; set; } = true;
 
+    /// <summary>
+    /// 算作"游戏"的可执行文件（全路径），窗口化时也自动进勿扰：全屏判据只认铺满屏幕的窗口，
+    /// 窗口化的游戏拿不到，只能按 exe 认。在游戏图标（含运行中的、启动器拉起的本体）右键菜单里勾选。
+    /// </summary>
+    public List<string> GameApps { get; set; } = [];
+
     /// <summary>切换打游戏勿扰模式的全局快捷键，空 = 不绑定（与任务栏快捷键同一套写法）。</summary>
     public string GameModeHotkey { get; set; } = "Ctrl+Alt+Shift+G";
 
@@ -177,6 +183,7 @@ internal sealed class DockConfig
                 {
                     loaded.Settings ??= new();
                     loaded.Settings.TrayOrder ??= [];
+                    loaded.Settings.GameApps ??= [];
                     loaded.Items ??= [];
                     loaded.Folders ??= [];
                     loaded.Settings.Clamp();

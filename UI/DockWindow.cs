@@ -144,6 +144,7 @@ internal sealed class DockWindow : Window
     bool _startOpenAtPress;
     bool _menuOpen;
     bool _fullscreen;
+    bool _gameInFront;      // 前台是配置里标成"游戏"的那个 exe（窗口化也算，见 RefreshForegroundGame）
     (double U0, double U1, double V0, double V1) _zone;
 
     // Drag state: reordering / removing a pinned icon, and dropping a file on the dock
@@ -417,10 +418,12 @@ internal sealed class DockWindow : Window
     double Now => _clock.Elapsed.TotalSeconds;
 
     /// <summary>
-    /// 勿扰生效中：手动开了打游戏勿扰模式，或者开了"进游戏自动勿扰"且前台是全屏应用。
+    /// 勿扰生效中：手动开了打游戏勿扰模式，或者开了"进游戏自动勿扰"且前台是全屏应用、
+    /// 或者前台是配置里标成游戏的那个 exe（窗口化的游戏没有全屏特征，只能按 exe 认）。
     /// 生效期间通知只记日志，不弹呼吸、不为了呼吸把 Dock 留在屏幕上（见 <see cref="OnAttentionRequested"/>）。
     /// </summary>
-    bool NotifySuppressed => _config.Settings.GameMode || (_config.Settings.GameModeAuto && _fullscreen);
+    bool NotifySuppressed =>
+        _config.Settings.GameMode || (_config.Settings.GameModeAuto && (_fullscreen || _gameInFront));
 
     DockMetrics BuildMetrics()
     {
@@ -445,6 +448,7 @@ internal sealed class DockWindow : Window
         _gameModeHotkey = Hotkey.Register(_hwnd, GameModeHotkeyId, _config.Settings.GameModeHotkey);
         // 一行现场：勿扰开关、自动勿扰、热键是否真的抢到了（被别的程序占用时 Hotkey.Register 只记日志）。
         Log.Info($"DND: game mode={(_config.Settings.GameMode ? "on" : "off")} auto={_config.Settings.GameModeAuto} hotkey={(_gameModeHotkey?.Text ?? "none")}");
+        Log.Info($"DND: game list (Game Bar) {GameLibrary.Describe()}, manual {_config.Settings.GameApps.Count}");
 
         _appBar = new AppBar(_hwnd);
         _appBar.Register();
@@ -466,7 +470,6 @@ internal sealed class DockWindow : Window
 
         if (_config.Settings.NumberShortcuts) _numberShortcuts = new NumberShortcuts(OnNumberShortcut);
         StartTrashWatch();
-
         DockConfig.SafeMode = _config.Settings.SafeMode;
         // 只管启动台热键（F4）：全屏应用在前台时不响应；Esc 由钩子兜底关启动台
         // 按 Win：第一时间把菜单栏 + Dock 放出来（原生开始菜单由系统自己弹，我们不碰键）
@@ -479,6 +482,7 @@ internal sealed class DockWindow : Window
         _tracker.Activated += OnWindowActivated;
         _tracker.AttentionRequested += OnAttentionRequested;
         SyncWindows();
+        RefreshForegroundGame(); // 启动时前台可能就是一个窗口化的游戏
         long afterTracker = StartupTiming.ElapsedMilliseconds;
 // 常开内存/资源快照（5 分钟一行，用来长期观察是否泄漏；--diag 只额外带事件计数）
         StartDiagnostics();
@@ -803,6 +807,7 @@ internal sealed class DockWindow : Window
     void OnWindowActivated(TrackedWindow window)
     {
         SyncWindows(); // most-recently-used order changed
+        RefreshForegroundGame(); // 窗口化的游戏靠这一条进出勿扰
         var owner = OwnerOf(window);
         if (owner is not null && owner.Bounce.Kind == BounceKind.Attention)
         {
@@ -886,6 +891,39 @@ internal sealed class DockWindow : Window
         _config.Save();
         Log.Info($"DND: game mode {(on ? "on" : "off")}");
         if (on) StopAttentionBounces("game mode on");
+    }
+
+    /// <summary>
+    /// 前台窗口是不是配置里标成"游戏"的那个 exe（<see cref="DockSettings.GameApps"/>）。
+    /// 窗口化的游戏不满足 <see cref="_fullscreen"/> 的几何判据，只能按 exe 认；
+    /// 而这一步要开进程、读窗口属性，所以只在前台切换 / 全屏态变化时算一次，不放进渲染帧。
+    /// </summary>
+    void RefreshForegroundGame()
+    {
+        bool game = false;
+        var manual = _config.Settings.GameApps;
+        // 既没有 Game Bar 名册也没有手标名单时，连前台进程都不用查（这条每次切窗口都会跑）。
+        if (manual.Count > 0 || GameLibrary.GameBarCount > 0)
+        {
+            var hwnd = GetForegroundWindow();
+            if (hwnd != IntPtr.Zero)
+            {
+                var exe = AppIdentity.FromWindow(hwnd, GetClassName(hwnd) ?? "").ExePath;
+                game = GameLibrary.IsGame(exe, manual);
+            }
+        }
+        if (game == _gameInFront) return;
+        _gameInFront = game;
+        Log.Info($"DND: game window {(_gameInFront ? "in front" : "left")}");
+        if (_gameInFront && _config.Settings.GameModeAuto) StopAttentionBounces("game window in front");
+    }
+
+    /// <summary>一个 Dock 项对应的 exe（运行中的游戏也能靠它进/出游戏名单）。文件夹、启动台返回 null。</summary>
+    static string? GameExeOf(DockItem item)
+    {
+        if (!string.IsNullOrWhiteSpace(item.Identity.ExePath)) return item.Identity.ExePath;
+        var target = Environment.ExpandEnvironmentVariables(item.Target ?? "");
+        return target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? target : null;
     }
 
     DockItem? OwnerOf(TrackedWindow window) =>
@@ -1864,6 +1902,30 @@ internal sealed class DockWindow : Window
             bool canPin = item.Pinned || !string.IsNullOrEmpty(item.Target);
             options.Add(Loc.T("Keep in Dock"), () => { if (item.Pinned) Unpin(item); else Pin(item); },
                 isChecked: item.Pinned, enabled: canPin);
+            // 打游戏勿扰：窗口化的游戏没有几何特征，Game Bar 认过的那批已经自动生效（Core/GameLibrary.cs），
+            // 剩下没被它收录的（私服、绿色版、小游戏启动器）在运行中的图标上手动标一次即可。
+            string? gameExe = GameExeOf(item);
+            if (gameExe is not null)
+            {
+                bool byGameBar = GameLibrary.IsGameBar(gameExe);
+                bool manual = _config.Settings.GameApps.Any(g => string.Equals(g, gameExe, StringComparison.OrdinalIgnoreCase));
+                if (byGameBar)
+                {
+                    options.Add(Loc.T("Game Mode: recognised as a game"), () => { }, isChecked: true, enabled: false);
+                }
+                else
+                {
+                    options.Add(Loc.T("Game Mode: treat this app as a game"), () =>
+                    {
+                        if (manual) _config.Settings.GameApps.RemoveAll(g => string.Equals(g, gameExe, StringComparison.OrdinalIgnoreCase));
+                        else _config.Settings.GameApps.Add(gameExe);
+                        _config.Save();
+                        GameLibrary.Invalidate();
+                        Log.Info($"DND: manual game list {(manual ? "removed" : "added")} {gameExe}");
+                        RefreshForegroundGame();
+                    }, isChecked: manual);
+                }
+            }
             if (item.Pinned)
             {
                 bool atStart = item.Config.OpenAtStart;
@@ -1880,8 +1942,7 @@ internal sealed class DockWindow : Window
                     _config.Save();
                 }, isChecked: atStart);
             }
-            options.Add("选择图标…", () => PickIcon(item));
-            if (!string.IsNullOrWhiteSpace(item.Config.IconPath))
+            options.Add("选择图标…", () => PickIcon(item));            if (!string.IsNullOrWhiteSpace(item.Config.IconPath))
                 options.Add("恢复默认图标", () =>
                 {
                     item.Config.IconPath = null;
@@ -2978,6 +3039,8 @@ internal sealed class DockWindow : Window
 
         // 进游戏（前台全屏）自动勿扰：全屏期间已经挂着的通知呼吸要当场收掉。
         if (fullscreen && _config.Settings.GameModeAuto) StopAttentionBounces("fullscreen game");
+        // 退出全屏后前台可能还是那个窗口化的游戏（或者回到了另一个游戏窗口），按 exe 再认一次。
+        RefreshForegroundGame();
 
         if (fullscreen)
         {
