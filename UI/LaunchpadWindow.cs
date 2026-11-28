@@ -33,8 +33,10 @@ internal sealed class LaunchpadWindow : Window
     const double SearchHeight = 38;
 
     // 只做淡入淡出：缩放整屏可视树会每帧重新栅格化（2560×1600），这是之前"不丝滑"的根因
-    const int EntranceMs = 0;     // 0 = 不做动画，直接出现（用户要求"不要动画"）
-    const int ExitMs = 0;         // 0 = 直接消失
+    // 用 readonly 而不是 const：const 会被编译器折叠，AnimateIn/AnimateOut 里的动画分支
+    // 就永远编译不到，白吃两条 CS0162 警告（2026-11-29 审计）。
+    static readonly int EntranceMs = 0;     // 0 = 不做动画，直接出现（用户要求"不要动画"）
+    static readonly int ExitMs = 0;         // 0 = 直接消失
 
 
     static readonly FontFamily Font = Typo.Ui;

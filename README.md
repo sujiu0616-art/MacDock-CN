@@ -41,7 +41,7 @@
 2. 把文件 / 快捷方式 / 文件夹直接拖到 Dock 上
 3. 设置窗口里手动加条目
 
-右键菜单那条走 `%LOCALAPPDATA%\MacDock\add-to-dock.vbs`：先设好 `DOTNET_ROOT` 再以无窗口方式调 `MacDock.exe --add-to-dock "%1"`，写完配置广播 `MacDock.ReloadConfig`，运行中的 Dock 立刻重读并补建图标。
+右键菜单那条走 `D:\MacDock\add-to-dock.vbs`：先设好 `DOTNET_ROOT` 再以无窗口方式调 `MacDock.exe --add-to-dock "%1"`，写完配置广播 `MacDock.ReloadConfig`，运行中的 Dock 立刻重读并补建图标。
 
 ### 启动台
 
@@ -64,44 +64,46 @@ Dock 和任务栏可以各自换边：任务栏挪到底部、Dock 放顶部互�
 
 ## 构建
 
-需要 .NET 9 SDK（Windows）。
+需要 .NET 9 SDK（Windows）。本机的 SDK 在 `D:\dotnet`，`tools\*.ps1` 会自动设 `DOTNET_ROOT`。
 
 ```powershell
-.\tools\build.ps1                 # 编译
-.\tools\publish.ps1               # 发布到 dist\MacDock（框架依赖）
-.\tools\install.ps1 -NoStart      # 安装到 %LOCALAPPDATA%\MacDock\app
+.\tools\build.ps1        # 编译（调试）
+.\tools\publish.ps1      # 框架依赖版 → dist\MacDock（只给本机调试）
+.\tools\build-setup.ps1  # 自包含发布 + Inno Setup 打安装包 → dist\MacDock-Setup-1.0.0.exe
 ```
 
-> ⚠️ **不要用 self-contained / ReadyToRun 发布**：实测会让 ManagedShell 的托盘服务初始化失败。
-> 框架依赖 + `MacDock.vbs`（设好 `DOTNET_ROOT` 再启动）是验证过的组合。
-> 同理，任何直接调用 `MacDock.exe` 的地方（右键菜单、快捷方式）都要先有 `DOTNET_ROOT`，否则弹「You must install or update .NET」。
+> **发布形态（2026-11-29 起）**：安装包用**自包含**发布，目标机不需要 .NET、不需要 `DOTNET_ROOT`，
+> 也没有 vbs 启动器——快捷方式直接指向 `MacDock.exe`。早期"self-contained 会让 ManagedShell 托盘
+> 服务初始化失败"的结论已随托盘面板删除而失效（现在只剩 `Interop/AppBarRelay.cs` 用 ManagedShell）。
 
 其它脚本：`verify.ps1`（构建+校验）、`shot.ps1 -Region dock|top|full`（DPI 感知截图）、`add-webapp.ps1`、`quit.ps1`、`run.ps1`。
 
 ## 安装 / 卸载
 
 ```powershell
-# 卸载并还原 Windows 任务栏（配置保留在 %APPDATA%\MacDock）
-.\tools\uninstall.ps1
-
-# 连配置一起清掉
-.\tools\uninstall.ps1 -Purge
+.\dist\MacDock-Setup-1.0.0.exe              # 交互安装，默认装到 D:\MacDock
+.\dist\MacDock-Setup-1.0.0.exe /VERYSILENT  # 静默安装/升级
 ```
 
-卸载会一并删除「添加到拓展坞」的两个注册表键。
+安装包做这些事：装文件到 `D:\MacDock`；建桌面与开始菜单快捷方式（直接指向 exe）；写机器级
+`MACDOCK_HOME=<安装目录>\data`（配置和日志就放这里）；写 HKCU Run 自启；注册“添加到拓展坞”右键菜单；
+在“应用和功能”里登记为本机程序。首次启动后应用自己补登录计划任务 `MacDock`。
+
+卸载：设置 → 应用 → MacDock → 卸载（内部会调用 `MacDock.exe --uninstall` 还原任务栏、清自启项），
+或直接跑 `D:\MacDock\unins000.exe`。
 
 紧急还原（不进 UI、不依赖任何标记文件）：
 
 ```powershell
-%LOCALAPPDATA%\MacDock\app\MacDock.exe --restore-taskbar
+D:\MacDock\MacDock.exe --restore-taskbar
 ```
 
 ## 配置
 
 | 路径 | 内容 |
 | --- | --- |
-| `%APPDATA%\MacDock\config.json` | Dock 项、文件夹、全部设置 |
-| `%APPDATA%\MacDock\log.txt` | 运行日志（全屏判定、置顶、激活、资源占用都记在这里） |
+| `D:\MacDock\data\config.json` | Dock 项、文件夹、全部设置（默认位置是 `%APPDATA%\MacDock`，安装包用 `MACDOCK_HOME` 指到安装目录） |
+| `D:\MacDock\data\log.txt` | 运行日志（全屏判定、置顶、激活、资源占用都记在这里） |
 
 常改的几个：
 

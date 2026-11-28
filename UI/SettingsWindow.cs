@@ -166,7 +166,7 @@ internal sealed class SettingsWindow : Window
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 5, 0, 5) };
         row.Children.Add(new TextBlock { Text = Loc.T("Position on screen"), Foreground = _text, Width = 190, VerticalAlignment = VerticalAlignment.Center });
-        var choices = new[] { (Loc.T("Bottom"), DockEdge.Bottom), (Loc.T("Left"), DockEdge.Left), (Loc.T("Right"), DockEdge.Right) };
+        var choices = new[] { (Loc.T("Bottom"), DockEdge.Bottom), (Loc.T("Top"), DockEdge.Top), (Loc.T("Left"), DockEdge.Left), (Loc.T("Right"), DockEdge.Right) };
         foreach (var (label, edge) in choices)
         {
             var radio = new RadioButton
