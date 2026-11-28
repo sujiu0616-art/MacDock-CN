@@ -80,6 +80,9 @@ internal static class InteractionWatchdog
             if (hitPid == Environment.ProcessId) return;
             string hitProcess = ProcessName(hitPid);
             string hitClass = ClassName(hit);
+            // 截图遮罩/壳宿主的全屏窗口本来就在接鼠标：那不是"抢走点击"，别把它记成故障
+            // （2026-11-28：按一次截图就多一条 `点击被 SnippingTool/XamlWindow 抢走`）。
+            if (OverlayApps.IsNotAppForeground(hitProcess, hitClass)) return;
             Report($"Interaction: 点击被 {hitProcess}/{hitClass} 抢走（前台是 {process}, class={className}, title='{title}'）");
         }
         catch (Exception)

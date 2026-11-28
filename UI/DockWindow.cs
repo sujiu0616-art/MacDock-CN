@@ -99,23 +99,26 @@ internal sealed class DockWindow : Window
     string _displayLayout = "";
     readonly DispatcherTimer _displayCheck = new() { Interval = TimeSpan.FromSeconds(1) };
     /// <summary>全屏检测心跳：任务栏被隐藏后 Explorer 的 ABN_FULLSCREENAPP 不可靠，自己每 120ms 看一眼。</summary>
-    bool _compacting;
+    /// <summary>
+    /// 强制紧凑 GC 是否正在跑（0/1）。UI 线程置位、后台线程复位，必须用 Interlocked ——
+    /// 原来用 bool 跨线程读写没有同步，读取可能被提升，GC 就再也不跑了。
+    /// </summary>
+    int _compacting;
 
     /// <summary>强制紧凑 GC 会阻塞调用线程 100~500ms，绝不能放在 UI 线程上（Explorer 会跟着等）。</summary>
     void CompactInBackground()
     {
-        if (_compacting) return;
-        _compacting = true;
+        if (Interlocked.CompareExchange(ref _compacting, 1, 0) != 0) return;
         _ = Task.Run(() =>
         {
             try { Core.Memory.Compact(); }
             catch (Exception ex) { Log.Error(ex, "Compacting memory"); }
-            finally { _compacting = false; }
+            finally { Interlocked.Exchange(ref _compacting, 0); }
         });
     }
 
     DateTime _lastStripSweep = DateTime.MinValue;   // 上次全盘扫描时间（~2 秒一次）
-    bool _stripSweeping;   // 后台全盘扫描进行中（避免叠跑）
+    int _stripSweeping;   // 后台全盘扫描进行中（0/1；跨线程用 Interlocked，避免叠跑判断失效）
 
     ForegroundWatcher? _foregroundWatcher;   // 前台/尺寸变化即时触发全屏检测
     readonly DispatcherTimer _fullscreenCheck = new() { Interval = TimeSpan.FromMilliseconds(120) };   // 120ms：全屏入场要"跟手"，500ms 会明显慢半拍
@@ -252,9 +255,9 @@ internal sealed class DockWindow : Window
         // 任何一条路径（ABN 通知、让位、兜底显示…）想偷偷改状态，这里 500ms 内拉回一致。
         _fullscreenCheck.Tick += (_, _) => EnforceFullscreenInvariant();
         _fullscreenCheck.Tick += (_, _) => SuppressForNativeTaskbar(NativeTaskbarShown());
-        // 拖动/移动别的窗口时，同级的 TOPMOST 窗口可能抢到 Dock 上面（用户：拖窗口时 Dock 被顶出去）。
-        // 每 120ms 只看一眼玻璃板中心点归谁，被盖住就重新置顶。
-        _fullscreenCheck.Tick += (_, _) => EnsureDockOnTop();
+        // 注：曾经有个每 120ms 采样的 EnsureDockOnTop 兜底（被别的 TOPMOST 窗口压住就重排 z 序），
+        // 实测副作用更大：收起/展开时采样点落在空白处会误判"被覆盖"，反复 SetWindowPos 打断
+        // MouseLeave，导致呼出来收不回去。已删除，别再加回来（2026-11-29 清理）。
         _fullscreenCheck.Tick += (_, _) =>
         {
             // 兜底扫描（毫秒级拦截靠 StripGuard 的 WinEvent 钩子，这里只兜"钩子装好之前就存在的窗口"）
@@ -262,12 +265,11 @@ internal sealed class DockWindow : Window
             if (!_config.Settings.SafeMode && (DateTime.UtcNow - _lastStripSweep).TotalSeconds >= 2)
             {
                 _lastStripSweep = DateTime.UtcNow;
-                if (!_stripSweeping)
+                if (Interlocked.CompareExchange(ref _stripSweeping, 1, 0) == 0)
                 {
-                    _stripSweeping = true;
                     _ = Task.Run(() =>
                     {
-                        try { StripGuard.Sweep(); } finally { _stripSweeping = false; }
+                        try { StripGuard.Sweep(); } finally { Interlocked.Exchange(ref _stripSweeping, 0); }
                     });
                 }
             }
@@ -517,23 +519,29 @@ internal sealed class DockWindow : Window
     {
         try
         {
-            // 起始位置：整块 Dock 在屏幕底边下方（板高 + 边距），然后上滑到 0
+            // 起始位置：整块 Dock 停在屏幕外，然后滑进来。
+            // 方向必须跟 Edge 走：顶边/左边是负位移（从外面滑进来），底边/右边是正位移。
+            // 之前写死 (0, from)，Edge=Top 时图标从下往上飘、玻璃板却从上往下，两边对着跑（2026-11-29 审计）。
             double from = _m.EdgeGap + _m.PlateThickness;
-            var slide = new TranslateTransform(0, from);
+            double offset = Edge is DockEdge.Top or DockEdge.Left ? -from : from;
+            bool vertical = Edge is DockEdge.Top or DockEdge.Bottom;
+            var slide = vertical ? new TranslateTransform(0, offset) : new TranslateTransform(offset, 0);
             _canvas.RenderTransform = slide;
-            var motion = new System.Windows.Media.Animation.DoubleAnimation(from, 0, TimeSpan.FromMilliseconds(StartupSlideMs))
+            var property = vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty;
+            var motion = new System.Windows.Media.Animation.DoubleAnimation(offset, 0, TimeSpan.FromMilliseconds(StartupSlideMs))
             {
                 EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut },
             };
-            // 动画结束后把基值归零再卸掉动画，避免以后清动画时 Dock 弹回屏幕下方
+            // 动画结束后把基值归零再卸掉动画，避免以后清动画时 Dock 弹回屏幕外
             motion.Completed += (_, _) =>
             {
-                slide.Y = 0;
-                slide.BeginAnimation(TranslateTransform.YProperty, null);
+                if (vertical) slide.Y = 0; else slide.X = 0;
+                slide.BeginAnimation(property, null);
             };
-            slide.BeginAnimation(TranslateTransform.YProperty, motion);
+            slide.BeginAnimation(property, motion);
+            // 玻璃板自己按 Edge 取符号（见 BackdropWindow.SetPlate），这里给它正的距离
             _backdrop.SlideIn(StartupSlideMs, from);
-            Log.Info($"StartupSlide: {StartupSlideMs}ms, from {from:0} DIU (dock + plate)");
+            Log.Info($"StartupSlide: {StartupSlideMs}ms, from {offset:0} DIU (dock + plate, edge={Edge})");
         }
         catch (Exception ex)
         {
@@ -548,7 +556,7 @@ internal sealed class DockWindow : Window
         Place();
 
         // hideTarget 取决于"屏幕上有没有窗口"，这个条件的变化不一定伴随我们自己的渲染。
-        // 而 hideTarget 只在 OnRendering 里算，OnRendering 一旦把自���从
+        // 而 hideTarget 只在 OnRendering 里算，OnRendering 一旦把自己从
         // CompositionTarget.Rendering 上摘掉（没有动画时），就再也不会重算 ——
         // 表现就是"窗口都出来了，Dock 却不自己收起，得鼠标碰一下才动"。
         // 这里每 700ms 补一脚 EnsureAnimating，让它有机会重新判断。
@@ -2806,29 +2814,10 @@ internal sealed class DockWindow : Window
 
     bool _suppressedByNativeTaskbar;
 
-    /// <summary>Explorer 的任务栏窗口当前是否可见（自动隐藏模式下被鼠标唤出来时会可见）。</summary>
     /// <summary>
     /// Explorer 的任务栏当前是否"露出来了"。
     /// 注意：自动隐藏模式下它**一直是 WS_VISIBLE**，只是被挪到屏幕外 —— 不能只看 IsWindowVisible。
     /// </summary>
-    /// <summary>
-    /// Dock 是否被别的窗口压住了。拖动/移动窗口时，同级的 TOPMOST 窗口会抢到我们上面，
-    /// 表现就是"Dock 被顶出去"。这里只看玻璃板中心点归谁，被盖住就把自己和玻璃板重新置顶。
-    /// </summary>
-    void EnsureDockOnTop()
-    {
-        // 停用。这个兜底每 120ms 采一次样，收起/展开过程中采样点经常落在空白处、
-        // 返回下面的窗口，于是误判"被覆盖"并反复 SetWindowPos —— 那些重定位会打断
-        // 窗口的 MouseLeave，_hideRequested 停在 false，表现就是：呼出来之后收不回去、
-        // 收起之后又呼不出来。Dock 本身就是 TOPMOST，真正能压住它的只有同级 TOPMOST 窗口，
-        // 代价远小于这个兜底带来的副作用。
-        return;
-    }
-
-    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct POINT { public int X, Y; }
     bool NativeTaskbarShown()
     {
         var tray = TaskbarState.FindExplorerTray();
@@ -2883,30 +2872,39 @@ internal sealed class DockWindow : Window
         if (DetectFullscreenApp()) SetFullscreen(true);
     }
 
+    /// <summary>
+    /// 这些前台窗口"盖满屏幕"也不算应用全屏 —— 全屏判定的快慢两条路共用这一份口径：
+    /// 桌面/任务栏、Alt+Tab 切换器、shell 宿主、截图录屏遮罩、厂商弹窗、壁纸层。
+    ///
+    /// 以前两处各写一份名单，截图工具只加进了快路径（<see cref="CoversWorkArea"/>），慢路径
+    /// （<see cref="DetectFullscreenApp"/>）照旧把截图遮罩判成全屏：每截一次图 Dock 收一次、
+    /// 弹两条勿扰通知（各起一个 PowerShell 子进程），用户感知就是"截图慢半截"（2026-11-28 实测 3 次）。
+    /// </summary>
+    static bool IsNotAppFullscreen(IntPtr hwnd, string className, uint pid)
+    {
+        if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return true;
+        if (className is "MultitaskingViewFrame" or "TaskSwitcherWnd" or "TaskListThumbnailWnd"
+            or "XamlExplorerHostIslandWindow" or "ForegroundStaging" or "Windows.UI.Core.CoreWindow") return true;
+        // 壁纸/桌面歌词这类"装饰层"也会铺满整屏，还会反复 True/False（网易云的 CloudMusicWallpaperView）。
+        if (className.Contains("Wallpaper", StringComparison.OrdinalIgnoreCase)) return true;
+        // 截图遮罩的结构性判据：工具窗样式 + 无重定向位图（见 Core/OverlayApps.IsPassiveOverlay）。
+        if (OverlayApps.IsPassiveOverlay(hwnd)) return true;
+
+        string process = ProcessNameOf(pid);
+        if (OverlayApps.IsNotAppForeground(process, className)) return true;
+        return OemNoise.Contains(process);
+    }
+
     /// <summary>前台窗口是否盖满了工作区（= 已经压住我们的 appbar 那条）。用于 ABN 快速通道。</summary>
     bool CoversWorkArea(IntPtr foreground)
     {
         if (foreground == IntPtr.Zero) return false;
         if (IsIconic(foreground)) return false;
         var className = GetClassName(foreground);
-        if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return false;
-        if (className is "MultitaskingViewFrame" or "TaskSwitcherWnd" or "TaskListThumbnailWnd"
-            or "XamlExplorerHostIslandWindow" or "ForegroundStaging" or "Windows.UI.Core.CoreWindow") return false;
 
         GetWindowThreadProcessId(foreground, out uint pid);
         if (pid == Environment.ProcessId) return false;
-        try
-        {
-            string owner = ProcessNameOf(pid);
-            if (OemNoise.Contains(owner)) return false;
-            if (owner is "explorer" or "ShellExperienceHost" or "StartMenuExperienceHost"
-                or "SearchHost" or "SearchApp" or "ShellHost" or "LockApp" or "TextInputHost") return false;
-            // 截图/录屏工具会铺一层全屏覆盖窗（Win11 的截图工具是 XamlWindow，标题"截图工具覆盖"）。
-            // 那不是"在全屏看内容"，把它判成全屏会让 Dock 一截图就消失。
-            if (owner is "SnippingTool" or "ScreenSketch" or "ScreenClippingHost"
-                or "SnipAndSketch" or "GameBar" or "GameBarFTServer") return false;
-        }
-        catch (Exception) { }
+        if (IsNotAppFullscreen(foreground, className, pid)) return false;
 
         if (IsMaximized(foreground)) return false;   // 最大化窗口不是全屏
         if (!GetWindowRect(foreground, out var rect)) return false;
@@ -3151,7 +3149,7 @@ internal sealed class DockWindow : Window
             if (owner != pid) return true;
             if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return true;
             if (!GetWindowRect(hwnd, out var rect)) return true;
-            if (IsFullscreenRect(rect, bounds, work))
+            if (IsFullscreenRect(rect, bounds))
             {
                 found = hwnd;
                 return false;
@@ -3192,7 +3190,7 @@ internal sealed class DockWindow : Window
         return GetWindowRect(root, out var r) && r.Width > 200 && r.Height > 150;
     }
 
-    static bool IsFullscreenRect(RECT rect, RECT bounds, RECT work)
+    static bool IsFullscreenRect(RECT rect, RECT bounds)
     {
         // 只看整块屏幕：四条边都要到达屏幕边界（8px 容差）。
         // 旧判据是"压过菜单栏条与 Dock 条各一半"，菜单栏删除、任务栏挪到顶部后那套坐标失效，
@@ -3248,7 +3246,7 @@ internal sealed class DockWindow : Window
                                    && IsWindowVisible(_fullscreenOwner)
                                    && !IsIconic(_fullscreenOwner)
                                    && GetWindowRect(_fullscreenOwner, out var ownerRect)
-                                   && IsFullscreenRect(ownerRect, CurrentDisplay().Bounds, CurrentDisplay().Work);
+                                   && IsFullscreenRect(ownerRect, CurrentDisplay().Bounds);
 
             if (!stillFullscreen && _fullscreenPid != 0)
             {
@@ -3306,37 +3304,12 @@ internal sealed class DockWindow : Window
         if (foreground == IntPtr.Zero) return false;
         if (IsIconic(foreground)) return false;
         var className = GetClassName(foreground);
-        // 桌面、任务栏本身不算；我们自己的窗口（菜单栏、启动台）也不算。
-        if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") return false;
 
-        // Alt+Tab 的任务视图/切换器也是全屏窗口，但不是"应用全屏"：
-        // 以前把它当全屏，于是按 Alt+Tab 时 Dock 和菜单栏一起消失。
-        if (className is "MultitaskingViewFrame" or "TaskSwitcherWnd" or "TaskListThumbnailWnd"
-            or "XamlExplorerHostIslandWindow" or "ForegroundStaging" or "Windows.UI.Core.CoreWindow") return false;
-
-        // 同理：系统 shell 进程的窗口（开始菜单、搜索、任务视图宿主）一律不算全屏。
-        try
-        {
-            GetWindowThreadProcessId(foreground, out uint shellPid);
-            string shellProcess = ProcessNameOf(shellPid);
-            if (shellProcess is "explorer" or "ShellExperienceHost" or "StartMenuExperienceHost"
-                or "SearchHost" or "SearchApp" or "ShellHost" or "LockApp" or "TextInputHost") return false;
-        }
-        catch (Exception) { }
         GetWindowThreadProcessId(foreground, out uint pid);
         if (pid == Environment.ProcessId) return false;
-
-        // 壁纸/桌面歌词这类"装饰层"窗口会铺满整屏，还会反复 True/False（网易云的 CloudMusicWallpaperView 就是），
-        // 当全屏处理会让 Dock/菜单栏每几秒抽一次，顺带把 Explorer 的 appbar 链搅得很忙。
-        if (className.Contains("Wallpaper", StringComparison.OrdinalIgnoreCase)) return false;
-
-        // 厂商工具/系统通知类进程：它们会画满整屏，但不是应用全屏（联想电脑管家开机弹窗就是这种）。
-        try
-        {
-            string owner = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
-            if (OemNoise.Contains(owner)) return false;
-        }
-        catch (Exception) { }
+        // 桌面/任务栏/Alt+Tab 切换器/shell 宿主/截图录屏遮罩/厂商弹窗/壁纸层：一律不是"应用全屏"。
+        // 这里与 CoversWorkArea 用同一份口径，别再各写一半（截图工具漏在这一边的就是 2026-11-28 那个坑）。
+        if (IsNotAppFullscreen(foreground, className, pid)) return false;
 
         if (!GetWindowRect(foreground, out var rect)) return false;
         var display = CurrentDisplay();
@@ -3345,10 +3318,10 @@ internal sealed class DockWindow : Window
         // "最大化"!= "全屏"：
         // · 最大化窗口的矩形 == 工作区（顶边让开菜单栏、底边让开 Dock），不算全屏；
         // · 浏览器 F11 / GTK 全屏后 showCmd 可能仍报 SW_SHOWMAXIMIZED，但窗口压住了两条 appbar → 算全屏。
-        if (IsMaximized(foreground) && !IsFullscreenRect(rect, bounds, display.Work)) return false;
+        if (IsMaximized(foreground) && !IsFullscreenRect(rect, bounds)) return false;
 
         // 判据一：四条边都贴住屏幕（IsFullscreenRect，8px 容差）
-        bool fullscreen = IsFullscreenRect(rect, bounds, display.Work);
+        bool fullscreen = IsFullscreenRect(rect, bounds);
 
         // 判据二原本是"覆盖 ≥95% 屏幕面积也算全屏"，现在必须去掉：
         // 最大化的窗口是 (-11,-59) 2582x1622，面积是屏幕的 102%，会直接命中这一条
