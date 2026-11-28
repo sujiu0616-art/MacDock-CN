@@ -44,6 +44,15 @@ internal static class CommandLine
                 return SetAutostart(args.ElementAtOrDefault(1));
             case "--selftest":
                 return SelfTest();
+            case "--toast-test":
+                // 排查"勿扰切换不弹通知"用：走与运行时完全相同的发送路径，弹一条并等它显示完。
+                // 不模拟鼠标键盘，也不碰 Dock 状态。命令行进程没有初始化过语言，先按配置跟上。
+                Loc.Init(DockConfig.LoadOrCreate().Settings.Language);
+                DndNotifier.EnsureRegistered();
+                DndNotifier.Show(Loc.T("Game Mode"), Loc.T("On · {0}", Loc.T("turned on by hand")));
+                Print($"toast sent: {DndNotifier.LastError ?? "ok"}");
+                Thread.Sleep(2000);
+                return DndNotifier.LastError is null ? 0 : 1;
             case "--icon-preview":
                 // 调图标观感用：把原图和加工后的图标渲染成 PNG，不用开外壳（见 Core/IconPreview.cs）
                 return IconPreview.Run(args.Skip(1).ToList());

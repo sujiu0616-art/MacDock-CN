@@ -262,8 +262,7 @@ internal static partial class NativeMethods
     public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extraInfo);
 
     /// <summary>Hides a window from Alt+Tab / taskbar and stops it from taking focus when clicked.</summary>
-    public static void MakeToolWindow(IntPtr hwnd)
-    {
+    public static void MakeToolWindow(IntPtr hwnd)    {
         long ex = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
         ex |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         ex &= ~WS_EX_APPWINDOW;
@@ -276,4 +275,35 @@ internal static partial class NativeMethods
         GetClassName(hwnd, sb, sb.Capacity);
         return sb.ToString();
     }
+
+    // ───────── 通知区域（系统托盘）里那个"打游戏勿扰"图标，见 UI/DndTray.cs ─────────
+
+    public const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2;
+    public const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4;
+    public const uint IMAGE_ICON = 1, LR_LOADFROMFILE = 0x10, LR_DEFAULTSIZE = 0x40;
+
+    /// <summary>托盘图标的点击（回调消息里 lParam 带的就是这三个）。</summary>
+    public const int WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205, WM_CONTEXTMENU = 0x007B;
+
+    /// <summary>只用到 tip 为止的字段：cbSize 传这个结构的大小，Windows 按版本长度兼容。</summary>
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct NOTIFYICONDATA
+    {
+        public int cbSize;
+        public IntPtr hWnd;
+        public uint uID;
+        public uint uFlags;
+        public uint uCallbackMessage;
+        public IntPtr hIcon;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string szTip;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool Shell_NotifyIcon(uint message, ref NOTIFYICONDATA data);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr LoadImage(IntPtr instance, string name, uint type, int cx, int cy, uint load);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool DestroyIcon(IntPtr icon);
 }

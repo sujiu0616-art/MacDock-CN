@@ -70,6 +70,7 @@ internal sealed class DockWindow : Window
     TaskbarReplacer? _replacer;
     Hotkey? _taskbarHotkey;
     Hotkey? _gameModeHotkey;
+    DndTray? _dndTray;
     NumberShortcuts? _numberShortcuts;
     StackWindow? _stack;
     DockItem? _stackClosedItem;
@@ -145,6 +146,9 @@ internal sealed class DockWindow : Window
     bool _menuOpen;
     bool _fullscreen;
     bool _gameInFront;      // 前台是配置里标成"游戏"的那个 exe（窗口化也算，见 RefreshForegroundGame）
+    string? _gameExeName;   // 前台游戏的文件名（通知里写"检测到游戏窗口：yysls.exe"用）
+    bool _announcedGameMode;    // 上次用通知说过的勿扰状态（防重复弹）
+    bool _dndAnnounceReady;     // 启动阶段不弹（先算一遍当前状态再说）
     (double U0, double U1, double V0, double V1) _zone;
 
     // Drag state: reordering / removing a pinned icon, and dropping a file on the dock
@@ -445,8 +449,7 @@ internal sealed class DockWindow : Window
 
 
         _taskbarHotkey = Hotkey.Register(_hwnd, TaskbarHotkeyId, _config.Settings.TaskbarHotkey);
-        _gameModeHotkey = Hotkey.Register(_hwnd, GameModeHotkeyId, _config.Settings.GameModeHotkey);
-        // 一行现场：勿扰开关、自动勿扰、热键是否真的抢到了（被别的程序占用时 Hotkey.Register 只记日志）。
+        _gameModeHotkey = Hotkey.Register(_hwnd, GameModeHotkeyId, _config.Settings.GameModeHotkey);        // 一行现场：勿扰开关、自动勿扰、热键是否真的抢到了（被别的程序占用时 Hotkey.Register 只记日志）。
         Log.Info($"DND: game mode={(_config.Settings.GameMode ? "on" : "off")} auto={_config.Settings.GameModeAuto} hotkey={(_gameModeHotkey?.Text ?? "none")}");
         Log.Info($"DND: game list (Game Bar) {GameLibrary.Describe()}, manual {_config.Settings.GameApps.Count}");
 
@@ -483,6 +486,13 @@ internal sealed class DockWindow : Window
         _tracker.AttentionRequested += OnAttentionRequested;
         SyncWindows();
         RefreshForegroundGame(); // 启动时前台可能就是一个窗口化的游戏
+        // 通知身份与图标先备好（AUMID 注册 + ico→png），但启动这一刻不弹：把当前状态记成"已通知过"。
+        DndNotifier.EnsureRegistered();
+        _announcedGameMode = NotifySuppressed;
+        _dndAnnounceReady = true;
+        // 通知区域那个月亮：常驻，点一下切换勿扰。
+        _dndTray = new DndTray(_hwnd);
+        UpdateDndTray();
         long afterTracker = StartupTiming.ElapsedMilliseconds;
 // 常开内存/资源快照（5 分钟一行，用来长期观察是否泄漏；--diag 只额外带事件计数）
         StartDiagnostics();
@@ -563,6 +573,8 @@ internal sealed class DockWindow : Window
         _taskbarHotkey = null;
         _gameModeHotkey?.Dispose();
         _gameModeHotkey = null;
+        _dndTray?.Dispose();
+        _dndTray = null;
         _numberShortcuts?.Dispose();
         _numberShortcuts = null;
         _stack?.Close();
@@ -891,6 +903,44 @@ internal sealed class DockWindow : Window
         _config.Save();
         Log.Info($"DND: game mode {(on ? "on" : "off")}");
         if (on) StopAttentionBounces("game mode on");
+        AnnounceGameMode(manual: true);
+    }
+
+    /// <summary>
+    /// 用系统通知说一声"勿扰现在开没开"（右下角弹出，并留在通知中心，翻历史就能确认）。
+    /// 状态一变就弹，不做限频：开和关都要立刻看得见（用户明确要求）。
+    /// </summary>
+    void AnnounceGameMode(bool manual)
+    {
+        bool on = NotifySuppressed;
+        if (!manual && on == _announcedGameMode) return;   // 手动切换是经过状态判断才走到这里的
+        _announcedGameMode = on;
+        UpdateDndTray();
+        if (!_dndAnnounceReady) return;   // 启动阶段只记账，不弹
+        DndNotifier.Show(Loc.T("Game Mode"),
+            on ? Loc.T("On · {0}", GameModeReason()) : Loc.T("Off · notification bouncing is back"));
+    }
+
+    /// <summary>同步托盘里的月亮：紫=勿扰开着，灰=关着，提示文字跟着走。</summary>
+    void UpdateDndTray()
+    {
+        bool on = NotifySuppressed;
+        try
+        {
+            _dndTray?.Update(on, on ? Loc.T("Game Mode: on · click to turn off") : Loc.T("Game Mode: off · click to turn on"));
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Updating the tray indicator");
+        }
+    }
+
+    /// <summary>进入勿扰的原因，写在通知第二行（用户看一眼就知道是手动还是自动识别到游戏）。</summary>
+    string GameModeReason()
+    {
+        if (_config.Settings.GameMode) return Loc.T("turned on by hand");
+        if (_fullscreen) return Loc.T("full-screen app");
+        return Loc.T("game window: {0}", _gameExeName ?? Loc.T("unknown"));
     }
 
     /// <summary>
@@ -910,12 +960,14 @@ internal sealed class DockWindow : Window
             {
                 var exe = AppIdentity.FromWindow(hwnd, GetClassName(hwnd) ?? "").ExePath;
                 game = GameLibrary.IsGame(exe, manual);
+                if (game) _gameExeName = exe is null ? null : System.IO.Path.GetFileName(exe);
             }
         }
         if (game == _gameInFront) return;
         _gameInFront = game;
         Log.Info($"DND: game window {(_gameInFront ? "in front" : "left")}");
         if (_gameInFront && _config.Settings.GameModeAuto) StopAttentionBounces("game window in front");
+        AnnounceGameMode(manual: false);
     }
 
     /// <summary>一个 Dock 项对应的 exe（运行中的游戏也能靠它进/出游戏名单）。文件夹、启动台返回 null。</summary>
@@ -2165,6 +2217,8 @@ internal sealed class DockWindow : Window
         SetHideRequested(settings.AutoHide);
         // 设置里刚改的两项（勿扰本身、自动勿扰）要立刻按新状态收掉正在呼吸的通知。
         if (NotifySuppressed) StopAttentionBounces("settings");
+        // 勾选/取消勿扰算手动操作：状态真变了就弹一条；拖滑块的其它设置不会走到这里。
+        if (NotifySuppressed != _announcedGameMode) AnnounceGameMode(manual: true);
         Place();
         UpdateFrame();
         EnsureAnimating();
@@ -2567,6 +2621,15 @@ internal sealed class DockWindow : Window
                 SetGameMode(!_config.Settings.GameMode);
                 handled = true;
                 return IntPtr.Zero;
+            case DndTray.CallbackMessage:
+                // 通知区域那个月亮被点了（左键或右键都切换）：wParam 是图标 id，lParam 是鼠标消息。
+                if ((int)lParam is WM_LBUTTONUP or WM_RBUTTONUP or WM_CONTEXTMENU)
+                {
+                    SetGameMode(!_config.Settings.GameMode);
+                    handled = true;
+                    return IntPtr.Zero;
+                }
+                break;
             case WM_QUERYENDSESSION:
                 // Every app is asked before any is closed, so Explorer is still there to take its
                 // taskbar back. Waiting for WM_ENDSESSION can be too late: Explorer may be gone and
@@ -3041,6 +3104,7 @@ internal sealed class DockWindow : Window
         if (fullscreen && _config.Settings.GameModeAuto) StopAttentionBounces("fullscreen game");
         // 退出全屏后前台可能还是那个窗口化的游戏（或者回到了另一个游戏窗口），按 exe 再认一次。
         RefreshForegroundGame();
+        AnnounceGameMode(manual: false);
 
         if (fullscreen)
         {
