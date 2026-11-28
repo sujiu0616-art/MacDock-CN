@@ -106,6 +106,10 @@ internal static class IconArt
         ["nahimicnotifsys"] = White(0.76),  // Nahimic Companion：原来是深色底板，用户改要白底 ——
                                         //   图标是纯黑的 N，占满 256 画布；按 85% 摆放时 N 会顶到白板边缘，
                                         //   收到 76% 才留出一圈白。
+        // 2026-11-28 用户点名（启动台里的 Gemini）：
+        ["gemini"] = White(1.0),        // Gemini 桌面版（%LOCALAPPDATA%\Google\Gemini\Gemini.exe）：
+                                        //   图标是"透明底 + 渐变四角星"，吸色会拿星尾那块蓝把整块画布填满 ——
+                                        //   启动台里就成了一大块蓝底压着星。用户要白底：铺满白板，星按原尺寸摆放。
 
         // ── 彩色/深色底板 ──
         ["aclos-launcher"] = new(ValorantBlack, 1.0, Trim: 0.12),
