@@ -61,21 +61,6 @@ internal static class Displays
     public static string Layout() =>
         string.Join(";", All().Select(d => $"{d.DeviceName}{d.Bounds}{d.Scale}{(d.IsPrimary ? "*" : "")}"));
 
-    /// <summary>
-    /// Whether the full-screen app Explorer just reported (<c>ABN_FULLSCREENAPP</c>) is on the monitor of
-    /// <paramref name="ourWindow"/>. Explorer tells every app bar, whatever monitor the app is on.
-    /// </summary>
-    public static bool IsFullscreenAppOn(IntPtr ourWindow)
-    {
-        var foreground = GetForegroundWindow();
-        // The desktop itself is sometimes reported as a full-screen window.
-        if (foreground != IntPtr.Zero && GetClassName(foreground) is "Progman" or "WorkerW") return false;
-        // One monitor: trust the notification (the app may not be in front yet).
-        if (All().Count <= 1) return true;
-        return foreground != IntPtr.Zero
-               && MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(ourWindow, MONITOR_DEFAULTTONEAREST);
-    }
-
     /// <summary>"Display 2 (1920 × 1080)", with ", primary" for the primary one.</summary>
     public static string FriendlyName(Display d, int index) =>
         d.IsPrimary ? Loc.T("Display {0} ({1} × {2}), primary", index + 1, d.Bounds.Width, d.Bounds.Height) : Loc.T("Display {0} ({1} × {2})", index + 1, d.Bounds.Width, d.Bounds.Height);

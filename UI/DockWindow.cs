@@ -640,10 +640,6 @@ internal sealed class DockWindow : Window
         }
     }
 
-    /// <summary>The dock's name for the app that owns a window.</summary>
-    string? DockNameFor(IntPtr hwnd) =>
-        _pinned.Concat(_running).FirstOrDefault(i => i.Windows.Any(w => w.Handle == hwnd))?.Name;
-
     void SchedulePlace()
     {
         if (_placePending) return;
@@ -819,9 +815,7 @@ internal sealed class DockWindow : Window
         int index = owner is null ? -1 : _entries.IndexOf(owner);
         if (index < 0 || _layout.Sizes.Length <= index) return null;
         var r = ToWindow(_layout.Starts[index], _iconBase, _layout.Sizes[index], _layout.Sizes[index]);
-        return new RECT(
-            _windowPx.Left + (int)Math.Round(r.Left * _scale), _windowPx.Top + (int)Math.Round(r.Top * _scale),
-            _windowPx.Left + (int)Math.Round(r.Right * _scale), _windowPx.Top + (int)Math.Round(r.Bottom * _scale));
+        return ToScreenRect(r);
     }
 
     void OnWindowActivated(TrackedWindow window)
@@ -1155,6 +1149,8 @@ internal sealed class DockWindow : Window
     /// <summary>
     /// macOS Dock 弹跳的实测关键帧，归一化到 0..1。phase 是 0..1 的循环相位。
     /// 原始数据（kFactorsMaxValue=128）：先 0→184→0 的大跳，再 0→32→0 的小回落。
+    /// 注意：**当前没有任何调用点**（弹跳实际由 `Core/Bouncer.cs` 驱动）。留着是因为这组数据是
+    /// 实测出来的，删了就得重测；要用就把它接进 Bouncer（2026-11-29 审计确认零引用）。
     /// </summary>
     static readonly double[] BounceCurve =
     [
@@ -1162,6 +1158,7 @@ internal sealed class DockWindow : Window
         0, 18, 28, 32, 28, 18, 0,
     ];
 
+    /// <summary>未接入：见 <see cref="BounceCurve"/>。</summary>
     static double SampleBounce(double phase)
     {
         phase -= Math.Floor(phase);
@@ -1280,11 +1277,7 @@ internal sealed class DockWindow : Window
             // 系数 0.36466 = 0.35 × 1.05³ × 0.9：三次各 +5% 之后用户要求板张开缩小 10%。
             double grow = Edge == DockEdge.Top ? _breathe * 0.36466 : 0;
             var r = ToWindow(_layout.PlateStart - grow, v0, (_layout.PlateEnd - _layout.PlateStart) + grow * 2, v1 - v0);
-            var bounds = new RECT(
-                _windowPx.Left + (int)Math.Round(r.Left * _scale),
-                _windowPx.Top + (int)Math.Round(r.Top * _scale),
-                _windowPx.Left + (int)Math.Round(r.Right * _scale),
-                _windowPx.Top + (int)Math.Round(r.Bottom * _scale));
+            var bounds = ToScreenRect(r);
             // 玻璃、1px 描边、三层阴影现在都由 BackdropWindow 画，一次调用排完 —— 三者只有一次
             // 可见性切换，DWM 合成不可能只画出阴影而漏掉玻璃（那正是"屏幕上留一条黑边"的成因）。
             // 拖动中被拖图标的槽位会关闭、板随之缩窄，这时候不画边缘：差一帧就会露出半截深色。
@@ -1402,6 +1395,16 @@ internal sealed class DockWindow : Window
         DockEdge.Top => (p.X, p.Y),
         _ => (p.X, _thickness - p.Y),
     };
+
+    /// <summary>
+    /// Dock 空间（DIP）的矩形 → 屏幕像素矩形。原来三处各写一遍同样的四行换算
+    /// （最小化动画落点、玻璃板、图标栈锚点），收成一处。
+    /// </summary>
+    RECT ToScreenRect(Rect r) => new RECT(
+        _windowPx.Left + (int)Math.Round(r.Left * _scale),
+        _windowPx.Top + (int)Math.Round(r.Top * _scale),
+        _windowPx.Left + (int)Math.Round(r.Right * _scale),
+        _windowPx.Top + (int)Math.Round(r.Bottom * _scale));
 
     bool InZone(double u, double v) =>
         u >= _zone.U0 && u <= _zone.U1 && v >= _zone.V0 - 1 && v <= _zone.V1;
@@ -2110,9 +2113,7 @@ internal sealed class DockWindow : Window
         int index = _entries.IndexOf(item);
         if (index < 0) return;
         var r = ToWindow(_layout.Starts[index], _iconBase, _layout.Sizes[index], _layout.Sizes[index]);
-        var anchor = new RECT(
-            _windowPx.Left + (int)Math.Round(r.Left * _scale), _windowPx.Top + (int)Math.Round(r.Top * _scale),
-            _windowPx.Left + (int)Math.Round(r.Right * _scale), _windowPx.Top + (int)Math.Round(r.Bottom * _scale));
+        var anchor = ToScreenRect(r);
         var stack = new StackWindow(item, anchor, _scale, Edge, byOutsideClick =>
         {
             if (byOutsideClick)
@@ -3130,14 +3131,6 @@ internal sealed class DockWindow : Window
             return true;
         }, IntPtr.Zero);
         return found;
-    }
-
-    /// <summary>覆盖 ≥95% 屏幕面积（兜住"比屏幕小几像素"的全屏）。</summary>
-    static bool IsNearlyFullScreen(RECT rect, RECT bounds)
-    {
-        double area = (double)rect.Width * rect.Height;
-        double screen = (double)bounds.Width * bounds.Height;
-        return screen > 0 && area >= screen * 0.95;
     }
 
     bool IsOtherAppWindow(IntPtr hwnd)

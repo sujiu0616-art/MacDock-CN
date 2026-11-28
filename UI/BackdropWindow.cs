@@ -24,7 +24,7 @@ namespace MacDock.UI;
 /// The previous version was cut to a window region (<c>SetWindowRgn</c>), whose edges are hard —
 /// under the Dock's 1px rim you could see the stair-steps, which is what made the glass edge look rough.
 /// Nothing is lost by going layered: the plate paints its own blurred crop of the wallpaper
-/// (<see cref="WallpaperFrost"/>), so it never needed the OS backdrop.
+/// (its own blurred crop of the wallpaper), so it never needed the OS backdrop.
 ///
 /// 窗口矩形 = 玻璃板矩形 **外扩阴影带宽**；板在窗口内的位置由 <see cref="SetPlate"/> 决定。
 /// 外扩量随 Dock 贴的屏幕边变化（顶部 Dock 上沿不外扩，否则阴影会漏到板上面）。

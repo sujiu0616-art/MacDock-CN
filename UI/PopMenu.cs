@@ -57,7 +57,6 @@ internal sealed class PopMenu : IDisposable
         foreach (var menu in Open.ToList()) menu.CloseAll();
         if (Open.Count == 0) MenuWatchdog.StopIfIdle();
     }
-    bool _leavingToChild;
 
     public PopMenu()
     {
@@ -154,15 +153,10 @@ internal sealed class PopMenu : IDisposable
     public PopMenu AddSubmenu(string header)
     {
         var child = new PopMenu { _parent = this };
-        child.Closed += () => _leavingToChild = false;
 
         var row = Row(header, false, true, null, null, out var chevron);
         chevron.Visibility = Visibility.Visible;
-        row.MouseEnter += (_, _) =>
-        {
-            _leavingToChild = true;
-            child.ShowBeside(this, row);
-        };
+        row.MouseEnter += (_, _) => child.ShowBeside(this, row);
 
         _rows.Children.Add(row);
         _entries.Add((row, child, false));
@@ -341,17 +335,6 @@ internal sealed class PopMenu : IDisposable
     }
 
     static double Dpi(Window w) => w.PresentationSource()?.CompositionTarget?.TransformToDevice.M11 ?? 1;
-
-    void ScheduleCloseIfNotOverChild()
-    {
-        // 指针正移向子菜单：给它一点时间，别自己先关掉
-        if (_leavingToChild) return;
-        Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() =>
-        {
-            if (_leavingToChild) return;
-            if (!IsOverAny()) Close();
-        }), DispatcherPriority.Background);
-    }
 
     public void Dispose()
     {

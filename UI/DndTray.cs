@@ -69,21 +69,6 @@ internal sealed class DndTray : IDisposable
         if (next != IntPtr.Zero) _icon = next;
     }
 
-    /// <summary>只改提示文字（状态没变时用它，不必重载图标）。</summary>
-    public void UpdateTip(string tip)
-    {
-        if (!_added) return;
-        var data = new NOTIFYICONDATA
-        {
-            cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NOTIFYICONDATA>(),
-            hWnd = _hwnd,
-            uID = IconId,
-            uFlags = NIF_TIP,
-            szTip = tip.Length > 100 ? tip[..100] : tip,
-        };
-        Shell_NotifyIcon(NIM_MODIFY, ref data);
-    }
-
     /// <summary>
     /// 托盘图标在任务栏上的实际像素边长。以前 <c>LoadImage(0,0)</c> 拿的是 SM_CXICON=32 的帧，
     /// Explorer 再缩到 24（150% DPI）显示 —— 重新采样一遍就糊了。按 DPI 精确取，1:1 不做缩放。

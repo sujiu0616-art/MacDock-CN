@@ -50,10 +50,9 @@ internal abstract class AcrylicWindow : Window
 
     RECT _bounds;
 
-    // Corner shaping: DWM only knows its own fixed radius (ROUND / ROUNDSMALL), while the Dock's plate
-    // needs one that follows its height. So the glass is cut to a window region instead.
-    int _radiusPx;
-    int _regionWidth = -1, _regionHeight = -1, _regionRadius = -1;
+    // 窗口区域：圆角由 WPF 那边画（BackdropWindow 自己裁几何），这里只负责不残留旧区域。
+    // 原来的 SetGlassRadius 没有任何调用点，2026-11-29 连同半径一起删掉。
+    int _regionWidth = -1, _regionHeight = -1;
 
     /// <summary>Moves the glass, in physical screen pixels.</summary>
     public void SetBounds(RECT r)
@@ -72,70 +71,22 @@ internal abstract class AcrylicWindow : Window
     /// <summary>Called after the glass moved or resized, for windows that paint their own backdrop.</summary>
     protected virtual void OnBoundsChanged(RECT bounds) { }
 
-    /// <summary>Corner radius of the glass in physical pixels; 0 leaves the window square.</summary>
-    public void SetGlassRadius(int pixels)
-    {
-        pixels = Math.Max(0, pixels);
-        if (pixels == _radiusPx) return;
-        _radiusPx = pixels;
-        ApplyRegion();
-    }
 
-    /// <summary>
-    /// Cuts the window to its rounded outline. A window region is not antialiased, so the caller
-    /// draws a 1px rim over its edge, which hides the steps.
-    /// </summary>
+    /// <summary>清掉旧窗口区域（圆角由 WPF 侧绘制，这里不需要裁形）。</summary>
     void ApplyRegion()
     {
         if (Handle == IntPtr.Zero) return;
         int w = Math.Max(1, _bounds.Width), h = Math.Max(1, _bounds.Height);
-        if (w == _regionWidth && h == _regionHeight && _radiusPx == _regionRadius) return;
+        if (w == _regionWidth && h == _regionHeight) return;
         _regionWidth = w;
         _regionHeight = h;
-        _regionRadius = _radiusPx;
 
-        IntPtr region = _radiusPx > 0
-            ? GlassInterop.CreateRoundRectRgn(0, 0, w + 1, h + 1, _radiusPx * 2, _radiusPx * 2)
-            : IntPtr.Zero;
-        if (GlassInterop.SetWindowRgn(Handle, region, true) != 0) return; // the system owns the region from now on
-        if (region != IntPtr.Zero) GlassInterop.DeleteObject(region);
-        _regionRadius = -1; // not applied: try again next time, the glass stays rectangular meanwhile
+        if (GlassInterop.SetWindowRgn(Handle, IntPtr.Zero, true) != 0) return;
+        _regionWidth = -1;
+        _regionHeight = -1;
         Log.Info("Glass region refused, keeping square corners");
     }
 
-    /// <summary>
-    /// Real backdrop blur for a window that is not rectangular: DWM drops its system backdrop as soon
-    /// as a window region is set (the corners then show the desktop sharp through the tint), while the
-    /// older accent policy keeps blurring whatever shape the region has.
-    /// </summary>
-    protected void UseAccentBlur()
-    {
-        if (Handle == IntPtr.Zero) return;
-        int none = DWMSBT_NONE;
-        DwmSetWindowAttribute(Handle, DWMWA_SYSTEMBACKDROP_TYPE, ref none, sizeof(int));
-
-        var policy = new AccentPolicy
-        {
-            AccentState = ACCENT_ENABLE_BLURBEHIND,
-            AccentFlags = 0,
-            // Near-zero ALPHA in AABBGGRR, not 0: DWM reads a 0 gradient as opaque black, which is what
-            // made the glass a dark plate. 0x01FFFFFF is the usual "blur without a tint" value.
-            GradientColor = 0x01FFFFFF, // the tint itself is the plate's own WPF brush
-        };
-        int size = Marshal.SizeOf<AccentPolicy>();
-        IntPtr buffer = Marshal.AllocHGlobal(size);
-        try
-        {
-            Marshal.StructureToPtr(policy, buffer, false);
-            var data = new WindowCompositionAttributeData { Attribute = WCA_ACCENT_POLICY, Data = buffer, SizeOfData = size };
-            if (GlassInterop.SetWindowCompositionAttribute(Handle, ref data) == 0)
-                Log.Info("Glass: the accent blur was refused, the plate stays see-through");
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(buffer);
-        }
-    }
 
     /// <summary>
     /// Interop declared here rather than in <c>Interop/NativeMethods.cs</c>, which this part of the

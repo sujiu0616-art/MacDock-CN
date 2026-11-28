@@ -205,24 +205,6 @@ internal sealed class DockLayout
         return sign * (distance / (2 * Math.PI) * Math.Sin(Math.PI * spread / distance) + spread * 0.5);
     }
 
-
-    /// <summary>Where a resting position ends up in the magnified strip (relative to its start).</summary>
-    double MapRestToMagnified(double p, double restStart, double restLength, double magLength)
-    {
-        if (p <= restStart) return p - restStart;
-        if (p >= restStart + restLength) return magLength + (p - restStart - restLength);
-
-        double mag = 0;
-        for (int i = 0; i < _restSlots.Length; i++)
-        {
-            double local = p - _restStarts[i];
-            if (local < _restSlots[i] || i == _restSlots.Length - 1)
-                return mag + (_restSlots[i] > 0 ? local / _restSlots[i] * _magSlots[i] : 0);
-            mag += _magSlots[i];
-        }
-        return mag;
-    }
-
     /// <summary>Index of the entry at <paramref name="u"/> (gaps belong to the nearer entry), or -1.</summary>
     public int ItemAt(double u)
     {
