@@ -24,7 +24,8 @@ internal sealed class DockWindow : Window
     const double RevealDelayMs = 150;
     const double HideDelayMs = 350;
 
-    readonly DockConfig _config;
+    // 不是 readonly：ReloadPinned 会把整份配置换成刚从磁盘读到的那份（add-to-dock 等外部写入后要重读）
+    DockConfig _config;
     readonly BackdropWindow _backdrop;
     const int SC_MINIMIZE = 0xF020;
     const int SIZE_MINIMIZED = 1;
@@ -763,10 +764,16 @@ internal sealed class DockWindow : Window
         try
         {
             var config = DockConfig.LoadOrCreate();
+            // 换成刚读到的那份：否则 items 来自新配置、_config 还指着旧的，
+            // 菜单里的勾选状态和实际保存的配置会对不上（2026-11-29 审计）。
+            _config = config;
             _pinned.Clear();
             _running.Clear();
             foreach (var itemConfig in config.Items) _pinned.Add(new DockItem(itemConfig));
             SyncWindows();
+            // 关键：不重建视图的话，改完图标样式（SetIconStyle / PickIcon）界面上什么都看不到 ——
+            // 旧视图还指着旧 DockItem 的旧 ImageSource（用户："没有实际效果"）。
+            RebuildEntries();
             UpdateFrame();
             EnsureAnimating();
             Log.Info($"Dock reloaded: {_pinned.Count} pinned item(s)");

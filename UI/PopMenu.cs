@@ -43,6 +43,15 @@ internal sealed class PopMenu : IDisposable
 
     PopMenu? _parent;
 
+    /// <summary>直接子菜单（自动收起时要连它们一起算命中区）。</summary>
+    readonly List<PopMenu> _children = [];
+
+    /// <summary>指针进过菜单没有：刚弹出时指针还没移过来，不能立刻判"离开"（历史上误判过"弹出即消失"）。</summary>
+    bool _pointerWasInside;
+
+    /// <summary>连续多少次心跳判定指针在菜单树外（40ms/次，3 次≈120ms，够从父菜单斜着挪进子菜单）。</summary>
+    int _outsideTicks;
+
     static readonly List<PopMenu> Open = [];
 
     /// <summary>钩子要用的只读视图。</summary>
@@ -153,6 +162,7 @@ internal sealed class PopMenu : IDisposable
     public PopMenu AddSubmenu(string header)
     {
         var child = new PopMenu { _parent = this };
+        _children.Add(child);
 
         var row = Row(header, false, true, null, null, out var chevron);
         chevron.Visibility = Visibility.Visible;
@@ -317,21 +327,41 @@ internal sealed class PopMenu : IDisposable
         if (!_window.IsVisible) { _watch.Stop(); return; }
         if ((GetAsyncKeyState(0x1B /* VK_ESCAPE */) & 0x8000) != 0) { CloseAll(); return; }
 
-        // 不再按鼠标按键状态自动关：这里误判过一次（菜单弹出即消失），代价比"菜单多留一会儿"大。
-        // 关闭途径：Esc、点菜单项、点 Dock/菜单栏上的任意位置（见 DockWindow 的鼠标抬起处理）。
+        // 只有根菜单做"指针离开就收"的判定：父子各判一次会互相打架。
+        // 以前没有这条，子菜单开出来就一直挂着，只有 Esc / 点条目 / 点 Dock 才走（用户："消失不及时"）。
+        if (_parent is not null) return;
+        if (IsPointerInsideTree())
+        {
+            _pointerWasInside = true;
+            _outsideTicks = 0;
+            return;
+        }
+        if (!_pointerWasInside) return;   // 刚弹出、指针还没进来：别自己关
+        if (++_outsideTicks >= 3) { _outsideTicks = 0; CloseAll(); }
     }
 
-    bool IsOverAny()
+    /// <summary>指针是否在"这棵菜单树"里（自己 + 所有子孙，子菜单开着时父菜单也算在里面）。</summary>
+    bool IsPointerInsideTree()
     {
-        if (!GetCursorPos(out var p)) return true;
-        for (PopMenu? m = this; m is not null; m = m._parent)
-        {
-            if (!m._window.IsVisible) continue;
-            var origin = m._window.PointToScreen(new Point(0, 0));
-            if (p.X >= origin.X && p.X <= origin.X + m._window.ActualWidth * Dpi(m._window)
-                && p.Y >= origin.Y && p.Y <= origin.Y + m._window.ActualHeight * Dpi(m._window)) return true;
-        }
+        if (!GetCursorPos(out var p)) return true;   // 拿不到指针位置就当在里面，宁可不关
+        return ContainsPoint(this, p);
+    }
+
+    static bool ContainsPoint(PopMenu menu, POINT p)
+    {
+        if (menu.HitTest(p)) return true;
+        foreach (var child in menu._children) if (ContainsPoint(child, p)) return true;
         return false;
+    }
+
+    /// <summary>点是否落在本菜单窗口里（按 DPI 换算成物理像素）。</summary>
+    bool HitTest(POINT p)
+    {
+        if (!_window.IsVisible) return false;
+        var origin = _window.PointToScreen(new Point(0, 0));
+        double scale = Dpi(_window);
+        return p.X >= origin.X && p.X <= origin.X + _window.ActualWidth * scale
+            && p.Y >= origin.Y && p.Y <= origin.Y + _window.ActualHeight * scale;
     }
 
     static double Dpi(Window w) => w.PresentationSource()?.CompositionTarget?.TransformToDevice.M11 ?? 1;
