@@ -107,9 +107,12 @@ internal static class IconArt
                                         //   图标是纯黑的 N，占满 256 画布；按 85% 摆放时 N 会顶到白板边缘，
                                         //   收到 76% 才留出一圈白。
         // 2026-11-28 用户点名（启动台里的 Gemini）：
-        ["gemini"] = White(1.0),        // Gemini 桌面版（%LOCALAPPDATA%\Google\Gemini\Gemini.exe）：
+        ["gemini"] = White(),           // Gemini 桌面版（%LOCALAPPDATA%\Google\Gemini\Gemini.exe）：
                                         //   图标是"透明底 + 渐变四角星"，吸色会拿星尾那块蓝把整块画布填满 ——
-                                        //   启动台里就成了一大块蓝底压着星。用户要白底：铺满白板，星按原尺寸摆放。
+                                        //   启动台里就成了一大块蓝底压着星。用户要白底。
+                                        //   留白不能给 1.0：星自己的画布只留 6/128（4.7%），铺满后两个尖端正好
+                                        //   顶到 squircle 左右中线，看着就是"白边只有一线"（用户："留白太少"）。
+                                        //   用默认 85% 后星占白板 77%，四边约 11.8%，和其余白底图标同一档。
 
         // ── 彩色/深色底板 ──
         ["aclos-launcher"] = new(ValorantBlack, 1.0, Trim: 0.12),
