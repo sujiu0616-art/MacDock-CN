@@ -86,8 +86,10 @@ Dock 和任务栏可以各自换边：任务栏挪到底部、Dock 放顶部互�
 ```
 
 安装包做这些事：装文件到 `D:\MacDock`；建桌面与开始菜单快捷方式（直接指向 exe）；写机器级
-`MACDOCK_HOME=<安装目录>\data`（配置和日志就放这里）；写 HKCU Run 自启；注册“添加到拓展坞”右键菜单；
-在“应用和功能”里登记为本机程序。首次启动后应用自己补登录计划任务 `MacDock`。
+`MACDOCK_HOME=<安装目录>\data`（配置和日志就放这里）；**按安装向导里的「开机时自动启动 MacDock」
+选项（默认勾选）**写好 HKCU Run 并调用 `MacDock.exe --set-autostart on` 创建登录计划任务 `MacDock`；
+注册“添加到拓展坞”右键菜单；在“应用和功能”里登记为本机程序。取消勾选则清掉 Run 键与任务、
+`StartWithWindows` 置 false。静默安装默认勾选，可用 `/TASKS="!autostart"` 关闭。
 
 卸载：设置 → 应用 → MacDock → 卸载（内部会调用 `MacDock.exe --uninstall` 还原任务栏、清自启项），
 或直接跑 `D:\MacDock\unins000.exe`。

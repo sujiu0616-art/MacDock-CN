@@ -158,14 +158,27 @@ internal static class AutoStart
     }
 
     /// <summary>
+    /// 当前进程是不是仓库里的开发构建（app\bin\Debug|Release）。开发版不能改装机版的自启：
+    /// 以前跑一次 Debug，`EnsureLogonTask` 会把登录任务和 Run 键都改写成 Debug 路径，
+    /// 下次开机拉起的是 bin\Debug 里的副本（2026-11-30 实测踩到）。
+    /// 显式的 <c>--set-autostart</c> / 设置窗口开关不受影响（那是用户主动操作）。
+    /// </summary>
+    public static bool IsDevBuild =>
+        Exe.Contains(@"\bin\Debug\", StringComparison.OrdinalIgnoreCase)
+        || Exe.Contains(@"\bin\Release\", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// 让"设置里的 StartWithWindows"成为唯一真相：开着就确保存在，关着就把 Run 键与登录任务都清掉。
-    ///
-    /// 为什么需要：安装包会无条件写 Run 键（Inno 的 [Registry]），而应用原来只在"开"的时候维护它 ——
-    /// 于是用户在设置里关掉自启后，那条注册表项照样躺在那儿，下次开机仍然拉起
-    /// （2026-11-30 用户："C 盘还有自启动什么的乱七八糟"）。
+    /// 安装器按安装选项写好自启；应用每次启动对账，覆盖用户在设置里改过、或安装器漏掉的情况。
+    /// 开发构建跳过（见 <see cref="IsDevBuild"/>），避免把装机版自启改写到 bin\Debug。
     /// </summary>
     public static void Reconcile(bool enabled)
     {
+        if (IsDevBuild)
+        {
+            Log.Info("Autostart: dev build, leaving the installed entries alone");
+            return;
+        }
         if (enabled) Ensure();
         else Set(false);
     }
