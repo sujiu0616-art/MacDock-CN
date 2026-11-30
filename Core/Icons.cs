@@ -17,13 +17,16 @@ internal static class Icons
     public static ImageSource? For(string target, string? style = null)
     {
         if (string.IsNullOrEmpty(target)) return null;
-        if (Cache.TryGetValue(target, out var cached)) return cached;
+        // 缓存键必须带样式：同一个目标可能分别按 "white" / "raw" / null 加工，
+        // 只按 target 存会让先加载的样式串到后面所有请求上（图标样式选择失效）。
+        string key = target + "\u001f" + (style ?? "");
+        if (Cache.TryGetValue(key, out var cached)) return cached;
         var raw = ShellItems.Icon(target);
         ImageSource? icon = IconArt.Squircle(raw, 0, target, style);
 
         if (raw is null) Log.Info($"Icon: shell returned nothing for '{target}'");
         else if (icon is null) Log.Info($"Icon: squircle failed for '{target}' ({raw.PixelWidth}x{raw.PixelHeight})");
-        Cache[target] = icon;
+        Cache[key] = icon;
         return icon;
     }
 
@@ -43,7 +46,7 @@ internal static class Icons
         catch { return null; }
         if (!File.Exists(full)) { Log.Info($"Icon: custom file not found: {full}"); return null; }
 
-        string key = "file:" + full;
+        string key = "file:" + full + "\u001f" + (style ?? "");
         if (Cache.TryGetValue(key, out var hit)) return hit;
 
         ImageSource? raw = null;

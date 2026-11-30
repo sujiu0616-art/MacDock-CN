@@ -353,7 +353,8 @@ internal sealed class LaunchpadWindow : Window
     {
         // 启动台一关，挂在它上面的右键菜单也要跟着走，
         // 否则桌面上会留一个点不掉的浮层（用户报的"启动台关了菜单还在"）。
-        _menu?.Close();
+        // 走 CloseAllOpen 而不是 _menu.Close()：它会把整棵树关掉并释放窗口（Close 只隐藏）。
+        PopMenu.CloseAllOpen();
         _menu = null;
         _cancel.Cancel();
         _cancel.Dispose();
@@ -541,7 +542,9 @@ internal sealed class LaunchpadWindow : Window
         var entries = _all;
         try
         {
-            await Task.Run(() => LaunchpadModel.LoadIcons(entries, IconReady, token), token);
+            // 回调把值类型的 token 一起带进去：窗口关掉后 _cancel 会被 Dispose，
+            // 后台线程再去读它就有 ObjectDisposedException 的风险（Token 属性会抛）。
+            await Task.Run(() => LaunchpadModel.LoadIcons(entries, entry => IconReady(entry, token), token), token);
         }
         catch (OperationCanceledException)
         {
@@ -554,9 +557,9 @@ internal sealed class LaunchpadWindow : Window
     }
 
     /// <summary>后台线程解出一个图标：只刷新它自己的格子，不重建整页。</summary>
-    void IconReady(LaunchpadEntry entry)
+    void IconReady(LaunchpadEntry entry, CancellationToken token)
     {
-        if (_cancel.IsCancellationRequested || Dispatcher.HasShutdownStarted) return;
+        if (token.IsCancellationRequested || Dispatcher.HasShutdownStarted) return;
         Dispatcher.BeginInvoke(() =>
         {
             foreach (var tile in _tiles)
@@ -697,7 +700,8 @@ internal sealed class LaunchpadWindow : Window
         });
         menu.Add(Loc.T("Show in File Explorer"), () => LaunchpadModel.Reveal(entry));
         _menu = menu;
-        menu.Closed += () => { _menu = null; FocusSearch(); };   // 菜单关掉后键盘回到搜索框
+        // 菜单关掉后键盘回到搜索框（窗口正在关时不要再 Activate 抢前台）
+        menu.Closed += () => { _menu = null; if (!_closing) FocusSearch(); };
         if (GetCursorPos(out var p)) menu.Show(p.X, p.Y);
     }
 
