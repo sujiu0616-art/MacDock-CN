@@ -57,6 +57,40 @@ internal static class OverlayApps
         "SnipOverlayRootWindow",
     };
 
+    /// <summary>
+    /// 系统外壳的弹出层：右键菜单、托盘溢出。它们有**非空标题**（Win11 的 XAML 菜单标题是
+    /// "主机弹出窗口"），如果不排除，<c>AnyVisibleAppWindow</c> 会把桌面右键菜单当成
+    /// "有应用窗口" → 桌面锁失效 → Dock 收起（2026-11-30 用户实测）。
+    /// 其中托盘溢出与 Win11 右键菜单还属于"在屏期间按住 Dock"的例外（见 <see cref="HoldDockClasses"/>）。
+    /// </summary>
+    static readonly HashSet<string> ShellPopupClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "#32768",                                   // 经典 Win32 菜单（桌面/任务栏/系统菜单）
+        "Xaml_WindowedPopupClass",                  // Win11 XAML 弹出（桌面右键菜单、任务栏菜单、托盘浮层）
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+    };
+
+    /// <summary>
+    /// 其余"不是应用窗口"的窗口类：工具提示、输入法候选。
+    /// 它们会短暂出现在屏幕上，但**不该**被算成应用窗口（会破坏桌面锁）；也不用来按住 Dock
+    /// （否则打字时输入法候选窗一直可见，Dock 就永远不收起）。
+    /// </summary>
+    static readonly HashSet<string> NonAppWindowClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "tooltips_class32", "MSCTFIME UI", "IME",
+    };
+
+    /// <summary>
+    /// 系统菜单宿主类：开始菜单、搜索、任务视图，**以及桌面右键菜单**
+    /// （2026-11-30 实测：桌面右键时前台是 <c>XamlExplorerHostIslandWindow_WASDK</c>，不是 Xaml_WindowedPopupClass）。
+    /// 常驻可见，不能按"窗口是否可见"判，只能看它是不是前台。
+    /// </summary>
+    static readonly HashSet<string> ShellMenuClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "XamlExplorerHostIslandWindow", "XamlExplorerHostIslandWindow_WASDK",
+    };
+
     /// <summary>WS_EX_NOREDIRECTIONBITMAP：窗口自己用 DirectComposition 画，不经过 DWM 重定向位图。</summary>
     const long WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
 
@@ -66,9 +100,35 @@ internal static class OverlayApps
 
     public static bool IsOverlayClass(string? className) => className is not null && OverlayClasses.Contains(className);
 
-    public static bool IsShellHostClass(string? className) => className is not null && ShellHostClasses.Contains(className);
+    /// <summary>
+    /// 这些系统 UI 在屏时，Dock **不许收起**（用户 2026-11-30 定的口径）：
+    /// 任务栏托盘/溢出面板、Win 键开始菜单（由 <c>StartMenuOnScreen</c> 另行判断）、桌面空白处右键菜单。
+    /// 注意只放"菜单/浮层"类：窗口宿主 <c>XamlExplorerHostIslandWindow</c> 是常驻可见的，不能按类名判。
+    /// </summary>
+    static readonly HashSet<string> HoldDockClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+        "Xaml_WindowedPopupClass",                  // Win11 桌面/任务栏右键菜单、托盘浮层
+    };
+
+    /// <summary>系统外壳窗口类：桌面/任务栏/开始菜单宿主、系统弹出层、工具提示与输入法窗口。</summary>
+    public static bool IsShellHostClass(string? className) =>
+        className is not null
+        && (ShellHostClasses.Contains(className) || ShellPopupClasses.Contains(className) || NonAppWindowClasses.Contains(className));
+
+    /// <summary>这个窗口类出现时，要把 Dock 按住不让它收起（托盘溢出 / 桌面右键菜单）。</summary>
+    public static bool ShouldHoldDockOpen(string? className) =>
+        className is not null
+        && (HoldDockClasses.Contains(className)
+            // Win11 不同 build 的溢出面板类名变过（NotifyIconOverflowWindow / TopLevelWindowForOverflowXamlIsland），
+            // 按子串兜住，避免下一次改名又漏。
+            || className.Contains("Overflow", StringComparison.OrdinalIgnoreCase));
 
     public static bool IsStartMenuClass(string? className) => className is not null && StartMenuClasses.Contains(className);
+
+    /// <summary>系统菜单宿主（开始菜单/桌面右键菜单）：它是前台时说明系统菜单开着。</summary>
+    public static bool IsShellMenuClass(string? className) => className is not null && ShellMenuClasses.Contains(className);
 
     /// <summary>这个前台不是"用户正在用的一个应用窗口"（shell 宿主 / 截图工具 / 遮罩类名）。</summary>
     public static bool IsNotAppForeground(string? process, string? className) =>
