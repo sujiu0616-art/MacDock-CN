@@ -101,7 +101,10 @@ internal static class StripGuard
                 return true;
             }, IntPtr.Zero);
         }
-        catch (Exception) { }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Restoring the windows the previous version had hidden");
+        }
     }
 
     public static void Uninstall()
@@ -183,8 +186,10 @@ internal static class StripGuard
                 Log.Info($"StripGuard: hid {className} at ({rect.Left},{rect.Top}) {rect.Width}x{rect.Height} ({reason})");
             return true;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            // 单个窗口出问题不该中断整轮扫描，但要看得到是谁
+            Log.Error(ex, $"Checking a window against the menu bar strip (hwnd {hwnd})");
             return false;
         }
     }

@@ -24,7 +24,6 @@ internal sealed class WindowTracker : IDisposable
     [
         "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow",
         "OleDdeWndClass", "MSCTFIME UI", "IME", "CiceroUIWndFrame",
-        "OleDdeWndClass", "MSCTFIME UI", "IME", "CiceroUIWndFrame",
     ];
 
     readonly IntPtr _hwnd;

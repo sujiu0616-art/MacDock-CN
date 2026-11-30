@@ -38,7 +38,10 @@ internal static class Memory
             GC.WaitForPendingFinalizers();
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
         }
-        catch (Exception) { }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Compacting the managed heap");
+        }
         Trim();
     }
 }

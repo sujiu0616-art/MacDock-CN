@@ -161,14 +161,10 @@ internal static class Launcher
     }
 
     /// <summary>
-    /// 启动之后收尾：有些客户端（bilibili）直接起 exe 会立刻 exit 0，要求经自己的
-    /// resources\elevate.exe 拉起；起来之后主窗口又是隐藏的，要 SC_RESTORE 才显示。
-    /// </summary>
-    /// <summary>
-    /// 启动后不再做任何"补救"动作：以前这里会在程序秒退时走它自带的 elevate 助手、
-    /// 再把"被藏起来的窗口"叫回来 —— 那是给 bilibili 打的补丁，但会误伤单实例程序
-    /// （第二次启动立刻退出的那种会被误判成失败并提权拉起，窗口反而抓不回来）。
-    /// 现在只负责把进程对象释放掉；要提权的程序请自己"以管理员身份运行"。
+    /// 启动后只负责收尾（1.5 秒后看一眼退出码、释放进程对象），不再做任何"补救"动作：
+    /// 以前这里会在程序秒退时走它自带的 elevate 助手、再把"被藏起来的窗口"叫回来 ——
+    /// 那是给 bilibili 打的补丁，但会误伤单实例程序（第二次启动立刻退出的那种会被误判成失败并提权拉起，
+    /// 窗口反而抓不回来）。要提权的程序请自己"以管理员身份运行"。
     /// </summary>
     static void AfterLaunch(DockItem item, string target, System.Diagnostics.Process started)
     {
@@ -182,7 +178,10 @@ internal static class Launcher
                     if (started.HasExited && started.ExitCode == 0)
                         Log.Info($"{item.Name}: exited by itself right after start (exit 0)");
                 }
-                catch (Exception) { }
+                catch (Exception ex)
+                {
+                    Log.Info($"{item.Name}: could not read the exit code ({ex.Message})");
+                }
             }
             catch (Exception ex)
             {
@@ -190,7 +189,8 @@ internal static class Launcher
             }
             finally
             {
-                try { started.Dispose(); } catch (Exception) { }
+                try { started.Dispose(); }
+                catch (Exception ex) { Log.Info($"{item.Name}: disposing the process handle failed ({ex.Message})"); }
             }
         });
     }
