@@ -138,10 +138,13 @@ internal sealed class DockLayout
         // 传索引就没有任何坐标换算问题。
         bool breathing = gain2 > 0.0001 && breatheIndex >= 0 && breatheIndex < n && n > 1;
 
+        // 图标在静止坐标系里的中心 = 槽位起点 + **图标自身**宽度的一半。
+        // 不能再用 _restSlots[i] / 2：槽位宽度里带了"自己右侧那份间隙"，
+        // 直接除以 2 会让整排向右偏半个 Gap（IconSize 48 时 4.08 DIU，左右边距差 8.16）。
         for (int i = 0; i < n; i++)
         {
             if (!slots[i].IsIcon) continue;
-            double centreRest = _restStarts[i] - restStart + _restSlots[i] / 2;
+            double centreRest = _restStarts[i] - restStart + s * slots[i].Presence / 2;
 
             double scale = 1;
             double centre = centreRest;
@@ -157,7 +160,8 @@ internal sealed class DockLayout
                 // 幅度满幅 BreatheScale（18%），乘 amount2（0..1 的呼吸曲线）才有起伏。
                 // 位置一概不动（不改 centre），所以呼吸期间整排零位移。
                 // 我们的 Gap 是 13.5%，18% 只压进 4.5%（约 2px），肉眼几乎看不出重叠。
-                double breatheCentre = _restStarts[breatheIndex] - restStart + _restSlots[breatheIndex] / 2;
+                double breatheCentre = _restStarts[breatheIndex] - restStart
+                                       + (slots[breatheIndex].IsIcon ? s : m.SeparatorWidth) * slots[breatheIndex].Presence / 2;
                 double delta2 = centreRest - breatheCentre;
                 scale += BreatheScale * amount2 * Falloff(delta2, distance2);
             }

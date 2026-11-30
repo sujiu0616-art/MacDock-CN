@@ -20,6 +20,25 @@ public class DockLayoutTests
     }
 
     [Fact]
+    public void At_rest_every_gap_between_icons_is_the_configured_gap()
+    {
+        // 回归：槽位宽度含"自己右侧那份间隙"，图标中心若用它的一半来算，整排会右移半个 Gap
+        //（IconSize 48 时 4.08 DIU，左右边距差 8.16）。
+        var layout = new DockLayout();
+        layout.Compute(Metrics, Icons(8), 1920, pointer: null, amount: 0);
+
+        for (int i = 0; i < layout.Starts.Length - 1; i++)
+        {
+            double gap = layout.Starts[i + 1] - (layout.Starts[i] + layout.Sizes[i]);
+            Assert.Equal(Metrics.Gap, gap, 3);
+        }
+        // 首尾图标到玻璃板内缘的距离一致 = 整排居中
+        double firstInset = layout.Starts[0] - layout.PlateStart;
+        double lastInset = layout.PlateEnd - (layout.Starts[^1] + layout.Sizes[^1]);
+        Assert.Equal(firstInset, lastInset, 3);
+    }
+
+    [Fact]
     public void The_icon_under_the_pointer_grows_to_the_magnified_size_and_its_neighbours_less()
     {
         var layout = new DockLayout();
