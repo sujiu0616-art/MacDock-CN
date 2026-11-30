@@ -125,6 +125,9 @@ internal static class OverlayApps
             // 按子串兜住，避免下一次改名又漏。
             || className.Contains("Overflow", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>按住 Dock 的窗口类名（给 FindWindow 用，避免每次 120ms 全量枚举窗口）。</summary>
+    public static IEnumerable<string> HoldDockClassNames => HoldDockClasses;
+
     public static bool IsStartMenuClass(string? className) => className is not null && StartMenuClasses.Contains(className);
 
     /// <summary>系统菜单宿主（开始菜单/桌面右键菜单）：它是前台时说明系统菜单开着。</summary>

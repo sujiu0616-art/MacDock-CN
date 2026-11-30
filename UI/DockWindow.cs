@@ -159,6 +159,8 @@ internal sealed class DockWindow : Window
     bool _fullscreen;
     /// <summary>任务栏托盘/开始菜单/桌面右键菜单在屏时按住 Dock：这期间一律不收起（用户定的口径）。</summary>
     bool _systemUiOpen;
+    /// <summary>上一帧的"桌面上没有应用窗口"状态：只在桌面→有窗口的那次转变上立即请求收起。</summary>
+    bool _wasOnDesktop = true;
     bool _gameInFront;      // 前台是配置里标成"游戏"的那个 exe（窗口化也算，见 RefreshForegroundGame）
     bool _gameCandidate;        // 去抖期间的候选状态：稳定 1 秒才写进 _gameInFront
     bool _gameStateKnown;       // 启动时第一次判定直接生效，不走去抖
@@ -1202,12 +1204,17 @@ internal sealed class DockWindow : Window
 
         // 口径（用户 2026-11-30）：任何应用窗口一打开，Dock 立即收起；鼠标还停在 Dock 上时先不动，
         // 否则会从光标底下抽走。例外只有任务栏托盘 / Win 键菜单 / 桌面空白处右键，由 _systemUiOpen 按住。
+        // 自己的右键菜单/拖拽期间也不能收：指针在菜单上（不在 Dock 里）时会被误判成"鼠标离开了"。
+        // 只在"桌面 → 有应用窗口"的那一次转变上直接请求收起；不要每帧按"指针不在 Dock 上"强制收，
+        // 否则鼠标在 Dock 边缘抖动会反复收/放（用户："拓展坞本身会卡"）。
         bool appWindowOpen = !onDesktop;
-        if (appWindowOpen && _config.Settings.AutoHide && !_hovered && !_systemUiOpen) SetHideRequested(true);
+        if (appWindowOpen && !_wasOnDesktop && _config.Settings.AutoHide && !_hovered && !_systemUiOpen)
+            SetHideRequested(true);
+        _wasOnDesktop = onDesktop;
 
         // 该不该收：通知/启动的呼吸优先于普通窗口（"有应用窗口就收"不能盖过通知）；
-        // 其余情况按自动隐藏请求，或"有应用窗口且鼠标不在 Dock 上"（立即收）。
-        bool wantHide = !bouncing && (_hideRequested || (appWindowOpen && !_hovered));
+        // 其余情况按自动隐藏请求（指针离开 Dock 后 350ms 才会置位，边缘抖动有缓冲）。
+        bool wantHide = !bouncing && !_menuOpen && !_dragging && _hideRequested;
         double hideTarget = 0;
         if (wantHide && !_lockOpen)
         {
@@ -2913,46 +2920,66 @@ internal sealed class DockWindow : Window
         _anyWindowResult = found;
         return found;
     }
+    /// <summary>系统 UI 消失后要连续确认这么久才真正解除"按住"，避免菜单收尾时状态抖动。</summary>
+    long _systemUiOffSince;
+
     /// <summary>
     /// 记录"系统 UI 在屏"的状态。前台一变就立刻算一次（不等 120ms 心跳），
     /// 否则会在这一拍里先按普通规则把 Dock 收一下、下一拍再弹回来 —— 用户看到的就是"闪一下"。
+    /// 关闭方向加 400ms 去抖：菜单关闭瞬间窗口会闪一下，不压住会把状态抖成每秒好几次。
     /// </summary>
     void UpdateSystemUiHold(bool systemUi)
     {
-        if (systemUi == _systemUiOpen) return;
-        _systemUiOpen = systemUi;
-        // 就在这一刻把桌面锁上：不能等下一帧 OnRendering。等一帧的话，菜单关得比帧快时
-        // 锁还没上、Dock 已经按普通规则收走了（用户：点「刷新」就收）。
-        // 只在 Dock 基本在屏时上锁；已收起的别因为开了个菜单又弹出来。
-        if (systemUi && _hide < 0.5 && !_launchpadOpen) _lockOpen = true;
-        Log.Info($"Dock hold {(systemUi ? "on" : "off")} (system menu/tray, hide={_hide:0.00}, lock={_lockOpen}, hideReq={_hideRequested})");
+        if (systemUi)
+        {
+            _systemUiOffSince = 0;
+            if (_systemUiOpen) return;
+            _systemUiOpen = true;
+            // 就在这一刻把桌面锁上：不能等下一帧 OnRendering。等一帧的话，菜单关得比帧快时
+            // 锁还没上、Dock 已经按普通规则收走了（用户：点「刷新」就收）。
+            // 只在 Dock 基本在屏时上锁；已收起的别因为开了个菜单又弹出来。
+            if (_hide < 0.5 && !_launchpadOpen) _lockOpen = true;
+            Log.Info($"Dock hold on (system menu/tray, hide={_hide:0.00}, lock={_lockOpen}, hideReq={_hideRequested})");
+            EnsureAnimating();
+            return;
+        }
+
+        if (!_systemUiOpen) return;
+        if (_systemUiOffSince == 0) { _systemUiOffSince = Environment.TickCount64; return; }
+        if (Environment.TickCount64 - _systemUiOffSince < 400) return;
+        _systemUiOffSince = 0;
+        _systemUiOpen = false;
+        Log.Info($"Dock hold off (system menu/tray, hide={_hide:0.00}, lock={_lockOpen}, hideReq={_hideRequested})");
         // 系统 UI 一关就立刻按正常规则收；渲染循环空闲时没人算这一帧
         EnsureAnimating();
+    }
+
+    /// <summary>有没有"按住 Dock"的窗口类在屏（托盘溢出/菜单）。用 FindWindow 逐个查，避免全量枚举。</summary>
+    bool HoldWindowOnScreen()
+    {
+        foreach (var cls in OverlayApps.HoldDockClassNames)
+        {
+            var h = FindWindow(cls, null);
+            if (h != IntPtr.Zero && IsWindowVisible(h)) return true;
+        }
+        return false;
     }
 
     /// <summary>explorer 的"任务切换"遮罩卡住时会吃掉所有应用的点击（见 WindowActions.RepairStuckTaskSwitcher）。</summary>
     void CheckStuckTaskSwitcher()
     {
         IntPtr overlay = IntPtr.Zero;
-        bool hold = false;
         EnumWindows((hwnd, _) =>
         {
             if (!IsWindowVisible(hwnd)) return true;
-            string cls = GetClassName(hwnd);
-            // 托盘溢出 / 桌面右键菜单：这类系统 UI 在屏时 Dock 不许收起。
-            if (!hold && OverlayApps.ShouldHoldDockOpen(cls))
-            {
-                hold = true;
-                if (overlay != IntPtr.Zero) return false;   // 两样都找到就不用继续扫了
-            }
-            if (cls is not "XamlExplorerHostIslandWindow") return true;
+            if (GetClassName(hwnd) is not "XamlExplorerHostIslandWindow") return true;
             if (GetWindowTextLength(hwnd) == 0) return true;
             overlay = hwnd;
-            return !hold;
+            return false;
         }, IntPtr.Zero);
 
         // Win 键开始菜单/搜索/任务视图/快速设置看前台；托盘与桌面右键菜单看窗口类。
-        UpdateSystemUiHold(hold || ShellMenuForeground() || StartMenuOnScreen());
+        UpdateSystemUiHold(HoldWindowOnScreen() || ShellMenuForeground() || StartMenuOnScreen());
 
         if (overlay == IntPtr.Zero) { _switchOverlaySeenAt = 0; return; }
         if (_switchOverlaySeenAt == 0) { _switchOverlaySeenAt = Environment.TickCount64; return; }
