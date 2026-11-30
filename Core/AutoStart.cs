@@ -131,6 +131,19 @@ internal static class AutoStart
         }
     }
 
+    /// <summary>
+    /// 让"设置里的 StartWithWindows"成为唯一真相：开着就确保存在，关着就把 Run 键与登录任务都清掉。
+    ///
+    /// 为什么需要：安装包会无条件写 Run 键（Inno 的 [Registry]），而应用原来只在"开"的时候维护它 ——
+    /// 于是用户在设置里关掉自启后，那条注册表项照样躺在那儿，下次开机仍然拉起
+    /// （2026-11-30 用户："C 盘还有自启动什么的乱七八糟"）。
+    /// </summary>
+    public static void Reconcile(bool enabled)
+    {
+        if (enabled) Ensure();
+        else Set(false);
+    }
+
     public static void Set(bool enabled)
     {
         try

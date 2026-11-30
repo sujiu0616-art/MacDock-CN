@@ -90,7 +90,8 @@ internal sealed class App : Application
         // 主进程按 pid 匹配恢复不到它 —— 表现就是"重启后 Windows 任务栏不见了"。
         if (!config.Settings.ReplaceTaskbar) TaskbarState.Restore(force: true);
         Loc.Init(config.Settings.Language);
-        if (config.Settings.StartWithWindows) AutoStart.Ensure();
+        // 自启的真相在设置里：开着就补 Run 键/登录任务，关着就把残留清掉（安装包会无条件写入）。
+        AutoStart.Reconcile(config.Settings.StartWithWindows);
 
         var backdrop = new BackdropWindow();
         backdrop.Show();
