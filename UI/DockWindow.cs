@@ -128,6 +128,12 @@ internal sealed class DockWindow : Window
     /// <summary>Win+D / 显示桌面 / 别的程序把我们的窗口藏起来时，用它自己找回来。</summary>
     readonly DispatcherTimer _shellGuard = new();
 
+    /// <summary>
+    /// 前台游戏判定的停留门槛：Alt+Tab 路过游戏时先等 1 秒，确认它真的停在前台再切勿扰，
+    /// 否则每划过一个游戏窗口都会连发"勿扰开/关"两条通知（2026-11-30 审计）。
+    /// </summary>
+    readonly DispatcherTimer _gameDebounce = new() { Interval = TimeSpan.FromSeconds(1) };
+
     /// <summary>空闲时把工作集交还系统的计时器（见 Core/Memory.cs）。</summary>
     readonly DispatcherTimer _idleTrim = new();
     int _edgeDwell;
@@ -137,6 +143,8 @@ internal sealed class DockWindow : Window
     readonly DispatcherTimer _settleTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     IntPtr _powerNotify;
     DispatcherTimer? _diagTimer;
+    /// <summary>WTSRegisterSessionNotification 成功过一次才注销（重复注销没有意义，也可能报错）。</summary>
+    bool _sessionNotifyRegistered;
     double _length;     // along the edge, DIP
     double _thickness;  // away from the edge, DIP
 
@@ -150,6 +158,8 @@ internal sealed class DockWindow : Window
     bool _menuOpen;
     bool _fullscreen;
     bool _gameInFront;      // 前台是配置里标成"游戏"的那个 exe（窗口化也算，见 RefreshForegroundGame）
+    bool _gameCandidate;        // 去抖期间的候选状态：稳定 1 秒才写进 _gameInFront
+    bool _gameStateKnown;       // 启动时第一次判定直接生效，不走去抖
     string? _gameExeName;   // 前台游戏的文件名（通知里写"检测到游戏窗口：yysls.exe"用）
     bool _announcedGameMode;    // 上次用通知说过的勿扰状态（防重复弹）
     bool _dndAnnounceReady;     // 启动阶段不弹（先算一遍当前状态再说）
@@ -372,7 +382,7 @@ internal sealed class DockWindow : Window
         // 启动把图标都解完之后做一次紧凑 GC + trim
         Dispatcher.BeginInvoke(new Action(CompactInBackground),
             System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-        if (Environment.GetCommandLineArgs().Contains("--menu"))
+        if (CommandLine.PreviewMenu)
             Dispatcher.BeginInvoke(new Action(PreviewMenuForDiagnostics), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
 
         _followTimer.Tick += (_, _) => FollowPointer();
@@ -414,6 +424,11 @@ internal sealed class DockWindow : Window
         {
             _trashDebounce.Stop();
             CheckTrash();
+        };
+        _gameDebounce.Tick += (_, _) =>
+        {
+            _gameDebounce.Stop();
+            RefreshForegroundGame();   // 候选状态已经稳定 1 秒：这次判定会直接生效
         };
 
         Typo.Crisp(this);
@@ -501,7 +516,7 @@ internal sealed class DockWindow : Window
         StartDiagnostics();
 
         // Lock, user switch (session), sleep and screen off (power): pause, then check everything again.
-        WTSRegisterSessionNotification(_hwnd, 0);
+        _sessionNotifyRegistered = WTSRegisterSessionNotification(_hwnd, 0);
         var displayState = GUID_CONSOLE_DISPLAY_STATE;
         _powerNotify = RegisterPowerSettingNotification(_hwnd, ref displayState, 0);
 
@@ -590,15 +605,39 @@ internal sealed class DockWindow : Window
         Try(() => _appBar?.Dispose(), "Releasing the Dock's screen space");
         _appBar = null;
         KeyLauncher.Uninstall();
+        // 退出时把所有还在跑的心跳/定时器停干净。原来只停了三只（follow/fullscreen/trash），
+        // 剩下的会在 ReleaseShell 之后继续 tick 已释放的对象（句柄/定时器要到进程退出才回收）。
         _followTimer.Stop();
+        _revealTimer.Stop();
+        _hideTimer.Stop();
+        _trashDebounce.Stop();
+        _displayCheck.Stop();
+        _shellGuard.Stop();
+        _idleTrim.Stop();
+        _settleTimer.Stop();
+        _diagTimer?.Stop();
+        _diagTimer = null;
+        _gameDebounce.Stop();
+        _hideWatchdog?.Stop();
+        _hideWatchdog = null;
+        if (_animating)
+        {
+            CompositionTarget.Rendering -= OnRendering;
+            _animating = false;
+        }
         _foregroundWatcher?.Dispose();
         _foregroundWatcher = null;
         StripGuard.Uninstall();
         _fullscreenCheck.Stop();
         _trashTimer?.Stop();
+        _trashTimer = null;
         _trashWatch?.Dispose();
         _trashWatch = null;
-        if (_hwnd != IntPtr.Zero) WTSUnRegisterSessionNotification(_hwnd);
+        if (_hwnd != IntPtr.Zero && _sessionNotifyRegistered)
+        {
+            _sessionNotifyRegistered = false;
+            Try(() => WTSUnRegisterSessionNotification(_hwnd), "Unregistering the session notification");
+        }
         if (_powerNotify != IntPtr.Zero) UnregisterPowerSettingNotification(_powerNotify);
         _powerNotify = IntPtr.Zero;
 
@@ -956,8 +995,9 @@ internal sealed class DockWindow : Window
     /// 前台窗口是不是配置里标成"游戏"的那个 exe（<see cref="DockSettings.GameApps"/>）。
     /// 窗口化的游戏不满足 <see cref="_fullscreen"/> 的几何判据，只能按 exe 认；
     /// 而这一步要开进程、读窗口属性，所以只在前台切换 / 全屏态变化时算一次，不放进渲染帧。
+    /// <paramref name="immediate"/> 为假时状态变化要稳定 1 秒才生效（Alt+Tab 路过不算）。
     /// </summary>
-    void RefreshForegroundGame()
+    void RefreshForegroundGame(bool immediate = false)
     {
         bool game = false;
         var manual = _config.Settings.GameApps;
@@ -972,7 +1012,27 @@ internal sealed class DockWindow : Window
                 if (game) _gameExeName = exe is null ? null : System.IO.Path.GetFileName(exe);
             }
         }
-        if (game == _gameInFront) return;
+
+        if (game == _gameInFront)
+        {
+            _gameStateKnown = true;
+            _gameCandidate = game;
+            _gameDebounce.Stop();
+            return;
+        }
+
+        if (!immediate && _gameStateKnown && game != _gameCandidate)
+        {
+            // 先记成候选：1 秒后 _gameDebounce 再判一次，期间切走就作废（不弹通知）
+            _gameCandidate = game;
+            _gameDebounce.Stop();
+            _gameDebounce.Start();
+            return;
+        }
+
+        _gameDebounce.Stop();
+        _gameCandidate = game;
+        _gameStateKnown = true;
         _gameInFront = game;
         Log.Info($"DND: game window {(_gameInFront ? "in front" : "left")}");
         if (_gameInFront && _config.Settings.GameModeAuto) StopAttentionBounces("game window in front");
@@ -1992,7 +2052,7 @@ internal sealed class DockWindow : Window
                         _config.Save();
                         GameLibrary.Invalidate();
                         Log.Info($"DND: manual game list {(manual ? "removed" : "added")} {gameExe}");
-                        RefreshForegroundGame();
+                        RefreshForegroundGame(immediate: true);   // 用户刚点了"当作游戏"：立刻生效
                     }, isChecked: manual);
                 }
             }
@@ -2786,7 +2846,7 @@ internal sealed class DockWindow : Window
     /// <summary>
     /// 屏幕上是否存在"像应用窗口"的可见顶层窗口。
     /// 排除 Shell 自身的窗口（桌面 / 任务栏 / 开始菜单宿主），paint 类窗口和无标题工具窗口。
-    /// 结果缓存 400ms —— EnumWindows 每帧跑一次太重。
+    /// 结果缓存 900ms：渲染帧里每帧都会问一次，靠缓存把 EnumWindows 压到最多约 1 次/秒。
     /// </summary>
     bool AnyVisibleAppWindow()
     {
@@ -2927,14 +2987,10 @@ internal sealed class DockWindow : Window
                && rect.Right >= work.Right - slack && rect.Bottom >= work.Bottom - slack;
     }
 
-    /// <summary>
-    /// 收起 / 放回 Dock 与菜单栏。macOS 在有全屏应用时也是把这两条都收起来。
-    /// 由 Explorer 的 ABN_FULLSCREENAPP 或我们自己的检测（见 <see cref="DetectFullscreenApp"/>）驱动 ——
-    /// 任务栏被隐藏后 Explorer 不一定还会发这个通知。
-    /// <summary>这些进程的"全屏"窗口是厂商工具/通知弹窗，不是应用全屏。</summary>
     /// <summary>pid → 进程名（实现只有一处：<see cref="ProcessNames"/>，带 1 秒缓存）。</summary>
     static string ProcessNameOf(uint pid) => ProcessNames.Of(pid);
 
+    /// <summary>这些进程的"全屏"窗口是厂商工具/通知弹窗，不是应用全屏。</summary>
     static readonly System.Collections.Generic.HashSet<string> OemNoise = new(StringComparer.OrdinalIgnoreCase)
     {
         "LenovoPcManager", "LenovoTray", "LenovoVantage", "LenovoVantageService", "SmartEngineHost",
@@ -3043,6 +3099,11 @@ internal sealed class DockWindow : Window
         catch (Exception) { return false; }
     }
 
+    /// <summary>
+    /// 收起 / 放回 Dock 与菜单栏。macOS 在有全屏应用时也是把这两条都收起来。
+    /// 由 Explorer 的 ABN_FULLSCREENAPP 或我们自己的检测（见 <see cref="DetectFullscreenApp"/>）驱动 ——
+    /// 任务栏被隐藏后 Explorer 不一定还会发这个通知。
+    /// </summary>
     void SetFullscreen(bool fullscreen, bool immediate = false)
     {
         if (fullscreen && _fullscreen != fullscreen && !immediate)
@@ -3090,7 +3151,8 @@ internal sealed class DockWindow : Window
         // 进游戏（前台全屏）自动勿扰：全屏期间已经挂着的通知呼吸要当场收掉。
         if (fullscreen && _config.Settings.GameModeAuto) StopAttentionBounces("fullscreen game");
         // 退出全屏后前台可能还是那个窗口化的游戏（或者回到了另一个游戏窗口），按 exe 再认一次。
-        RefreshForegroundGame();
+        // 全屏翻转本身已经过 800ms 防抖，这里不必再等一层。
+        RefreshForegroundGame(immediate: true);
         AnnounceGameMode(manual: false);
 
         // 可见性只有一个决定点（ShouldShowDock）：退出全屏时若原生任务栏正露着，
@@ -3110,14 +3172,6 @@ internal sealed class DockWindow : Window
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool GetWindowPlacement(IntPtr hwnd, ref Placement placement);
 
-    /// <summary>
-    /// 结构性"全屏"判据：窗口压进菜单栏那条与 Dock 那条各一半以上。
-    /// 最大化窗口刚好停在这两条之外，一定不合格；留几像素边的真全屏合格。
-    /// </summary>
-    /// <summary>
-    /// 是不是"另一个应用的真实窗口"（判断用户是否主动切走了全屏应用）。
-    /// 通知气泡、输入法、托盘弹窗、shell 自身窗口都不算。
-    /// </summary>
     /// <summary>在指定进程里找一个"仍然铺满屏幕"的顶层窗口（游戏换窗口/重建 hwnd 时用）。</summary>
     IntPtr FindFullscreenWindowOfPid(uint pid)
     {
@@ -3140,6 +3194,10 @@ internal sealed class DockWindow : Window
         return found;
     }
 
+    /// <summary>
+    /// 是不是"另一个应用的真实窗口"（判断用户是否主动切走了全屏应用）。
+    /// 通知气泡、输入法、托盘弹窗、shell 自身窗口都不算。
+    /// </summary>
     bool IsOtherAppWindow(IntPtr hwnd)
     {
         var root = GetAncestor(hwnd, 2 /* GA_ROOT */);
@@ -3239,31 +3297,29 @@ internal sealed class DockWindow : Window
                 _fullscreenLostSince = 0;
                 if (foreground != IntPtr.Zero && foreground != _fullscreenOwner && IsOtherAppWindow(foreground))
                 {
-                    if (_otherForegroundSince == 0) _otherForegroundSince = Environment.TickCount64;
-                    else if (Environment.TickCount64 - _otherForegroundSince >= 1000) _fullscreenOwner = IntPtr.Zero;
+                    if (_otherForegroundSince == 0)
+                    {
+                        // 只记一次：这个方法 120ms 跑一次，原来放在返回路径上会刷出约 8 条/秒
+                        _otherForegroundSince = Environment.TickCount64;
+                        GetWindowThreadProcessId(foreground, out uint fgPid);
+                        Log.Info($"Fullscreen: kept (owner still fullscreen, foreground is {ProcessNameOf(fgPid)})");
+                    }
+                    else if (Environment.TickCount64 - _otherForegroundSince >= 1000)
+                    {
+                        // 前台连续 1 秒都是别的应用：用户确实切走了，整组状态一起清干净
+                        DropFullscreenOwner("another app stayed in front");
+                    }
                 }
                 else
                 {
                     _otherForegroundSince = 0;
                 }
 
-                if (_fullscreenOwner != IntPtr.Zero)
-                {
-                    // 只有前台真的换成别的应用窗口时才值得记一笔（通知/气泡属于常态噪音）
-                    if (_otherForegroundSince != 0)
-                        {
-                        GetWindowThreadProcessId(foreground, out uint fgPid);
-                        Log.Info($"Fullscreen: kept (owner still fullscreen, foreground is {ProcessNameOf(fgPid)})");
-                    }
-                    return true;
-                }
+                if (_fullscreenOwner != IntPtr.Zero) return true;
             }
             else
             {
-                _fullscreenOwner = IntPtr.Zero;
-                _fullscreenPid = 0;
-                _otherForegroundSince = 0;
-                _fullscreenLostSince = 0;
+                DropFullscreenOwner("owner no longer fullscreen");
             }
         }
 
@@ -3299,6 +3355,19 @@ internal sealed class DockWindow : Window
             _fullscreenLostSince = 0;
         }
         return fullscreen;
+    }
+
+    /// <summary>
+    /// 退出"粘性全屏"。owner / pid / 两个时间戳必须一起清干净：
+    /// 只清 owner 会留下旧 pid，之后 FindFullscreenWindowOfPid 可能把别的全屏窗口认领成"同一个游戏"。
+    /// </summary>
+    void DropFullscreenOwner(string reason)
+    {
+        Log.Info($"Fullscreen: dropped ({reason})");
+        _fullscreenOwner = IntPtr.Zero;
+        _fullscreenPid = 0;
+        _otherForegroundSince = 0;
+        _fullscreenLostSince = 0;
     }
 
     /// <summary>--menu：在固定位置弹一个样例菜单（只用于截图验收外观）。</summary>
