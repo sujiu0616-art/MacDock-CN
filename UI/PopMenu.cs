@@ -38,7 +38,6 @@ internal sealed class PopMenu : IDisposable
 
     readonly Border _card;
     readonly StackPanel _rows = new();
-    readonly List<(Border Row, PopMenu? Child, bool Leaf)> _entries = [];
     readonly DispatcherTimer _watch = new() { Interval = TimeSpan.FromMilliseconds(40) };
 
     PopMenu? _parent;
@@ -131,8 +130,12 @@ internal sealed class PopMenu : IDisposable
             CloseAll("item clicked");
             action();
         };
+        // 移到普通条目上：本菜单里已展开的子菜单立刻收起。
+        // 原来这里是 `if (leaf) child?.Close(...)`，而普通条目的 child 恒为 null ——
+        // 条件写反，实际一次也没关过，只能等 WatchChildren 的 4 拍兜底。
+        // 禁用项也要挂：指针停在灰色条目上同样算"离开了子菜单那一行"。
+        row.MouseEnter += (_, _) => CloseSubmenus("hovered another row");
         _rows.Children.Add(row);
-        _entries.Add((row, null, true));
     }
 
     public void AddSeparator()
@@ -182,7 +185,6 @@ internal sealed class PopMenu : IDisposable
         };
 
         _rows.Children.Add(row);
-        _entries.Add((row, child, false));
         return child;
     }
 
@@ -264,22 +266,31 @@ internal sealed class PopMenu : IDisposable
         };
         if (enabled)
         {
-            row.MouseEnter += (_, _) =>
-            {
-                row.Background = HoverBrush;
-                // 移到本菜单的普通条目上：收起所有子菜单
-                foreach (var (_, child, leaf) in _entries)
-                    if (leaf) child?.Close("hovered another row");
-            };
+            row.MouseEnter += (_, _) => row.Background = HoverBrush;
             row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
         }
         return row;
     }
 
-    // ── 显示 / 关闭 ───────────────────────────────────────────────────────
-    /// <summary>在屏幕坐标处弹出（自动夹在工作区内）。</summary>
-    public void Show(int x, int y, int avoidTop = int.MinValue)
+    /// <summary>收起本菜单的所有子菜单（不含自己），用于"指针移到普通条目上"。</summary>
+    void CloseSubmenus(string reason)
     {
+        foreach (var child in _children.ToList())
+            if (child._window.IsVisible) CloseTree(child, reason);
+    }
+
+    // ── 显示 / 关闭 ───────────────────────────────────────────────────────
+    /// <summary>
+    /// 在屏幕坐标处弹出（自动夹在工作区内）。
+    /// <paramref name="flipAnchorLeft"/> 是"右边放不下、翻到左侧"时用的锚点（屏幕像素）：
+    /// 子菜单传父菜单的左边界，翻过去后落在父菜单左边，而不是盖在父菜单上。
+    /// </summary>
+    public void Show(int x, int y, int avoidTop = int.MinValue, int flipAnchorLeft = int.MinValue)
+    {
+        // 子菜单收起后还会复用同一个实例再弹：不清掉上一轮的"指针进来过 / 在外计数"，
+        // 新菜单会带着旧状态开场，第一拍就可能被判成"指针离开"。
+        _pointerWasInside = false;
+        _outsideTicks = 0;
         Log.Info($"PopMenu: opened at {x},{y}");
         _window.Show();
         _window.UpdateLayout();
@@ -290,7 +301,7 @@ internal sealed class PopMenu : IDisposable
 
         // 右下角优先；右边/下边不够就翻到左侧/上方（macOS 也是这样）
         int left = x + 4, top = y + 4;
-        if (left + w > work.Right - 6) left = (int)(x - w - 2);
+        if (left + w > work.Right - 6) left = (int)((flipAnchorLeft != int.MinValue ? flipAnchorLeft : x) - w - 2);
         if (top + h > work.Bottom - 6) top = (int)(work.Bottom - h - 6);
         if (top < work.Top + 6) top = work.Top + 6;
         // avoidTop：Dock 贴在屏幕顶部时，菜单不能压住 Dock（否则会盖掉图标）
@@ -312,7 +323,10 @@ internal sealed class PopMenu : IDisposable
     {
         if (_window.IsVisible) return;
         var origin = row.PointToScreen(new Point(row.ActualWidth, 0));
-        Show((int)origin.X - 4, (int)origin.Y + 6);
+        double parentLeft = parent._window.PointToScreen(new Point(0, 0)).X;
+        // Show() 自己会右移/下移 4px：这里减回来，让子菜单贴住行的右缘、和行的顶边齐平
+        //（原来传 +6，加上 Show 的 +4 实际下移了 10px）。右边放不下时以父菜单左边界翻转。
+        Show((int)origin.X - 4, (int)origin.Y - 4, flipAnchorLeft: (int)parentLeft);
     }
 
     public void Close(string? reason = null)
@@ -330,19 +344,31 @@ internal sealed class PopMenu : IDisposable
     }
 
     /// <summary>
-    /// 关掉整棵树：所有祖先 + 自己 + **所有子菜单**。
+    /// 关掉整棵树：所有祖先 + 自己 + **所有子菜单**，然后释放这些窗口。
     /// 原来只关祖先和自己，父菜单走了子菜单还挂在屏幕上（用户："没消失"，2026-11-29）。
     /// </summary>
     void CloseAll(string? reason = null)
     {
-        for (var m = _parent; m is not null; m = m._parent) m.Close(reason);
-        CloseTree(this, reason);
+        var root = this;
+        while (root._parent is not null) root = root._parent;
+        CloseTree(root, reason);
+        DisposeTree(root);
     }
 
     static void CloseTree(PopMenu menu, string? reason)
     {
         foreach (var child in menu._children.ToList()) CloseTree(child, reason);
         menu.Close(reason);
+    }
+
+    /// <summary>
+    /// 整棵树关完后释放窗口。每次弹出都是新 new 的实例（Dock 右键 / 启动台右键），
+    /// 以前 Dispose 从未被调用，每弹一次就永久残留 1~3 个 WPF Window 与 HWND，直到进程退出。
+    /// </summary>
+    static void DisposeTree(PopMenu menu)
+    {
+        foreach (var child in menu._children.ToList()) DisposeTree(child);
+        menu.Dispose();
     }
 
     void Watch()
@@ -380,14 +406,6 @@ internal sealed class PopMenu : IDisposable
         }
 
         WatchChildren();
-
-        // 诊断：每秒一行，够定位"为什么没判成离开"。菜单是短暂存在的，不会刷屏。
-        long now = Environment.TickCount64;
-        if (_parent is null && now - _lastWatchLog >= 1000)
-        {
-            _lastWatchLog = now;
-            Log.Info($"PopMenu watchdog: wasInside={_pointerWasInside} ticks={_outsideTicks} {DescribeTree()}");
-        }
     }
 
     /// <summary>
@@ -412,8 +430,6 @@ internal sealed class PopMenu : IDisposable
             }
         }
     }
-
-    long _lastWatchLog;
 
     /// <summary>诊断用：指针位置 + 这棵树里每个可见菜单的屏幕矩形。</summary>
     string DescribeTree()
@@ -462,10 +478,23 @@ internal sealed class PopMenu : IDisposable
 
     static double Dpi(Window w) => w.PresentationSource()?.CompositionTarget?.TransformToDevice.M11 ?? 1;
 
+    bool _disposed;
+
     public void Dispose()
     {
+        if (_disposed) return;   // CloseAll 可能对同一棵树调用多次（Open 里每个菜单都会走一遍）
+        _disposed = true;
         _watch.Stop();
-        _window.Close();
+        try
+        {
+            // 从未 Show 过的子菜单没有 HWND（WPF 在显示时才建），Close 也没有可释放的东西。
+            if (_window.IsLoaded) _window.Close();
+        }
+        catch (Exception ex)
+        {
+            // 释放路径失败不该把关闭流程带崩，但也不能静默
+            Log.Error(ex, "Disposing a popup menu");
+        }
     }
 }
 
@@ -478,10 +507,6 @@ internal static class WindowExtensions
         new System.Windows.Interop.WindowInteropHelper(window).Handle;
 }
 
-/// <summary>
-/// 低级鼠标钩子：用来实现"点菜单外面就关闭"。
-/// 轮询 GetAsyncKeyState 判断按下不可靠（会把刚弹出的菜单自己关掉，或干脆不关），这里改用系统钩子。
-/// </summary>
 /// <summary>
 /// 菜单开着时的"点外面就关"观察器：只用 GetAsyncKeyState **读**按键状态，不挂钩子，
 /// 不参与系统输入链（原来的 WH_MOUSE_LL 会把全系统鼠标输入串到我们的 UI 线程上）。
