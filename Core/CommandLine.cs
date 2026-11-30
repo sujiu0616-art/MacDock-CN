@@ -49,10 +49,10 @@ internal static class CommandLine
                 // 不模拟鼠标键盘，也不碰 Dock 状态。命令行进程没有初始化过语言，先按配置跟上。
                 Loc.Init(DockConfig.LoadOrCreate().Settings.Language);
                 DndNotifier.EnsureRegistered();
-                DndNotifier.Show(Loc.T("Game Mode"), Loc.T("On · {0}", Loc.T("turned on by hand")));
-                Print($"toast sent: {DndNotifier.LastError ?? "ok"}");
-                Thread.Sleep(2000);
-                return DndNotifier.LastError is null ? 0 : 1;
+                // 必须等子进程：脚本里 WinRT 调用失败时退出码非 0，不等就会误报 "ok"。
+                bool sent = DndNotifier.Show(Loc.T("Game Mode"), Loc.T("On · {0}", Loc.T("turned on by hand")), waitMs: 8000);
+                Print($"toast sent: {(sent ? "ok" : DndNotifier.LastError ?? "failed")}");
+                return sent ? 0 : 1;
             case "--icon-preview":
                 // 调图标观感用：把原图和加工后的图标渲染成 PNG，不用开外壳（见 Core/IconPreview.cs）
                 return IconPreview.Run(args.Skip(1).ToList());
@@ -68,7 +68,12 @@ internal static class CommandLine
         typeof(CommandLine).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
 
-    /// <summary>Asks a running dock to quit and waits for it (and its guard) to be gone.</summary>
+    /// <summary>
+    /// 诊断入口：启动完成后在固定位置弹一个样例菜单，只用于截图验收外观。
+    /// 它不退出进程，所以不像其它命令那样在 <see cref="Run"/> 里分流，而是由 DockWindow 启动后读取。
+    /// </summary>
+    public static bool PreviewMenu => Environment.GetCommandLineArgs().Contains("--menu");
+
     /// <summary>
     /// Appends the given files/shortcuts to the pinned list and tells the running dock to reload.
     /// Used by the Explorer context-menu entry ("添加到拓展坞").
@@ -114,6 +119,7 @@ internal static class CommandLine
         if (hwnd != IntPtr.Zero) PostMessage(hwnd, msg, IntPtr.Zero, IntPtr.Zero);
     }
 
+    /// <summary>Asks a running dock to quit and waits for it (and its guard) to be gone.</summary>
     static bool Quit()
     {
         var running = Process.GetProcessesByName(AppInfo.Name).Where(p => p.Id != Environment.ProcessId).ToList();

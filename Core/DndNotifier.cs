@@ -43,8 +43,13 @@ internal static class DndNotifier
         }
     }
 
-    /// <summary>弹一条通知。永不抛异常：通知失败不该影响勿扰开关本身。</summary>
-    public static void Show(string title, string body)
+    /// <summary>
+    /// 弹一条通知。永不抛异常：通知失败不该影响勿扰开关本身。
+    /// <paramref name="waitMs"/> 大于 0 时等 PowerShell 子进程结束并读退出码/stderr（<c>--toast-test</c> 用），
+    /// 否则只负责把进程拉起来（切换勿扰是低频动作，不阻塞 UI）。
+    /// 返回是否确认发送成功；没等待时只能确认"进程起来了"。
+    /// </summary>
+    public static bool Show(string title, string body, int waitMs = 0)
     {
         try
         {
@@ -65,13 +70,17 @@ internal static class DndNotifier
                 + "$mdhome='" + Ps(AppPaths.Home) + "';"
                 + "if(-not(Test-Path $mdhome)){New-Item -ItemType Directory -Path $mdhome -Force|Out-Null};"
                 + "$png=Join-Path $mdhome 'notify-icon.png';"
+                // 两条通知并发时不能直接写同一个 $png（文件占用会让其中一条静默失败）：
+                // 各自写 <pid>.tmp，再用 Move-Item -Force 原子替换（后完成的覆盖，内容相同）。
+                + "$tmp=Join-Path $mdhome ('notify-icon.'+$PID+'.tmp');"
                 + "if((Test-Path $ico)-and((-not(Test-Path $png))-or((Get-Item $png).LastWriteTimeUtc-lt(Get-Item $ico).LastWriteTimeUtc))){"
                 + "Add-Type -AssemblyName PresentationCore,WindowsBase;"
                 + "$d=New-Object System.Windows.Media.Imaging.IconBitmapDecoder((New-Object Uri($ico)),"
                 + "[System.Windows.Media.Imaging.BitmapCreateOptions]::None,[System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad);"
                 + "$b=$d.Frames|Sort-Object PixelWidth -Descending|Select-Object -First 1;"
                 + "$e=New-Object System.Windows.Media.Imaging.PngBitmapEncoder;$e.Frames.Add($b);"
-                + "$f=[IO.File]::Create($png);$e.Save($f);$f.Close()};"
+                + "$f=[IO.File]::Create($tmp);$e.Save($f);$f.Close();"
+                + "Move-Item -LiteralPath $tmp -Destination $png -Force};"
                 + "$k='HKCU:\\Software\\Classes\\AppUserModelId\\" + AppId + "';"
                 + "New-Item -Path $k -Force|Out-Null;"
                 + "Set-ItemProperty -Path $k -Name DisplayName -Value '" + Ps(AppInfo.Name) + "';"
@@ -90,15 +99,44 @@ internal static class DndNotifier
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden,
+                RedirectStandardError = waitMs > 0,
             };
             using var process = Process.Start(psi);
+            if (process is null)
+            {
+                LastError = "PowerShell did not start";
+                Log.Info($"Toast not sent: {LastError}");
+                return false;
+            }
+
+            if (waitMs > 0)
+            {
+                if (!process.WaitForExit(waitMs))
+                {
+                    LastError = $"the script did not finish within {waitMs}ms";
+                    try { process.Kill(entireProcessTree: true); }
+                    catch (Exception ex) { Log.Error(ex, "Killing the stuck notification script"); }
+                    Log.Info($"Toast not sent: {LastError}");
+                    return false;
+                }
+                string stderr = process.StandardError.ReadToEnd().Trim();
+                if (process.ExitCode != 0)
+                {
+                    LastError = stderr.Length > 0 ? stderr : $"PowerShell exited with {process.ExitCode}";
+                    Log.Info($"Toast not sent: {LastError}");
+                    return false;
+                }
+            }
+
             LastError = null;
             Log.Info($"Toast: {title} — {body}");
+            return true;
         }
         catch (Exception ex)
         {
             LastError = ex.Message;
             Log.Error(ex, "Showing a notification");
+            return false;
         }
     }
 

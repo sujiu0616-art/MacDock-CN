@@ -19,10 +19,8 @@ internal static class AutoStart
     static string Exe => Environment.ProcessPath!;
 
     /// <summary>
-    /// The silent launcher written next to the app folder by tools\install.ps1: it points
-    /// DOTNET_ROOT at the .NET 9 runtime and then starts the app. The shipped build is framework
-    /// dependent (a self-contained one breaks the tray service), so the pointer given to Windows has
-    /// to go through the launcher, not straight to the exe.
+    /// 早期框架依赖版留下的 vbs 启动器（由它设置 DOTNET_ROOT）。现在的安装包是自包含的，
+    /// 快捷方式与 Run 键都直接指向 MacDock.exe；只有老安装目录里还留着 MacDock.vbs 时才会走到这里。
     /// </summary>
     static string? Launcher
     {
@@ -35,8 +33,9 @@ internal static class AutoStart
                 var launcher = Path.Combine(folder, "MacDock.vbs");
                 return File.Exists(launcher) ? launcher : null;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                Log.Error(ex, "Locating the legacy launcher");
                 return null;
             }
         }
@@ -77,6 +76,18 @@ internal static class AutoStart
         RemoveLegacyEntries();
         try
         {
+            // 用户在任务管理器"启动"页明确禁用过这条自启：保持禁用，不要去补 Run 键，
+            // 更不能建登录计划任务 —— 否则设置里看起来"已禁用"，计划任务照样把 Dock 拉起来。
+            if (RunDisabledByUser())
+            {
+                if (RunSchtasks($"/Query /TN \"{TaskName}\"").Code == 0)
+                {
+                    RunSchtasks($"/Delete /TN \"{TaskName}\" /F");
+                    Log.Info("Autostart disabled in Task Manager: sign-in task removed");
+                }
+                return;
+            }
+
             using (var run = Registry.CurrentUser.CreateSubKey(RunKey))
             {
                 if (!(run.GetValue(ValueName) is string command && string.Equals(command, Command, StringComparison.OrdinalIgnoreCase)))
@@ -90,6 +101,21 @@ internal static class AutoStart
         catch (Exception ex)
         {
             Log.Error(ex, "Setting the autostart entry");
+        }
+    }
+
+    /// <summary>任务管理器把 Run 项禁用时会写 StartupApproved（首字节奇数 = 已禁用）。</summary>
+    static bool RunDisabledByUser()
+    {
+        try
+        {
+            using var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey);
+            return approved?.GetValue(ValueName) is byte[] { Length: > 0 } flags && (flags[0] & 1) != 0;
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Reading the autostart approval state");
+            return false;
         }
     }
 
@@ -199,13 +225,20 @@ internal static class AutoStart
             string expected = System.Security.SecurityElement.Escape(Launcher ?? Exe);
             if (query.Code == 0 && query.Output.Contains(expected, StringComparison.OrdinalIgnoreCase)) return;
 
-            var file = Path.Combine(Path.GetTempPath(), "gravitone-task.xml");
-            File.WriteAllText(file, xml, System.Text.Encoding.Unicode);
-            var result = RunSchtasks($"/Create /TN \"{TaskName}\" /XML \"{file}\" /F");
-            File.Delete(file);
-            Log.Info(result.Code == 0
-                ? "Sign-in scheduled task created"
-                : $"Scheduled task not created (code {result.Code}): {result.Output.Trim()}");
+            var file = Path.Combine(Path.GetTempPath(), "macdock-task.xml");
+            try
+            {
+                File.WriteAllText(file, xml, System.Text.Encoding.Unicode);
+                var result = RunSchtasks($"/Create /TN \"{TaskName}\" /XML \"{file}\" /F");
+                Log.Info(result.Code == 0
+                    ? "Sign-in scheduled task created"
+                    : $"Scheduled task not created (code {result.Code}): {result.Output.Trim()}");
+            }
+            finally
+            {
+                try { File.Delete(file); }
+                catch (Exception ex) { Log.Error(ex, "Removing the scheduled-task XML"); }
+            }
         }
         catch (Exception ex)
         {
@@ -222,9 +255,17 @@ internal static class AutoStart
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        using var process = System.Diagnostics.Process.Start(psi)!;
-        string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
-        process.WaitForExit(15_000);
-        return (process.ExitCode, output);
+        using var process = System.Diagnostics.Process.Start(psi);
+        if (process is null) return (-1, "schtasks did not start");
+        // 必须并发读两个管道：/Query /XML 的输出可能超过管道缓冲区，先 WaitForExit 会把它卡死。
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(15_000))
+        {
+            try { process.Kill(entireProcessTree: true); }
+            catch (Exception ex) { Log.Error(ex, "Killing a stuck schtasks"); }
+            return (-1, "schtasks did not exit within 15s");
+        }
+        return (process.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult());
     }
 }
