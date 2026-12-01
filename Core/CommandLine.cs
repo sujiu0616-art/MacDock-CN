@@ -81,34 +81,24 @@ internal static class CommandLine
     /// <summary>把路径加进 Dock 固定项并广播重载。启动台的右键菜单也走这里。</summary>
     public static int AddToDock(IEnumerable<string> paths)
     {
+        // 打包应用（Store / MSIX）给进来的是裸 AUMID 或 WindowsApps 里的 exe，统一换成
+        // shell:AppsFolder\<AUMID>；只有 shell 认得的解析名才启动得起来（直接跑包内 exe 会失败）。
         var targets = paths
-            .Select(p => p.Trim().Trim('"'))
-            .Where(p => p.Length > 0 && (File.Exists(p) || Directory.Exists(p)))
+            .Select(ShellItems.NormalizeAppTarget)
+            .Where(ShellItems.IsAppTarget)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         if (targets.Count == 0) return 2;
 
-        var config = DockConfig.LoadOrCreate();
-        int added = 0;
-        foreach (var target in targets)
-        {
-            if (config.Items.Any(i => string.Equals(i.Target, target, StringComparison.OrdinalIgnoreCase))) continue;
-            config.Items.Add(new DockItemConfig { Name = DisplayName(target), Target = target });
-            added++;
-        }
+        int added = PinnedEntries.Pin(targets);
         if (added == 0) return 0;   // 已经在里面：不算失败，只是没事可做
 
-        config.Save();
-        Broadcast(ReloadMessageName);
         Print($"added {added} item(s) to the dock");
         return 0;
     }
 
-    /// <summary>File name without extension; a folder keeps its own name.</summary>
-    static string DisplayName(string target)
-    {
-        var name = Path.GetFileNameWithoutExtension(target);
-        return string.IsNullOrWhiteSpace(name) ? Path.GetFileName(target) : name;
-    }
+    /// <summary>写完配置后让运行中的 Dock 重读（配置也可能是 <c>--launchpad</c> 那个进程写的）。</summary>
+    internal static void RequestReload() => Broadcast(ReloadMessageName);
 
     /// <summary>Post a registered message to the dock window so it reloads the config from disk.</summary>
     static void Broadcast(string messageName)

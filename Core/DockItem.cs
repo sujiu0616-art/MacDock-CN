@@ -15,7 +15,12 @@ internal sealed class DockItem
     }
 
     /// <summary>A pinned item from the configuration.</summary>
-    public DockItem(DockItemConfig config)
+    /// <param name="config">配置里的那一项。</param>
+    /// <param name="app">
+    /// 这条应用的设置（<see cref="DockConfig.AppOverrides"/>）：图标、登录时启动、以管理员运行。
+    /// 它优先于固定项自己的旧字段 —— 启动台里设的值只进这里，不动固定项，但两边都按它生效。
+    /// </param>
+    public DockItem(DockItemConfig config, AppOverride? app = null)
     {
         Kind = DockItemKind.App;
         Pinned = true;
@@ -30,9 +35,14 @@ internal sealed class DockItem
         }
         var expanded = Environment.ExpandEnvironmentVariables(config.Target);
         IsFolder = Directory.Exists(expanded);
-        Icon = !string.IsNullOrWhiteSpace(config.IconPath)
-            ? Icons.FromFile(config.IconPath, config.IconStyle)
-            : Icons.For(config.Target, config.IconStyle);
+        var style = app?.IconStyle ?? config.IconStyle;
+        var iconPath = app?.IconPath ?? config.IconPath;
+        Icon = !string.IsNullOrWhiteSpace(iconPath)
+            ? Icons.FromFile(iconPath, style)
+            : Icons.For(config.Target, style);
+        // 应用级偏好优先，其次固定项的旧字段：这样"登录时启动 / 以管理员运行"不再依赖是否固定在 Dock 里
+        RunAsAdmin = app?.RunAsAdmin ?? config.RunAsAdmin;
+        OpenAtStart = app?.OpenAtStart ?? config.OpenAtStart;
         Identity = IsFolder ? AppIdentity.None : AppIdentity.FromTarget(config.Target); // a folder owns no windows
         if (IsFolder && string.IsNullOrWhiteSpace(config.Name))
         {
@@ -89,6 +99,10 @@ internal sealed class DockItem
     public bool IsFolder { get; }
     /// <summary>The Recycle Bin.</summary>
     public bool IsTrash { get; }
+    /// <summary>点它时以管理员身份启动（应用级设置优先，见构造函数的 <c>app</c> 参数）。</summary>
+    public bool RunAsAdmin { get; }
+    /// <summary>登录时（MacDock 自启动）把这个应用拉起来，跟它是否固定在 Dock 里无关。</summary>
+    public bool OpenAtStart { get; }
     public DockItemConfig Config { get; }
     public AppIdentity Identity { get; }
     public string Name => Config.Name;

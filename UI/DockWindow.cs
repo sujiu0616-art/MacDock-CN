@@ -235,7 +235,8 @@ internal sealed class DockWindow : Window
         // Under the icons (added first): a magnified icon reaches above the plate and must not be crossed by the rim.
         _canvas.Children.Add(_hitArea);
         _canvas.Children.Add(_label);
-        foreach (var itemConfig in config.Items) _pinned.Add(new DockItem(itemConfig));
+        foreach (var itemConfig in config.Items)
+            _pinned.Add(new DockItem(itemConfig, config.AppOverrideFor(itemConfig.Target)));
         foreach (var folderConfig in config.Folders) _folders.Add(new DockItem(folderConfig));
         // 回收站左侧那条线是"文件夹分隔符"：有文件夹时才该出现。
         // 原来是写死 Presence = 1，哪怕一个文件夹都没有，回收站左边也永远挂着一根白线。
@@ -820,7 +821,8 @@ internal sealed class DockWindow : Window
             _config = config;
             _pinned.Clear();
             _running.Clear();
-            foreach (var itemConfig in config.Items) _pinned.Add(new DockItem(itemConfig));
+            foreach (var itemConfig in config.Items)
+                _pinned.Add(new DockItem(itemConfig, config.AppOverrideFor(itemConfig.Target)));
             SyncWindows();
             // 关键：不重建视图的话，改完图标样式（SetIconStyle / PickIcon）界面上什么都看不到 ——
             // 旧视图还指着旧 DockItem 的旧 ImageSource（用户："没有实际效果"）。
@@ -1778,14 +1780,38 @@ internal sealed class DockWindow : Window
 
     const string ShellIdListFormat = "Shell IDList Array";
 
-    static List<string> DroppedPaths(IDataObject data)
+    // 拖动过程中每帧都会问一次"拖进来的到底是什么"。打包应用那一支要过 shell 查询（COM + 注册表），
+    // 按拖拽数据对象缓存结果，别每移动一像素就重算一遍。
+    IDataObject? _dragSource;
+    List<string> _dragPaths = [];
+
+    /// <summary>拖进来的条目（带一次拖拽内的缓存）。</summary>
+    List<string> DroppedPaths(IDataObject data)
+    {
+        if (ReferenceEquals(data, _dragSource)) return _dragPaths;
+        _dragSource = data;
+        _dragPaths = ScanDroppedPaths(data);
+        return _dragPaths;
+    }
+
+    /// <summary>
+    /// 文件 / 文件夹 / 快捷方式按路径；打包应用（从开始菜单拖 ChatGPT 这种）Shell 给的是一串裸 AUMID
+    /// （<c>OpenAI.Codex_xxx!App</c>），要换成 <c>shell:AppsFolder\…</c> 才存得进去、启动得了。
+    /// </summary>
+    static List<string> ScanDroppedPaths(IDataObject data)
     {
         if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] files)
             return files.Where(f => Directory.Exists(f)
-                                    || DroppableExtensions.Contains(System.IO.Path.GetExtension(f), StringComparer.OrdinalIgnoreCase)).ToList();
-        // This PC, Control Panel, Network…: shell items with no file path, only an ID list.
+                                    || DroppableExtensions.Contains(System.IO.Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
+                        .Select(ShellItems.NormalizeAppTarget)
+                        .Where(ShellItems.IsAppTarget)
+                        .ToList();
+        // This PC、控制面板、开始菜单里的打包应用：没有文件路径，只有一份 ID list。
         if (data.GetDataPresent(ShellIdListFormat) && data.GetData(ShellIdListFormat) is MemoryStream stream)
-            return ShellItems.FromIdListArray(stream.ToArray()).Where(ShellItems.IsVirtual).ToList();
+            return ShellItems.FromIdListArray(stream.ToArray())
+                             .Select(ShellItems.NormalizeAppTarget)
+                             .Where(p => ShellItems.IsVirtual(p) || ShellItems.IsAppTarget(p))
+                             .ToList();
         return [];
     }
 
@@ -2007,7 +2033,7 @@ internal sealed class DockWindow : Window
         // "默认以管理员启动"：开了就一律走提权路径（UAC 确认框由系统弹）
         // 点开时就跳一下（macOS 的启动弹跳）。genie 动画删掉之后，这里是唯一的"点开反馈"。
         if (!item.IsStart && !item.IsTrash && !item.IsFolder) StartBounce(item, BounceKind.Launch);
-        if (item.Config.RunAsAdmin && Launcher.CanRunAsAdmin(item))
+        if (item.RunAsAdmin && Launcher.CanRunAsAdmin(item))
         {
             SetForegroundWindow(_hwnd);
             Launcher.LaunchAsAdmin(item, _hwnd);
@@ -2023,9 +2049,11 @@ internal sealed class DockWindow : Window
     /// <summary>改单个图标的处理方式，立刻重载。</summary>
     void SetIconStyle(DockItem item, string? style)
     {
+        // 先清掉启动台那边设过的覆盖：Dock 里的改动写固定项本身，两边都"最后一次改动生效"
+        _config.RemoveAppOverride(item.Target);
         item.Config.IconStyle = style;
         _config.Save();
-        Icons.Invalidate();
+        Icons.Forget(item.Target);
         ReloadPinned();
         Log.Info($"IconStyle: {item.Name} -> {style ?? "default"}");
     }
@@ -2039,9 +2067,10 @@ internal sealed class DockWindow : Window
         };
         if (dlg.ShowDialog(this) != true) return;
 
+        _config.RemoveAppOverride(item.Target);
         item.Config.IconPath = dlg.FileName;
         _config.Save();
-        Icons.Invalidate();
+        Icons.Forget(item.Target);
         ReloadPinned();
         Log.Info($"Icon: {item.Name} -> {dlg.FileName}");
     }
@@ -2098,33 +2127,43 @@ internal sealed class DockWindow : Window
             }
             if (item.Pinned)
             {
-                bool atStart = item.Config.OpenAtStart;
+                // 这两项已经是应用级设置：读的值要把应用设置算进来，写的时候以 Dock 为准
+                // （清掉应用设置里那份，落到固定项自己的字段上，语义是"最后一次改动生效"）
+                bool atStart = item.OpenAtStart;
+                bool admin = item.RunAsAdmin;
                 options.Add(Loc.T("Run as Administrator"), () =>
-            {
-                bool next = !item.Config.RunAsAdmin;
-                item.Config.RunAsAdmin = next;
-                _config.Save();
-                Log.Info($"Run as Administrator: {item.Name} = {next}");
-            }, item.Config.RunAsAdmin, true);
-            options.Add(Loc.T("Open at Login"), () =>
                 {
+                    bool next = !admin;
+                    _config.RemoveAppOverride(item.Target);
+                    item.Config.RunAsAdmin = next;
+                    _config.Save();
+                    Log.Info($"Run as Administrator: {item.Name} = {next}");
+                }, admin, true);
+                options.Add(Loc.T("Open at Login"), () =>
+                {
+                    _config.RemoveAppOverride(item.Target);
                     item.Config.OpenAtStart = !atStart;
                     _config.Save();
+                    Log.Info($"Open at Login: {item.Name} = {!atStart}");
                 }, isChecked: atStart);
             }
-            options.Add("选择图标…", () => PickIcon(item));            if (!string.IsNullOrWhiteSpace(item.Config.IconPath))
+            options.Add("选择图标…", () => PickIcon(item));
+            if (!string.IsNullOrWhiteSpace(item.Config.IconPath)
+                || !string.IsNullOrWhiteSpace(_config.AppOverrideFor(item.Target)?.IconPath))
                 options.Add("恢复默认图标", () =>
                 {
+                    _config.RemoveAppOverride(item.Target);
                     item.Config.IconPath = null;
                     _config.Save();
-                    Icons.Invalidate();
+                    Icons.Forget(item.Target);
                     ReloadPinned();
                 });
 
             // 图标样式逐项指定：默认按"6 个异形套白底、其余吸色"的规则，
             // 个别图标可以单独改成白底/吸色/保持原样。
             var styleMenu = options.AddSubmenu("图标样式");
-            string? current = item.Config.IconStyle?.Trim().ToLowerInvariant();
+            // 当前值要算上启动台的覆盖（那边设的样式在这里也得打勾），否则两个地方显示不一致
+            string? current = (_config.AppOverrideFor(item.Target)?.IconStyle ?? item.Config.IconStyle)?.Trim().ToLowerInvariant();
             styleMenu.Add("跟随默认", () => SetIconStyle(item, null),
                 isChecked: string.IsNullOrEmpty(current) || current == "auto");
             styleMenu.Add("白色底板", () => SetIconStyle(item, "white"), isChecked: current == "white");
@@ -2340,11 +2379,27 @@ internal sealed class DockWindow : Window
         EnsureAnimating();
     }
 
-    /// <summary>Launches, once, the pinned apps marked "Open at start" (only when MacDock itself was started at sign-in).</summary>
+    /// <summary>
+    /// Launches, once, the apps marked "Open at Login" (only when MacDock itself was started at sign-in).
+    ///
+    /// 这项设置是应用级的（<see cref="DockConfig.AppOverrides"/>），所以**没固定进 Dock 的应用也照样拉起**；
+    /// 固定项里的旧字段（<see cref="DockItemConfig.OpenAtStart"/>）继续生效，行为不变。
+    /// </summary>
     void LaunchOpenAtStartItems()
     {
-        foreach (var item in _pinned.Where(p => p.Config.OpenAtStart && !p.IsStart && !p.IsRunning).ToList())
+        foreach (var item in _pinned.Where(p => p.OpenAtStart && !p.IsStart && !p.IsRunning).ToList())
             Launch(item);
+
+        // 只写在应用设置里、没固定的那些：按配置直接起一次。
+        // 用 ReferenceEquals 判断"这一条是不是已经被某个固定项处理过"——两边查的是同一份列表、同一套匹配规则。
+        foreach (var app in _config.AppOverrides.Where(a => a.OpenAtStart == true))
+        {
+            if (_config.Items.Any(i => ReferenceEquals(_config.AppOverrideFor(i.Target), app))) continue;
+            var item = new DockItem(new DockItemConfig { Name = PinnedEntries.DisplayName(app.Target), Target = app.Target }, app);
+            if (item.IsStart || item.IsTrash || item.IsFolder) continue;
+            Log.Info($"Open at Login: starting {item.Name} (not pinned)");
+            Launch(item);
+        }
     }
 
     /// <summary>Unpins a dock item. Still running, it drops after the separator like any other open app.</summary>
@@ -2367,7 +2422,9 @@ internal sealed class DockWindow : Window
     void Pin(DockItem item)
     {
         if (!_running.Remove(item)) return;
-        _pinned.Add(new DockItem(new DockItemConfig { Name = item.Name, Target = item.Target }));
+        // 启动台里可能已经给它设过图标（覆盖），固定后沿用同一套外观
+        _pinned.Add(new DockItem(new DockItemConfig { Name = item.Name, Target = item.Target },
+            _config.AppOverrideFor(item.Target)));
         CommitPinnedOrder();
         SyncWindows();
     }
@@ -2401,6 +2458,8 @@ internal sealed class DockWindow : Window
             AutoStart.Set(!autoStart);
         }, isChecked: autoStart);
         menu.AddSeparator();
+        // 打包应用（Store / MSIX）没有能右键的 exe，只能从启动台挑：列表里有全部应用，右键即可加入。
+        menu.Add("添加应用到拓展坞…", () => LaunchpadWindow.Open());
         menu.Add("添加网页应用…", () => PromptAddWebApp());
         menu.Add(Loc.T("Quit {0}", AppInfo.Name), () => Application.Current.Shutdown());
         return menu;

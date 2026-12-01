@@ -338,6 +338,10 @@ internal sealed class PopMenu : IDisposable
         if (Open.Count == 0) MenuWatchdog.StopIfIdle();
         if (!_window.IsVisible) return;
         _watch.Stop();
+        // 分层窗口直接 Hide() 之后，DWM 会留着上一帧（用户看到的是"菜单和它那圈阴影一起挂在屏幕上"）。
+        // 先把淡入动画摘掉、透明度打到 0，让这一帧本身就是空的，再隐藏。
+        _window.BeginAnimation(UIElement.OpacityProperty, null);
+        _window.Opacity = 0;
         _window.Hide();
         Closed?.Invoke();
         _ = wasOpen;
@@ -395,7 +399,9 @@ internal sealed class PopMenu : IDisposable
             }
             else if (_pointerWasInside)
             {
-                if (++_outsideTicks >= 3)
+                // 2 拍（≈80 ms）：指针确实离开整棵菜单树了。原来 3 拍，用户嫌"菜单消失不及时"
+                // （子菜单那一路仍保留 4 拍，斜着挪进子菜单不能被误关）。
+                if (++_outsideTicks >= 2)
                 {
                     _outsideTicks = 0;
                     Log.Info($"PopMenu: pointer left the menu tree ({DescribeTree()})");

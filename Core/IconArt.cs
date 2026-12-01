@@ -113,6 +113,9 @@ internal static class IconArt
                                         //   留白不能给 1.0：星自己的画布只留 6/128（4.7%），铺满后两个尖端正好
                                         //   顶到 squircle 左右中线，看着就是"白边只有一线"（用户："留白太少"）。
                                         //   用默认 85% 后星占白板 77%，四边约 11.8%，和其余白底图标同一档。
+        ["openai"] = White(),           // ChatGPT 桌面版（Store / MSIX：shell:AppsFolder\OpenAI.Codex_…!App）：
+                                        //   图标是"透明底 + 黑色描边 logo"，吸色把透明区判成黑色 → 一整块黑方块
+                                        //   （实测 --icon-preview 出来就是纯黑圆角块，logo 完全看不见）。
 
         // ── 彩色/深色底板 ──
         ["aclos-launcher"] = new(ValorantBlack, 1.0, Trim: 0.12),

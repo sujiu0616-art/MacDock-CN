@@ -29,12 +29,44 @@ internal sealed record AppIdentity(string? Aumid, string? ExePath)
     /// <summary>Identity of a dock target: a Store app, a shortcut or an executable.</summary>
     public static AppIdentity FromTarget(string target)
     {
+        if (string.IsNullOrEmpty(target)) return None;
+        // 解析 .lnk 要两次 shell COM 调用，而调用方经常是"每条应用 × 每个配置项"地比 ——
+        // 启动台 83 条 × 22 个固定项 = 几千次，实测把图标加载拖到 6 秒。按 目标+文件时间 缓存一份。
+        var key = target + "\u001f" + Stamp(target);
+        if (Cache.TryGetValue(key, out var cached)) return cached;
+        var identity = Resolve(target);
+        Cache[key] = identity;
+        return identity;
+    }
+
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, AppIdentity> Cache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>文件的最后写入时间（快捷方式被改指向后会变）；不是文件就是 0。</summary>
+    static long Stamp(string target)
+    {
+        try
+        {
+            var path = Environment.ExpandEnvironmentVariables(target);
+            return File.Exists(path) ? File.GetLastWriteTimeUtc(path).Ticks : 0;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    static AppIdentity Resolve(string target)
+    {
         var t = Environment.ExpandEnvironmentVariables(target);
         if (t.StartsWith(ShellItems.AppsFolder, StringComparison.OrdinalIgnoreCase))
         {
-            var aumid = t[ShellItems.AppsFolder.Length..];
+            var aumid = NullIfEmpty(t[ShellItems.AppsFolder.Length..]);
             return new(aumid, NormalizePath(ShellItems.GetString(t, PKEY_Link_TargetParsingPath)));
         }
+        // 裸 AUMID（PackageFamilyName!App）：拖动打包应用时 shell 给的就是这串。
+        if (t.Contains('!') && !t.Contains('\\') && !t.Contains('/'))
+            return new(t, null);
         if (t.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
         {
             return new(ShellItems.GetString(t, PKEY_AppUserModel_ID),
@@ -95,7 +127,7 @@ internal sealed record AppIdentity(string? Aumid, string? ExePath)
             if (store.GetValue(ref key, out var pv) < 0) return null;
             try
             {
-                return pv.vt == VT_LPWSTR ? Marshal.PtrToStringUni(pv.p) : null;
+                return pv.vt == VT_LPWSTR ? NullIfEmpty(Marshal.PtrToStringUni(pv.p)) : null;
             }
             finally
             {
@@ -111,6 +143,12 @@ internal sealed record AppIdentity(string? Aumid, string? ExePath)
             if (store is not null) Marshal.ReleaseComObject(store);
         }
     }
+
+    /// <summary>
+    /// 空串和"没有"是一回事：窗口属性里 AUMID 常是空字符串，当真的话 <see cref="Matches"/> 会拿 "" 去比
+    /// 目标的 AUMID，永远不相等 —— ChatGPT 这类 Electron 打包应用因此认不到自己的固定图标。
+    /// </summary>
+    static string? NullIfEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
     static string? ProcessPath(uint pid)
     {
@@ -138,7 +176,7 @@ internal sealed record AppIdentity(string? Aumid, string? ExePath)
             GetApplicationUserModelId(h, ref length, null);
             if (length == 0) return null;
             var sb = new StringBuilder((int)length);
-            return GetApplicationUserModelId(h, ref length, sb) == 0 ? sb.ToString() : null;
+            return GetApplicationUserModelId(h, ref length, sb) == 0 ? NullIfEmpty(sb.ToString()) : null;
         }
         finally
         {

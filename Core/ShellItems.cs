@@ -64,15 +64,20 @@ internal static class ShellItems
         }
     }
 
-    /// <summary>Returns the item's icon at 256 px, trimmed and re-centred so every icon has the same visual weight.</summary>
-    public static BitmapSource? Icon(string parsingName)
+    /// <summary>
+    /// 取这个 shell 项的图标，裁边居中成统一视觉重量。
+    /// <paramref name="pixels"/> 不给就用全局的 <see cref="IconPixels"/>（Dock 按自己的显示尺寸设）；
+    /// 启动台要 128 px，传参数进来，别去改全局那个值（两个窗口会打架）。
+    /// </summary>
+    public static BitmapSource? Icon(string parsingName, int pixels = 0)
     {
+        int size = pixels > 0 ? pixels : IconPixels;
         // .exe 先直接从它自己的资源里抽大图标。走 shell 的 IShellItemImageFactory 时，个别程序
         // （实测 Xournal++）拿到的是**文件类型关联图标**（一张白纸），而不是它真正画的那个图标。
         if (parsingName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(parsingName))
         {
-            var fromResource = FromExeResource(parsingName, IconPixels);
-            if (fromResource is not null) return Normalize(fromResource, IconPixels);
+            var fromResource = FromExeResource(parsingName, size);
+            if (fromResource is not null) return Normalize(fromResource, size);
         }
 
         var item = Create(parsingName);
@@ -80,15 +85,15 @@ internal static class ShellItems
         try
         {
             if (item is not IShellItemImageFactory factory) return null;
-            var size = new SIZE { cx = IconPixels, cy = IconPixels };
-            if (factory.GetImage(size, SIIGBF_ICONONLY, out var hbm) < 0 || hbm == IntPtr.Zero)
+            var requested = new SIZE { cx = size, cy = size };
+            if (factory.GetImage(requested, SIIGBF_ICONONLY, out var hbm) < 0 || hbm == IntPtr.Zero)
             {
-                if (factory.GetImage(size, SIIGBF_RESIZETOFIT, out hbm) < 0 || hbm == IntPtr.Zero) return null;
+                if (factory.GetImage(requested, SIIGBF_RESIZETOFIT, out hbm) < 0 || hbm == IntPtr.Zero) return null;
             }
             try
             {
                 var raw = FromHBitmap(hbm);
-                return raw is null ? null : Normalize(raw, IconPixels);
+                return raw is null ? null : Normalize(raw, size);
             }
             finally
             {
@@ -193,6 +198,116 @@ internal static class ShellItems
 
     /// <summary>A shell item without a file path, such as This PC (<c>::{20D04FE0-…}</c>).</summary>
     public static bool IsVirtual(string target) => target.StartsWith("::", StringComparison.Ordinal);
+
+    /// <summary>
+    /// 能不能作为一个 Dock / 启动台条目：磁盘上的文件、文件夹，或者 shell 解析得出来的命名空间项
+    /// （<c>shell:AppsFolder\&lt;AUMID&gt;</c>、<c>::{CLSID}</c>）。打包应用（Store / MSIX）只有后一条路。
+    /// </summary>
+    public static bool IsAppTarget(string? target)
+    {
+        if (string.IsNullOrWhiteSpace(target)) return false;
+        if (File.Exists(target) || Directory.Exists(target)) return true;
+        return (target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) || IsVirtual(target)) && Exists(target);
+    }
+
+    /// <summary>
+    /// 把用户/拖放/命令行给的东西统一成能存进配置的解析名。
+    ///
+    /// 三种来源会被改写成 <c>shell:AppsFolder\&lt;AUMID&gt;</c>：
+    ///   1. 裸 AUMID（<c>OpenAI.Codex_xxx!App</c>）—— 从开始菜单把打包应用拖出来，shell 给的就是这串；
+    ///   2. WindowsApps 里的 exe（从任务管理器「打开文件所在位置」拖过来）—— 直接 CreateProcess 跑打包应用会失败，
+    ///      必须经包身份启动，所以按目录名反出 PackageFamilyName 换回 AUMID；
+    ///   3. 本来就是 shell: 的，原样返回。
+    /// 认不出来的一律原样返回，交给 <see cref="IsAppTarget"/> 判定。
+    /// </summary>
+    public static string NormalizeAppTarget(string? target)
+    {
+        var text = (target ?? "").Trim().Trim('"');
+        if (text.Length == 0) return text;
+        if (text.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)) return text;
+        if (IsBareAumid(text)) return AppsFolder + text;
+        if (text.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase)
+            && AumidFromPackageFolder(text) is { } fromFolder)
+            return AppsFolder + fromFolder;
+        return text;
+    }
+
+    /// <summary><c>PackageFamilyName!AppId</c>：没有路径分隔符，中间一个感叹号。</summary>
+    static bool IsBareAumid(string text) =>
+        text.Contains('!') && !text.Contains('\\') && !text.Contains('/') && !File.Exists(text);
+
+    /// <summary>
+    /// <c>C:\Program Files\WindowsApps\&lt;Name_Version_Arch__PublisherId&gt;\…</c> →
+    /// <c>Name_PublisherId!App</c>（目录名的第一段 + 最后一段拼出 PackageFamilyName）。
+    /// 拼出来的 AUMID 要先在 AppsFolder 里验一下，避免猜错。
+    /// </summary>
+    static string? AumidFromPackageFolder(string path)
+    {
+        var parts = path.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        int at = Array.FindIndex(parts, p => p.Equals("WindowsApps", StringComparison.OrdinalIgnoreCase));
+        if (at < 0 || at + 1 >= parts.Length) return null;
+        var folder = parts[at + 1];
+        var segments = folder.Split('_', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length < 2) return null;
+        var aumid = segments[0] + "_" + segments[^1] + "!App";
+        return Exists(AppsFolder + aumid) ? aumid : null;
+    }
+
+    /// <summary>
+    /// 列出 <c>shell:AppsFolder</c> 里的应用（打包应用的唯一出处：它们在开始菜单目录里没有 .lnk）。
+    /// 用一次 Shell.Application 晚绑定 —— 和 <see cref="LaunchpadModel.ShortcutTargets"/> 同一套做法，
+    /// 不值得为 200 来条枚举再写一个 IShellItem 的 COM 声明。调用方在后台线程跑。
+    /// </summary>
+    public static List<(string Name, string Aumid)> AppsFolderApps()
+    {
+        var result = new List<(string, string)>();
+        object? shell = null, folder = null, items = null;
+        try
+        {
+            var type = Type.GetTypeFromProgID("Shell.Application");
+            if (type is null) return result;
+            shell = Activator.CreateInstance(type);
+            folder = type.InvokeMember("Namespace", System.Reflection.BindingFlags.InvokeMethod, null, shell, ["shell:AppsFolder"]);
+            if (folder is null) return result;
+            items = folder.GetType().InvokeMember("Items", System.Reflection.BindingFlags.InvokeMethod, null, folder, null);
+            if (items is null) return result;
+
+            var itemsType = items.GetType();
+            int count = Convert.ToInt32(itemsType.InvokeMember("Count", System.Reflection.BindingFlags.GetProperty, null, items, null));
+            for (int i = 0; i < count; i++)
+            {
+                object? item = null;
+                try
+                {
+                    item = itemsType.InvokeMember("Item", System.Reflection.BindingFlags.InvokeMethod, null, items, [i]);
+                    if (item is null) continue;
+                    var name = item.GetType().InvokeMember("Name", System.Reflection.BindingFlags.GetProperty, null, item, null) as string;
+                    var aumid = item.GetType().InvokeMember("Path", System.Reflection.BindingFlags.GetProperty, null, item, null) as string;
+                    if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(aumid))
+                        result.Add((name.Trim(), aumid.Trim()));
+                }
+                catch (Exception ex)
+                {
+                    Log.Info($"AppsFolder item {i} skipped: {ex.Message}");
+                }
+                finally
+                {
+                    if (item is not null && Marshal.IsComObject(item)) Marshal.ReleaseComObject(item);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Listing shell:AppsFolder");
+        }
+        finally
+        {
+            if (items is not null && Marshal.IsComObject(items)) Marshal.FinalReleaseComObject(items);
+            if (folder is not null && Marshal.IsComObject(folder)) Marshal.FinalReleaseComObject(folder);
+            if (shell is not null && Marshal.IsComObject(shell)) Marshal.FinalReleaseComObject(shell);
+        }
+        return result;
+    }
 
     static IShellItem? Create(string parsingName)
     {

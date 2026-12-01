@@ -93,6 +93,29 @@ internal sealed class DockSettings
     }
 }
 
+/// <summary>
+/// 逐应用的设置：图标（样式 / 自定义文件）、登录时启动、以管理员身份运行。
+///
+/// 这些是**应用自己的属性**，跟在不在 Dock 里无关 —— 启动台里给"画图"设个白底，
+/// 不该顺手把它固定进 Dock（用户："不是改变图标之后就必须保留在拓展坞"），
+/// 也不该因为没固定就用不了"登录时启动"。
+/// 可空的三项表示"没设过"：没设就回落到固定项里的旧字段，再没有就是默认。
+/// </summary>
+internal sealed class AppOverride
+{
+    /// <summary>应用的解析名：exe 路径、.lnk 路径或 <c>shell:AppsFolder\&lt;AUMID&gt;</c>。</summary>
+    public string Target { get; set; } = "";
+    public string? IconStyle { get; set; }
+    public string? IconPath { get; set; }
+    public bool? OpenAtStart { get; set; }
+    public bool? RunAsAdmin { get; set; }
+
+    /// <summary>什么都不设的条目没有意义，写盘前会被清掉。</summary>
+    public bool IsEmpty =>
+        string.IsNullOrWhiteSpace(IconStyle) && string.IsNullOrWhiteSpace(IconPath)
+        && OpenAtStart is null && RunAsAdmin is null;
+}
+
 internal sealed class DockItemConfig
 {
     public string Name { get; set; } = "";
@@ -101,10 +124,10 @@ internal sealed class DockItemConfig
     public string Target { get; set; } = "";
     public string? Arguments { get; set; }
 
-    /// <summary>Launch the app when MacDock starts at sign-in ("Open at Login").</summary>
+    /// <summary>旧版字段（登录时启动）。新改动一律写 <see cref="DockConfig.AppOverrides"/>，这里只为兼容已有配置。</summary>
     public bool OpenAtStart { get; set; }
 
-    /// <summary>点这个项时始终以管理员身份启动（UAC 会弹一次确认）。</summary>
+    /// <summary>旧版字段（以管理员身份运行）。同上。</summary>
     public bool RunAsAdmin { get; set; }
 
     /// <summary>
@@ -133,8 +156,28 @@ internal sealed class DockConfig
     public DockSettings Settings { get; set; } = new();
     public List<DockItemConfig> Items { get; set; } = [];
 
+    /// <summary>
+    /// 逐应用的设置（图标样式、自定义图标、登录时启动、以管理员运行），和"在不在 Dock 里"无关。
+    ///
+    /// 放在这里而不是写进 <see cref="Items"/>：启动台里改一项不该顺手把这个应用固定进 Dock
+    /// （用户："不是改变图标之后就必须保留在拓展坞"）。渲染/启动时优先于 <see cref="Items"/> 里的同名字段，
+    /// 所以启动台和 Dock 上同一个应用永远一致，菜单里也不用区分"固定没固定"。
+    /// </summary>
+    public List<AppOverride> AppOverrides { get; set; } = [];
+
     /// <summary>Folders shown as stacks, between the running apps and the Recycle Bin.</summary>
     public List<DockItemConfig> Folders { get; set; } = [new DockItemConfig { Target = KnownFolders.Downloads }];
+
+    /// <summary>这条应用的设置（没有就是 null）。判据和固定项一致：目标字符串或应用身份相同。</summary>
+    public AppOverride? AppOverrideFor(string target) =>
+        AppOverrides.FirstOrDefault(o => SameTarget(o.Target, target));
+
+    /// <summary>删掉这条应用的设置（在 Dock 里改时用：那边的改动写固定项本身，别被旧设置盖住）。</summary>
+    public int RemoveAppOverride(string target) => AppOverrides.RemoveAll(o => SameTarget(o.Target, target));
+
+    static bool SameTarget(string pinned, string target) =>
+        string.Equals(pinned, target, StringComparison.OrdinalIgnoreCase)
+        || AppIdentity.FromTarget(pinned).Matches(AppIdentity.FromTarget(target));
 
     /// <summary>当前生效的安全模式（由 Dock 启动时写入，WindowActions 等无实例的地方读它）。</summary>
     public static bool SafeMode { get; set; }
@@ -189,6 +232,7 @@ internal sealed class DockConfig
                     loaded.Settings.GameApps ??= [];
                     loaded.Items ??= [];
                     loaded.Folders ??= [];
+                    loaded.AppOverrides ??= [];
                     loaded.Settings.Clamp();
                     if (loaded.Migrate()) loaded.Save();
                     return loaded;

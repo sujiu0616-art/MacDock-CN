@@ -681,6 +681,19 @@ internal sealed class LaunchpadWindow : Window
         UpdateSelection();
     }
 
+    /// <summary>
+    /// 取消高亮：右键那一下会把这一格标成"选中"当菜单上下文，而菜单是独立的分层窗口 ——
+    /// 它盖在格子上时启动台收不到 MouseLeave，悬停底色也会留着。菜单一关就把两个都清掉，
+    /// 否则屏幕上留下那块灰底（用户："阴影还是有问题"，2026-12-01）。
+    /// </summary>
+    void ClearHighlight()
+    {
+        if (_selected < 0 && _hoverSlot < 0) return;
+        _selected = -1;
+        _hoverSlot = -1;
+        UpdateSelection();
+    }
+
     void Launch(LaunchpadEntry entry)
     {
         if (_closing) return;
@@ -688,24 +701,135 @@ internal sealed class LaunchpadWindow : Window
         Close(); // 启动后自动收起，和 mac 一样
     }
 
+    /// <summary>
+    /// 启动台里右键一个应用。
+    ///
+    /// 两件事分开：**在不在 Dock 里**（「在程序坞中保留」/「添加到拓展坞」）和**应用自己的设置**
+    /// （图标样式、选择图标、登录时启动、以管理员运行，都存在 <see cref="DockConfig.AppOverrides"/>）。
+    /// 改这些不会把应用固定进 Dock（用户："不是改变图标之后就必须保留在拓展坞"）；
+    /// 渲染和启动时应用设置优先，所以启动台和 Dock 上同一个应用一致，也不用区分固定没固定。
+    /// </summary>
     void ShowMenu(LaunchpadEntry entry)
     {
         // 统一的 macOS 风格弹窗（原来是 WPF ContextMenu，白底直角，和启动台完全不搭）
         var menu = new PopMenu();
         menu.Add(Loc.T("Open"), () => Launch(entry));
-        menu.Add("添加到拓展坞", () =>
+
+        var config = DockConfig.LoadOrCreate();
+        var pinned = PinnedEntries.Find(config, entry.Shortcut);
+        var app = config.AppOverrideFor(entry.Shortcut);
+        var options = menu.AddSubmenu(Loc.T("Options"));
+
+        // 在不在 Dock 里：只有这一条管
+        options.Add(Loc.T("Keep in Dock"), () =>
         {
-            CommandLine.AddToDock(new[] { entry.Shortcut });
+            if (pinned is null) PinnedEntries.Pin([entry.Shortcut]);
+            else PinnedEntries.Unpin(entry.Shortcut);
+            RefreshIcon(entry);
+        }, isChecked: pinned is not null);
+
+        // 应用级的两个开关：跟固定没固定无关
+        bool atStart = app?.OpenAtStart ?? pinned?.OpenAtStart ?? false;
+        options.Add(Loc.T("Open at Login"), () =>
+            AppOverrides.SetOpenAtStart(entry.Shortcut, !atStart), isChecked: atStart);
+        bool admin = app?.RunAsAdmin ?? pinned?.RunAsAdmin ?? false;
+        options.Add(Loc.T("Run as Administrator"), () =>
+            AppOverrides.SetRunAsAdmin(entry.Shortcut, !admin),
+            isChecked: admin, enabled: CanRunAsAdmin(entry));
+
+        // 图标：也只写应用设置，只影响外观，不往 Dock 里塞条目
+        options.Add("选择图标…", () => PickIcon(entry));
+        if (!string.IsNullOrWhiteSpace(app?.IconPath ?? pinned?.IconPath))
+            options.Add("恢复默认图标", () => SetIcon(entry, () => AppOverrides.SetPath(entry.Shortcut, null)));
+        var style = options.AddSubmenu("图标样式");
+        string? current = (app?.IconStyle ?? pinned?.IconStyle)?.Trim().ToLowerInvariant();
+        style.Add("跟随默认", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, null)),
+            isChecked: string.IsNullOrEmpty(current) || current == "auto");
+        style.Add("白色底板", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "white")),
+            isChecked: current == "white");
+        style.Add("吸色填满", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "fill")),
+            isChecked: current == "fill");
+        style.Add("保持原样", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "raw")),
+            isChecked: current == "raw");
+
+        // 已经在 Dock 里就不再重复给"添加"入口（同一条加两次没有意义）
+        if (pinned is null) menu.Add("添加到拓展坞", () =>
+        {
+            PinnedEntries.Pin([entry.Shortcut]);
             FocusSearch();
         });
-        menu.Add(Loc.T("Show in File Explorer"), () => LaunchpadModel.Reveal(entry));
+        // 打包应用没有磁盘上的文件可选中，这一条对它没有意义
+        if (!entry.IsShellItem) menu.Add(Loc.T("Show in File Explorer"), () => LaunchpadModel.Reveal(entry));
+
         _menu = menu;
-        // 菜单关掉后键盘回到搜索框（窗口正在关时不要再 Activate 抢前台）
-        menu.Closed += () => { _menu = null; if (!_closing) FocusSearch(); };
+        // 菜单关掉后：高亮的灰底跟着走，键盘回到搜索框（窗口正在关时不要再 Activate 抢前台）
+        menu.Closed += () =>
+        {
+            _menu = null;
+            ClearHighlight();
+            if (!_closing) FocusSearch();
+        };
         if (GetCursorPos(out var p)) menu.Show(p.X, p.Y);
     }
 
+    /// <summary>
+    /// 这个应用能不能以管理员身份启动 —— 和 <see cref="Launcher.CanRunAsAdmin"/> 同一套判据：
+    /// 只有落到磁盘上的程序/快捷方式能走 runas，Store / MSIX 打包应用（shell:AppsFolder…）不行。
+    /// </summary>
+    static bool CanRunAsAdmin(LaunchpadEntry entry)
+    {
+        var target = Environment.ExpandEnvironmentVariables(entry.Target ?? entry.Shortcut);
+        return System.IO.File.Exists(target)
+               || entry.Shortcut.Contains("Microsoft.WindowsTerminal", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>改图标：先落配置，再把启动台自己的这一格重画（不重画的话菜单关掉后图标纹丝不动）。</summary>
+    void SetIcon(LaunchpadEntry entry, Action apply)
+    {
+        apply();
+        RefreshIcon(entry);
+    }
+
+    /// <summary>后台重解这一条的图标，解完在 UI 线程替换格子里的图。</summary>
+    void RefreshIcon(LaunchpadEntry entry)
+    {
+        var token = _cancel.Token;
+        // 留一条日志：用户报"点了图标没变"时，先看这行有没有出现
+        Log.Info($"Launchpad: refreshing the icon of {entry.Name}");
+        _ = Task.Run(() =>
+        {
+            LaunchpadModel.ReloadIcon(entry);   // 内部已 try/catch，失败只记日志
+            IconReady(entry, token);
+        });
+    }
+
+    /// <summary>给这条应用换个自定义图标文件（只改图标，不把它固定进 Dock）。</summary>
+    void PickIcon(LaunchpadEntry entry)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择图标",
+            Filter = "图标文件|*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.exe;*.dll|所有文件|*.*",
+            CheckFileExists = true,
+        };
+        if (dlg.ShowDialog() != true) return;
+        SetIcon(entry, () => AppOverrides.SetPath(entry.Shortcut, dlg.FileName));
+    }
+
     PopMenu? _menu;
+
+    /// <summary>
+    /// 启动台里点任何地方（空白处、别的图标、右键）都先收掉右键菜单。
+    ///
+    /// 菜单是独立的分层窗口，点启动台不会经过它 —— 以前只有守护线程发现"指针离开菜单树"（3 拍 ≈120 ms）
+    /// 才收，指针停在空白处时更像"点了没反应"（用户："右键菜单消失不及时"）。
+    /// 点菜单自己的条目时事件不会到这里，所以不会误关刚点的那一层。
+    /// </summary>
+    protected override void OnPreviewMouseDown(MouseButtonEventArgs e)
+    {
+        base.OnPreviewMouseDown(e);
+        if (_menu is not null) PopMenu.CloseAllOpen();
+    }
 
     // ───────────────────────── 输入 ─────────────────────────
 
@@ -801,6 +925,7 @@ internal sealed class LaunchpadWindow : Window
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 MaxWidth = CellWidth - 24,
                 MaxHeight = 48, // 两行 13 DIU 的正文，留出下伸部（不然 "Tools" 会被切掉半截）
+                VerticalAlignment = VerticalAlignment.Center,
             };
             TextOptions.SetTextFormattingMode(_label, TextFormattingMode.Display);
             // 不再给每个标签加 DropShadowEffect：28 个/页 × 软件光栅化，翻页时最贵的一笔。
@@ -812,6 +937,10 @@ internal sealed class LaunchpadWindow : Window
                 Padding = new Thickness(7, 2, 7, 3),
                 Margin = new Thickness(0, 7, 0, 0),
                 Background = Brushes.Transparent,
+                // 名字区固定成两行的高度：单行名字的格子如果只按自身高度居中，图标会被顶高一截
+                // （用户截图里 "LibreTV - 免费在线视频搜索与观看平台" 那一格比邻居高）。
+                // 定高之后所有格子的"图标 + 名字"总高一致，图标自然对齐在同一条线上。
+                MinHeight = 48,
             };
 
             var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
