@@ -200,6 +200,11 @@ internal static class CommandLine
             return ShellItems.Icon(explorer) is { } icon ? $"{icon.Width}x{icon.Height}" : throw new InvalidOperationException("no icon");
         });
         Check("taskbar", () => TaskbarState.FindExplorerTray() != IntPtr.Zero ? "Explorer taskbar found" : "no Explorer taskbar (service session)");
+        // 用户报"无窗口桌面上 Dock 不能常驻"时，先看这一行：桌面判定 + 是谁挡着（2026-12-13）
+        Check("desktop", () =>
+            WindowRules.DesktopHasAppWindow((uint)Environment.ProcessId, out var blocker)
+                ? $"an app window is open: {WindowRules.Describe(blocker)}"
+                : "windowless desktop (the dock locks itself open here)");
         Print(failures == 0 ? "passed" : $"{failures} failed");
         return failures == 0 ? 0 : 1;
     }

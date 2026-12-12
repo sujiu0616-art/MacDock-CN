@@ -20,12 +20,6 @@ internal sealed class TrackedWindow(IntPtr handle, AppIdentity identity)
 /// </summary>
 internal sealed class WindowTracker : IDisposable
 {
-    static readonly HashSet<string> IgnoredClasses =
-    [
-        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow",
-        "OleDdeWndClass", "MSCTFIME UI", "IME", "CiceroUIWndFrame",
-    ];
-
     readonly IntPtr _hwnd;
     readonly uint _shellHookMessage;
     readonly uint _ownPid = (uint)Environment.ProcessId;
@@ -267,27 +261,10 @@ internal sealed class WindowTracker : IDisposable
         if (changed) Changed?.Invoke();
     }
 
-    /// <summary>The taskbar's rules: visible, not cloaked, unowned, not a tool window — unless it opts in with WS_EX_APPWINDOW.</summary>
-    bool IsTaskbarWindow(IntPtr hwnd)
-    {
-        if (hwnd == _hwnd || !IsWindowVisible(hwnd)) return false;
-        GetWindowThreadProcessId(hwnd, out uint pid);
-        if (pid == _ownPid) return false;
-
-        long ex = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
-        bool appWindow = (ex & WS_EX_APPWINDOW) != 0;
-        if (!appWindow)
-        {
-            if (GetWindow(hwnd, GW_OWNER) != IntPtr.Zero) return false;
-            if ((ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0) return false;
-            if (GetWindowTextLength(hwnd) == 0) return false;
-        }
-        if (IsCloaked(hwnd)) return false;
-
-        // 0×0 的窗口不是"真窗口"：Electron 的 OleDdeWndClass（DDE Server Window）、Qt 的 QWindowIcon
-        // 之类都会命中；点它们什么都不会发生（用户感知就是"点了没反应/无响应"）。
-        // 实测 ZCode 因此被记成"有 2 个窗口"，第二次点图标切到那个 0×0 窗口 → 毫无反应。
-        if (GetWindowRect(hwnd, out var windowRect) && (windowRect.Width <= 0 || windowRect.Height <= 0)) return false;
-        return !IgnoredClasses.Contains(GetClassName(hwnd));
-    }
+    /// <summary>
+    /// The taskbar's rules: visible, not cloaked, unowned, not a tool window — unless it opts in with
+    /// WS_EX_APPWINDOW. 判据本体在 <see cref="WindowRules.IsAppWindow"/>（与"桌面上有没有窗口"共用一份）。
+    /// 这里 <c>requireNotMinimized: false</c>：最小化的窗口仍要留在 Dock 上，不能从列表里消失。
+    /// </summary>
+    bool IsTaskbarWindow(IntPtr hwnd) => WindowRules.IsAppWindow(hwnd, _ownPid, requireNotMinimized: false);
 }

@@ -185,6 +185,8 @@ internal sealed class DockWindow : Window
     bool _hideRequested;
     bool _everHovered;      // 鼠标真正碰过 Dock（区别于启动滑入动画）
     bool _lockOpen;         // 桌面上被手动呼出过 → 保持展开，直到出现窗口
+    bool _lockOpenLogged;   // 只为了在日志里留一条"桌面锁何时开/关、为什么"
+    bool _desktopProbeLogged;   // 启动后第一帧把"桌面判定"连同挡路的那个窗口记一行
     bool _animating;
     DispatcherTimer? _hideWatchdog;   // hideTarget 的驱动源在外部，渲染停了要有人补一脚
     double _lastTick;
@@ -1203,6 +1205,21 @@ internal sealed class DockWindow : Window
         // 不能因为 hold 结束就按普通规则收走（用户：点「刷新」菜单一关 Dock 就收了）。
         // 只在 Dock 本来就在屏上时上锁；已收起的不要因此弹出来。
         if (onDesktop && _systemUiOpen && _hide < 0.5) _lockOpen = true;
+
+        // 桌面锁只看得到结果看不出来路，出了问题只能靠猜（2026-12-13：挂件窗冒充应用窗口，锁一直不开）。
+        // 状态一变记一行，日志里能直接读出四个判据。
+        if (!_desktopProbeLogged)
+        {
+            _desktopProbeLogged = true;
+            Log.Info($"Desktop at startup: onDesktop={onDesktop}"
+                     + (onDesktop ? "" : $" blocker={WindowRules.Describe(_anyWindowHwnd)}"));
+        }
+        if (_lockOpen != _lockOpenLogged)
+        {
+            _lockOpenLogged = _lockOpen;
+            Log.Info($"Desktop lock: {(_lockOpen ? "on" : "off")} (onDesktop={onDesktop}, everHovered={_everHovered}, hideReq={_hideRequested})"
+                     + (onDesktop ? "" : $" blocker={WindowRules.Describe(_anyWindowHwnd)}"));
+        }
 
         // 口径（用户 2026-11-30）：任何应用窗口一打开，Dock 立即收起；鼠标还停在 Dock 上时先不动，
         // 否则会从光标底下抽走。例外只有任务栏托盘 / Win 键菜单 / 桌面空白处右键，由 _systemUiOpen 按住。
@@ -2941,43 +2958,21 @@ internal sealed class DockWindow : Window
 
     long _anyWindowAt;
     bool _anyWindowResult;
+    IntPtr _anyWindowHwnd;      // 上次判成"有应用窗口"的那个窗口（只给日志用，排查"为什么 Dock 不常驻"）
+    readonly uint _ownPid = (uint)Environment.ProcessId;
 
     /// <summary>
     /// 屏幕上是否存在"像应用窗口"的可见顶层窗口。
-    /// 排除 Shell 自身的窗口（桌面 / 任务栏 / 开始菜单宿主），paint 类窗口和无标题工具窗口。
-    /// 结果缓存 900ms：渲染帧里每帧都会问一次，靠缓存把 EnumWindows 压到最多约 1 次/秒。
+    /// 判据本体在 <see cref="WindowRules.DesktopHasAppWindow"/>（与 <see cref="WindowTracker"/> 共用同一套窗口规则），
+    /// 这里只剩一层 900ms 缓存：渲染帧里每帧都会问一次，靠缓存把 EnumWindows 压到最多约 1 次/秒。
     /// </summary>
     bool AnyVisibleAppWindow()
     {
         long now = Environment.TickCount64;
         if (now - _anyWindowAt < 900) return _anyWindowResult;
         _anyWindowAt = now;
-
-        bool found = false;
-        EnumWindows((hwnd, _) =>
-        {
-            if (hwnd == _hwnd || hwnd == _backdrop.Handle) return true;
-            if (!IsWindowVisible(hwnd)) return true;
-            if (IsIconic(hwnd)) return true;
-
-            string cls = GetClassName(hwnd);
-            // 外壳类统一走 OverlayApps。
-            if (OverlayApps.IsShellHostClass(cls)) return true;
-            // UWP 的 ApplicationFrameWindow 是**真实可见的应用窗口**（标题就是应用名，如"设置"），
-            // 不能像 shell 宿主一样跳过。以前和无标题窗口一起被排除，导致打开「设置」不算
-            // "有应用窗口" → 桌面锁不解除 → Dock 不收（2026-11-30 用户实测）。
-            // 只跳过 DWM 标记为 cloaked 的（已挂起 / 在别的虚拟桌面上）。
-            if (cls.Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase) && IsCloaked(hwnd)) return true;
-
-            // 无标题且不是工具窗口之外的东西：多半是隐形辅助窗口
-            if (GetWindowTextLength(hwnd) == 0) return true;
-
-            found = true;
-            return false;
-        }, IntPtr.Zero);
-
-        _anyWindowResult = found;
-        return found;
+        _anyWindowResult = WindowRules.DesktopHasAppWindow(_ownPid, out _anyWindowHwnd);
+        return _anyWindowResult;
     }
     /// <summary>系统 UI 消失后要连续确认这么久才真正解除"按住"，避免菜单收尾时状态抖动。</summary>
     long _systemUiOffSince;
