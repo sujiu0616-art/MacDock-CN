@@ -13,3 +13,4 @@ TestResults/
 # private working notes, not part of the public project
 ROADMAP.md
 CLAUDE.md
+.mimosa/
