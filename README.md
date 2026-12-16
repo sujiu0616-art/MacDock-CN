@@ -1,9 +1,5 @@
 # MacDock · macOS 风格 Dock（Windows 11）
 
-![Dock](docs/images/macdock-top.png)
-
-![整屏](docs/images/macdock-desktop.png)
-
 > **独立项目，不是任何项目的官方版本。**
 > 起点代码来自 [**lupanostefano/Gravitone**](https://github.com/lupanostefano/Gravitone)（MIT License，© 2026 Stefano Lupano），此后按自己的方向开发与维护。
 > 与上游作者无关；问题请提到本仓库，不要打扰上游。
@@ -36,14 +32,14 @@
 ### 音乐灵动岛（通用 SMTC）
 
 - 有播放器接入 Windows 系统媒体会话时，屏幕顶部居中显示一枚玻璃胶囊：封面 + 歌名 + 随专辑主色染色的律动条
-- 外观和 Dock 统一：与 Dock 的 `BackdropWindow` 共用 `GlassStyle`（同一套深浅色 tint、Squircle 连续圆角、1px 白 rim、三层阴影带），但直接画在音乐岛自己的**单窗** `GlassPlateVisual` 里，不再用两个分层窗口逐帧同步。内容底衬浅色 88% / 深色 80% 保证可读；封面按 Dock 图标的 22.5% 连续圆角裁切（不是 `Border.CornerRadius` 的圆弧，也不会露方形四角）
+- 外观和 Dock 统一：与 Dock 的 `BackdropWindow` 共用 `GlassStyle`（Squircle 连续圆角、1px 白 rim、三层阴影带），但直接画在音乐岛自己的**单窗** `GlassPlateVisual` 里。折中材质：Dock tint 浅 37% / 深 35%，岛内容底衬浅 66% / 深 65%，折算实际覆盖约 78% / 77%。封面按 Dock 图标的 22.5% 连续圆角裁切
 - 动画：物理弹簧 `Core/Spring.cs`（1/240s 固定子步，保留速度可中断）；开 `response 0.42 / damping 0.8`，关 `response 0.45 / damping 1.0`（对齐 Boring Notch 的 SwiftUI 弹簧）。封面与律动条是共享节点，在收起/展开几何间连续插值（`matchedGeometryEffect` 思路）；展开文字/进度/控件从 `scale 0.8`（顶部锚点）到 1 并淡入
-- 鼠标悬停约 140 ms（或点一下）弹性展开：专辑封面、歌名/歌手、进度条与时间（仅当播放器上报时间轴）、上一首 / 播放暂停 / 下一首（仅显示播放器声明支持的控制）
+- 普通顶部状态鼠标悬停约 140ms（或点一下）弹性展开：专辑封面、歌名/歌手、进度条与时间（仅当播放器上报时间轴）、上一首 / 播放暂停 / 下一首（仅显示播放器声明支持的控制）
 - 暂停后保留 2 分钟再隐藏；没有有效标题/会话时不建可见窗口；全屏应用、启动台、锁屏/睡眠时收起
-- 与 Dock 的位置约定：Dock 在顶部且自动隐藏时，Dock 被呼出的期间灵动岛暂时收起，两者不重叠；顶部 Dock 不自动隐藏时，灵动岛放在 Dock 玻璃板下方；Dock 在其它边时灵动岛独立在屏幕顶部
+- 与 Dock 的位置约定：顶部自动隐藏 Dock 与岛做垂直让位，X 始终居中；岛位于 Dock 玻璃板与放大图标下方 5.4 DIU（9 DIU 收紧40%），不左右移动。顶部 Dock 与岛同时可见时隐藏 Dock 悬停应用名。桌面无窗口、Dock 锁定时岛可在下方**点击**展开（悬停不展开，避免路过误触），离开300ms自动收起；应用窗口出现时 Dock 收回、岛取消下方展开并复位顶部。其它边独立顶部居中
 - 层级：创建时在 topmost 带最上层；每 120ms 心跳检查实际 z 序，**只有另一个可见、未最小化、未 cloaked 的置顶窗口确实压住当前胶囊**才无激活 `SetWindowPos(HWND_TOPMOST)` 重新置顶（前台变化时也立即检查；不会每帧盲抢焦点）
-- 显示条件（必须全部满足）：设置开启且当前会话有非空标题媒体；状态为播放中，或暂停/缓冲/停止后 2 分钟内；非全屏应用、非启动台、无锁屏/睡眠/切换用户暂停原因；**没有与胶囊实际矩形相交的系统弹出层**（托盘溢出/快速设置/通知中心在底部或侧边、未碰到胶囊时保持显示；经典 `#32768`/XAML 菜单/开始/搜索/ShellExperience 宿主按真实窗口矩形判断；桌面右键宿主按显式规则；经典全屏 Alt+Tab 任务切换器隐藏）；屏幕顶部没有露出的原生任务栏；前台不是截图/录屏/GameBar 浮层；**顶部自动隐藏 Dock 与岛共享顶边舞台，但只做垂直让位**：Dock 是主 chrome，呼出时岛不隐藏。`DockWindow.UpdateMusicIslandDockYield()` 每帧用 Dock 自身 `_hide` 弹簧算 `amount=1-_hide`，`MusicIslandWindow.SetDockYield(amount, yieldCenterYPx)` 只改变窗口 Y：岛保持水平居中，X 永远是显示器中心，绝不向左右移动；若岛原本展开则先用 0.45s 临界阻尼弹簧收成正常胶囊，同时整窗平滑下移到 Dock 玻璃板正下方（板底 `EdgeGap+PlateThickness`，间隔 `YieldGapDiu=6 DIU`）。落位后仍是完整胶囊（封面+歌名+四柱律动），不缩成侧边卫星。Dock 收回时沿同一垂直路径上移回顶部；顶部常驻 Dock 时岛仍放在其下方；其它边独立顶部居中。`SetDockYield` 同时用于媒体中途出现时立即对齐
-- 退场：不再瞬间 `Hide()`。全屏视频、锁屏、启动台、暂停超时、截图/模态让位或媒体结束时，岛先以 `Core/Spring.cs` 临界阻尼 `response=0.45s, damping=1.0`（与 Dock 收起相同）向上滑出顶边并淡出，静止后才隐藏；若中途恢复显示则携带当前速度反向回位。实测预览从触发到完全隐藏约 **859ms**
+- 显示条件：设置开启、有标题且播放中或暂停/缓冲/停止后2分钟内；非全屏、启动台、锁屏睡眠；Win+D/系统托盘不误隐藏；只对与胶囊真实相交的经典菜单或全屏模态让位；原生顶部任务栏露出、截图录屏时隐藏。详细实现见根 README 与 `UI/DockWindow.cs` / `Core/IslandVisibility.cs`
+- 退场：全屏、锁屏等不瞬间 Hide；整颗胶囊保持不透明以 `response=0.45s, damping=1.0` 向上滑出，静止后才隐藏，可中途反向；实测约 859–875ms
 - Dock 收放节奏：`UI/DockWindow.cs` 的 `_hide` 用 `Core/Spring.cs` 临界阻尼弹簧。呼出 `response=0.22, damping=1.0`；收起 `response=0.45, damping=1.0`（与灵动岛关闭同参）；不再用指数 `Approach` 第一帧跳 22% 位移。RevealDelay 150ms、HideDelay 350ms 保留
 - 统一用 `Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager`，不针对任何播放器做专属适配；没有歌词、红心、网易云内存时钟或调试端口
 - 状态层单测覆盖：时间轴外推/拖动目标、换会话交接、多播放器栈、时间轴占位、旧封面防护

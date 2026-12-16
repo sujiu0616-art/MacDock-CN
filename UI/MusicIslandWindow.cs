@@ -31,8 +31,11 @@ internal sealed class MusicIslandWindow : Window
     // Vertical yielding: while the primary top Dock is revealed, the island stays horizontally
     // centred and slides directly below the Dock plate (never sideways to a Dock end).
     public const double CompactPillHeight = CompactHeight;
-    public const double YieldGapDiu = 9;
+    public const double YieldGapDiu = 5.4;   // tightened 40% from 9 DIU
     const int HoverExpandMs = 140, HoverCollapseMs = 300;
+    // Below a pinned desktop Dock the capsule lies on the natural path from Dock to desktop.
+    // Industry guidance (NotchStack, DynamicLake click-to-open) is explicit: hover is too eager there;
+    // only a deliberate click opens the card. Normal top-of-screen hover stays at 140ms.
     static readonly TimeSpan PauseLinger = TimeSpan.FromMinutes(2);
     static readonly Color DefaultAccentDark = Color.FromRgb(0xE8, 0xC8, 0x7C);
     static readonly Color DefaultAccentLight = Color.FromRgb(0x9A, 0x6B, 0x16);
@@ -68,7 +71,7 @@ internal sealed class MusicIslandWindow : Window
     readonly StackPanel _controls;
     readonly IslandButton _previousButton, _playButton, _nextButton;
 
-    readonly DispatcherTimer _hoverIn, _hoverOut, _linger, _layoutDeadline, _progressTick;
+    readonly DispatcherTimer _hoverIn, _hoverOut, _linger, _layoutDeadline, _progressTick, _pointerWatch;
 
     // Three springs share response/damping so the pill, radius and height move as one body.
     readonly Spring _width = new(CompactWidth, 0.08);
@@ -88,6 +91,7 @@ internal sealed class MusicIslandWindow : Window
     bool _pendingExpand;
     long _returnHoverSince;
     bool _returnMouseWasDown;
+    long _cursorOutsideSince;
     // Desktop with no app windows: Dock is pinned open. Let the island expand below it and keep Dock visible.
     // When a real window appears this goes false: Dock retracts and the island resets upward to compact at home.
     bool _expandBelowDock;
@@ -264,11 +268,45 @@ internal sealed class MusicIslandWindow : Window
         {
             _hoverIn.Stop();
             if (!_shown || _expanded || _exiting) return;
-            if (_atHome || _expandBelowDock) SetExpanded(true, animate: true);
-            else _pendingExpand = true;   // pointer entered while the capsule was still returning home
+            // WPF enter can be stale after the window moved. Only a real cursor still over the pill counts.
+            if (!CursorOverPill(12)) { _returnHoverSince = 0; return; }
+            if (_atHome) SetExpanded(true, animate: true);
+            else if (!_expandBelowDock) _pendingExpand = true;   // returning home; opened on the home frame
+            // Desktop-pinned capsule below Dock: hover never opens it. Click handler does.
         };
         _hoverOut = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(HoverCollapseMs) };
-        _hoverOut.Tick += (_, _) => { _hoverOut.Stop(); if (_shown && _expanded && !_seeking) SetExpanded(false, animate: true); };
+        _hoverOut.Tick += (_, _) => { _hoverOut.Stop(); if (_shown && _expanded && !_seeking && !CursorOverPill(12)) SetExpanded(false, animate: true); };
+        // WPF MouseLeave is unreliable while a layered window is moving or its siblings change visibility.
+        // A light OS-cursor watchdog makes hover-collapse deterministic (especially below a pinned desktop Dock).
+        _pointerWatch = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(80) };
+        _pointerWatch.Tick += (_, _) =>
+        {
+            if (!_shown || _exiting) { _cursorOutsideSince = 0; return; }
+            bool over = CursorOverPill(12);
+            long now = Environment.TickCount64;
+            if (!_expanded && _atHome)
+            {
+                if (!over) { _returnHoverSince = 0; _cursorOutsideSince = 0; return; }
+                if (_returnHoverSince == 0) _returnHoverSince = now;
+                if (now - _returnHoverSince >= HoverExpandMs && CursorOverPill(12))
+                {
+                    _returnHoverSince = 0;
+                    _pendingExpand = false;
+                    _hoverIn.Stop();
+                    SetExpanded(true, animate: true);
+                }
+                return;
+            }
+            if (over || !_expanded || _seeking) { _cursorOutsideSince = 0; return; }
+            if (_cursorOutsideSince == 0) { _cursorOutsideSince = now; return; }
+            if (now - _cursorOutsideSince >= HoverCollapseMs)
+            {
+                _cursorOutsideSince = 0;
+                _hoverOut.Stop();
+                _returnHoverSince = 0;
+                SetExpanded(false, animate: true);
+            }
+        };
         _linger = new DispatcherTimer(DispatcherPriority.Background);
         _linger.Tick += (_, _) => { _linger.Stop(); RefreshVisibility(DateTimeOffset.UtcNow); };
         _layoutDeadline = new DispatcherTimer(DispatcherPriority.Background);
@@ -289,7 +327,7 @@ internal sealed class MusicIslandWindow : Window
         _stage.MouseLeave += OnStageLeave;
         _stage.MouseLeftButtonUp += (_, e) =>
         {
-            if (!_shown || _expanded || _exiting) return;
+            if (!_shown || _expanded || _exiting || !CursorOverPill(12)) return;
             _hoverIn.Stop();
             if (_atHome || _expandBelowDock) SetExpanded(true, animate: true);
             else _pendingExpand = true;   // a click during the return is honored on the home frame
@@ -374,6 +412,7 @@ internal sealed class MusicIslandWindow : Window
         _hoverOut.Stop();
         if (_shown && !_expanded && !_exiting)
         {
+            if (_expandBelowDock && !_atHome) return;   // click-only below pinned desktop Dock
             _hoverIn.Interval = TimeSpan.FromMilliseconds(HoverExpandMs);
             _hoverIn.Start();
         }
@@ -462,6 +501,7 @@ internal sealed class MusicIslandWindow : Window
         if (_exiting) return;
         _exiting = true;
         _exitStartedAt = Environment.TickCount64;
+        _pointerWatch.Stop();
         _hoverIn.Stop();
         _hoverOut.Stop();
         if (_seeking) { _seeking = false; _progressHit.ReleaseMouseCapture(); }
@@ -695,6 +735,8 @@ internal sealed class MusicIslandWindow : Window
                 ApplyFrame();
                 Show();
                 UpdatePlacement(force: true);
+                _cursorOutsideSince = 0;
+                _pointerWatch.Start();
             }
             else
             {
@@ -933,22 +975,34 @@ internal sealed class MusicIslandWindow : Window
             {
                 if (_returnHoverSince == 0) _returnHoverSince = nowTicks;
                 if (pressed) _pendingExpand = true;
-                if (!_expanded && (_atHome || _expandBelowDock))
+                if (!_expanded)
                 {
                     long elapsed = nowTicks - _returnHoverSince;
-                    if (_pendingExpand || elapsed >= HoverExpandMs)
+                    if (_atHome)
                     {
-                        _returnHoverSince = 0;
-                        _pendingExpand = false;
-                        _hoverIn.Stop();
-                        SetExpanded(true, animate: true);
+                        if (_pendingExpand || elapsed >= HoverExpandMs)
+                        {
+                            _returnHoverSince = 0;
+                            _pendingExpand = false;
+                            _hoverIn.Stop();
+                            SetExpanded(true, animate: true);
+                        }
+                        else if (!_hoverIn.IsEnabled)
+                        {
+                            _hoverIn.Interval = TimeSpan.FromMilliseconds(Math.Max(30, HoverExpandMs - elapsed));
+                            _hoverIn.Start();
+                        }
                     }
-                    else if (!_hoverIn.IsEnabled)
+                    else if (_expandBelowDock)
                     {
-                        // Finish the remaining dwell even if the Dock stops rendering right at home.
-                        _hoverIn.Interval = TimeSpan.FromMilliseconds(HoverExpandMs - elapsed);
-                        _hoverIn.Start();
+                        // Pinned desktop Dock below: click-only, never auto-open from dwell.
+                        if (_pendingExpand)
+                        {
+                            _returnHoverSince = 0; _pendingExpand = false; _hoverIn.Stop();
+                            SetExpanded(true, animate: true);
+                        }
                     }
+                    else if (elapsed >= HoverExpandMs) _pendingExpand = true;   // returning: mature into pending, expand at home
                 }
             }
         }
@@ -996,7 +1050,7 @@ internal sealed class MusicIslandWindow : Window
 
     void StopTimers()
     {
-        _hoverIn.Stop(); _hoverOut.Stop(); _linger.Stop(); _layoutDeadline.Stop(); _progressTick.Stop();
+        _hoverIn.Stop(); _hoverOut.Stop(); _linger.Stop(); _layoutDeadline.Stop(); _progressTick.Stop(); _pointerWatch.Stop();
     }
 
     /// <summary>Draws the same glass recipe as BackdropWindow in the island's own render tree.</summary>

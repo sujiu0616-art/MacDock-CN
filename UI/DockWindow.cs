@@ -77,9 +77,6 @@ internal sealed class DockWindow : Window
     MusicIslandWindow? _musicIsland;
     bool _islandGateAllowed = true;
     bool _onDesktop;
-    // Extra downward clearance (DIU) only while a real Dock hover-name bubble is visible near the island.
-    readonly Spring _islandLabelClearance = new(0, 0.05);
-    double _islandLabelClearanceTarget;
     long _islandTopCheckedAt;
     Hotkey? _gameModeHotkey;
     DndTray? _dndTray;
@@ -1252,12 +1249,11 @@ internal sealed class DockWindow : Window
         UpdateFrame();
         // Shared top-edge stage: drive the island's downward yield from the same _hide spring that
         // moves the Dock, plus a short critically damped extra offset when a real hover label appears.
-        UpdateMusicIslandDockYield(dt);
+        UpdateMusicIslandDockYield();
 
         // 用容差而不是精确相等：_hide / _magnify 是 Approach 指数逼近出来的浮点值，
         // 差个 1e-9 就永远判不相等，渲染循环会 60fps 空转（实测空闲 CPU 1.8%）。
         if (!busy
-            && _islandLabelClearance.IsSettled
             && Math.Abs(_magnify - magnifyTarget) < 0.001
             && Math.Abs(_hide - hideTarget) < 0.001)
         {
@@ -1440,7 +1436,6 @@ internal sealed class DockWindow : Window
 
     void UpdateLabel(double iconBase)
     {
-        _islandLabelClearanceTarget = 0;
         if (_dragging)
         {
             if (!_dragRemove)
@@ -1458,7 +1453,10 @@ internal sealed class DockWindow : Window
             return;
         }
         int i = _hoverIndex;
-        if (i < 0 || _hide > 0.02 || _menuOpen || _entries[i].Bounce.IsActive)
+        // When the top Dock and the music island coexist, simply suppress the hover app-name bubble.
+        // No extra island displacement / clearance spring: the island yields only to plate + icons.
+        if (i < 0 || _hide > 0.02 || _menuOpen || _entries[i].Bounce.IsActive
+            || (Edge == DockEdge.Top && _musicIsland is { IsShown: true }))
         {
             _label.Visibility = Visibility.Collapsed;
             return;
@@ -1496,27 +1494,7 @@ internal sealed class DockWindow : Window
                 y = _thickness - beyond - size.Height;
                 break;
         }
-        // Dynamic, actual-envelope clearance. Resting island position is only below plate + magnified
-        // icons. If a REAL hover-name bubble is visible and horizontally intersects the pill, ask for just
-        // enough extra Y to put the pill below this bubble. Fade the bubble in with the clearance spring
-        // so the transition is smooth and there is never a hard overlap frame.
         _label.Opacity = 1;
-        if (Edge == DockEdge.Top && _scale > 0 && _musicIsland is { IsShown: true } island)
-        {
-            var pill = island.ScreenPillRectPx();
-            if (pill.Width > 0 && pill.Height > 0)
-            {
-                double pLeft = (pill.Left - _windowPx.Left) / _scale, pRight = (pill.Right - _windowPx.Left) / _scale;
-                if (x < pRight && x + size.Width > pLeft)
-                {
-                    double slide = _hide * (_m.EdgeGap + _m.PlateThickness + 6);
-                    double baseBottom = Math.Max(_m.EdgeGap + _m.PlateThickness - slide, _m.EdgeGap + _m.Pad - slide + _m.MaxSize);
-                    double extra = Math.Max(0, y + size.Height - baseBottom);
-                    _islandLabelClearanceTarget = extra;
-                    if (extra > 0) _label.Opacity = Math.Clamp(_islandLabelClearance.Value / extra, 0, 1);
-                }
-            }
-        }
         Canvas.SetLeft(_label, Math.Round(x));
         Canvas.SetTop(_label, Math.Round(y));
     }
@@ -2491,35 +2469,24 @@ internal sealed class DockWindow : Window
     /// <summary>
     /// Shared top-edge stage, vertical only: the Dock is primary chrome. As its reveal spring raises it
     /// (amount = 1 - _hide), the island collapses if expanded and yields straight DOWN to sit centred
-    /// below the Dock plate with a 6 DIU gap. When the Dock retracts it glides back up to its normal top
-    /// position. X never changes — no left/right satellite.
+    /// below the Dock's glass plate and magnified icons with a 9 DIU gap. Hover names are suppressed while
+    /// the island is visible, so no tooltip-clearance displacement is needed. X never changes.
     /// </summary>
-    void UpdateMusicIslandDockYield(double dt = 0)
+    void UpdateMusicIslandDockYield()
     {
         var island = _musicIsland;
         if (island is null) return;
-        if (dt > 0)
-        {
-            _islandLabelClearance.Target = Math.Max(0, _islandLabelClearanceTarget);
-            _islandLabelClearance.Response = 0.16;
-            _islandLabelClearance.DampingRatio = 1.0;
-            _islandLabelClearance.Step(Math.Min(dt, 1.0 / 30));
-        }
         double amount = 0, yieldCenterY = 0;
         if (Edge == DockEdge.Top && _config.Settings.AutoHide && _hwnd != IntPtr.Zero)
         {
             amount = Math.Clamp(1 - _hide, 0, 1);
             double scale = _scale > 0 ? _scale : 1;
-            // Rest close to the Dock's fixed visual body: glass plate + magnified icons. Do not reserve
-            // an invisible hover-label zone permanently (that looked detached). When a name bubble is
-            // actually visible and near the island, UpdateLabel raises _islandLabelClearanceTarget; the
-            // short spring then slides the island just below that real bubble, keeping every pixel clear.
+            // Fixed clearance below the Dock's body only: glass plate + magnified icons.
             double slide = _hide * (_m.EdgeGap + _m.PlateThickness + 6);
             double iconBase = _m.EdgeGap + _m.Pad - slide;
             double plateBottom = _m.EdgeGap + _m.PlateThickness - slide;
             double iconBottom = iconBase + _m.MaxSize;
-            double labelExtra = Math.Max(0, _islandLabelClearance.Value);
-            double visualBottom = Math.Max(plateBottom, iconBottom) + labelExtra;
+            double visualBottom = Math.Max(plateBottom, iconBottom);
             yieldCenterY = _windowPx.Top + (visualBottom + MusicIslandWindow.YieldGapDiu + MusicIslandWindow.CompactPillHeight / 2) * scale;
         }
         // Only a desktop with no app windows has the Dock pinned open; then expansion below it is allowed.
