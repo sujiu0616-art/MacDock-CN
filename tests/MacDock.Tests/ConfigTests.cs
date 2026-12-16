@@ -17,11 +17,11 @@ public class ConfigTests
     }
 
     [Fact]
-    public void Defaults_replace_the_taskbar_and_keep_the_safety_nets_on()
+    public void Defaults_leave_the_native_taskbar_alone()
     {
         var s = new DockSettings();
-        Assert.True(s.ReplaceTaskbar);
-        Assert.Equal("Ctrl+Alt+Shift+B", s.TaskbarHotkey);
+        // 这是一个单纯的 Dock，不替换任务栏：新配置也不许默认去动别人的任务栏（2026-12-16 用户明确）
+        Assert.False(s.ReplaceTaskbar);
         Assert.Equal(DockEdge.Bottom, s.Edge);
         Assert.Equal("", s.Language);
         Assert.Equal("", s.Display);

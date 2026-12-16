@@ -44,7 +44,6 @@ internal sealed class SettingsWindow : Window
         panel.Children.Add(Check(Loc.T("Follow the pointer to the bottom edge of another display"), _settings.FollowPointer, v => _settings.FollowPointer = v));
 
         panel.Children.Add(Heading(Loc.T("System")));
-        panel.Children.Add(Check(Loc.T("Replace the Windows taskbar"), _settings.ReplaceTaskbar, v => _settings.ReplaceTaskbar = v));
         panel.Children.Add(Check(Loc.T("Start with Windows"), _settings.StartWithWindows, v => _settings.StartWithWindows = v));
         panel.Children.Add(Check(Loc.T("Win+1 … Win+9 open the Dock's apps"), _settings.NumberShortcuts, v => _settings.NumberShortcuts = v));
         panel.Children.Add(Check(Loc.T("Game Mode: no notification bouncing"), _settings.GameMode, v => _settings.GameMode = v));
@@ -58,14 +57,6 @@ internal sealed class SettingsWindow : Window
             TextWrapping = TextWrapping.Wrap,
         });
         panel.Children.Add(LanguageRow());
-        panel.Children.Add(new TextBlock
-        {
-            Text = Loc.T("Show or hide the Windows taskbar: {0}", _settings.TaskbarHotkey.Replace("+", " + ")),
-            Foreground = _subtle,
-            FontSize = 12,
-            Margin = new Thickness(0, 10, 0, 0),
-            TextWrapping = TextWrapping.Wrap,
-        });
 
         Content = panel;
         _loading = false;

@@ -63,7 +63,7 @@
 | --- | --- |
 | 顶部 | **MacDock 的 Dock**（自动隐藏，让开 24 px） |
 | 底部 | **Windows 原生任务栏**，一切照旧 |
-| 是否隐藏原生任务栏 | **否**（`ReplaceTaskbar: false`）。想要独占任务栏位置，在 Dock 右键或设置里打开「替换 Windows 任务栏」 |
+| 是否隐藏原生任务栏 | **否**，而且不提供入口：这是一个单纯的 Dock，不替换任务栏（`ReplaceTaskbar` 字段只为兼容旧配置保留，默认 `false`） |
 
 Dock 和任务栏可以各自换边：任务栏挪到底部、Dock 放顶部互不打架；判断"要不要给原生任务栏让位"只看**它是不是占了 Dock 那一条边**，不是看它可不可见。
 
@@ -96,14 +96,8 @@ Dock 和任务栏可以各自换边：任务栏挪到底部、Dock 放顶部互�
 注册“添加到拓展坞”右键菜单；在“应用和功能”里登记为本机程序。取消勾选则清掉 Run 键与任务、
 `StartWithWindows` 置 false。静默安装默认勾选，可用 `/TASKS="!autostart"` 关闭。
 
-卸载：设置 → 应用 → MacDock → 卸载（内部会调用 `MacDock.exe --uninstall` 还原任务栏、清自启项），
+卸载：设置 → 应用 → MacDock → 卸载（内部会调用 `MacDock.exe --uninstall` 清掉开机自启项），
 或直接跑 `D:\MacDock\unins000.exe`。
-
-紧急还原（不进 UI、不依赖任何标记文件）：
-
-```powershell
-D:\MacDock\MacDock.exe --restore-taskbar
-```
 
 ## 配置
 
@@ -121,7 +115,7 @@ D:\MacDock\MacDock.exe --restore-taskbar
 | `IconSize` | `32` | 静止图标（DIU），玻璃板高度 ≈ IconSize + 2×Pad |
 | `MagnifiedSize` | `44` | 悬停放大上限（DIU） |
 | `LaunchpadKey` | `115` | 启动台热键，`115` = F4 |
-| `ReplaceTaskbar` | `false` | 是否隐藏原生任务栏 |
+| `ReplaceTaskbar` | `false` | 【已停用】不再有入口，只为兼容旧配置保留 |
 
 > 改 `Edge` / `IconSize` 这类值要重启 Dock；`AutoHide`、热键也是。
 
@@ -130,15 +124,13 @@ D:\MacDock\MacDock.exe --restore-taskbar
 | 按键 | 作用 |
 | --- | --- |
 | `F4` | 打开 / 关闭启动台（`LaunchpadKey` 可改，写虚拟键码） |
-| `Ctrl+Alt+Shift+B` | 临时显示 / 隐藏 Windows 原生任务栏（仅在启用「替换任务栏」时有意义） |
 
 ## 命令行
 
 | 命令 | 作用 |
 | --- | --- |
 | `--add-to-dock <target…>` | 把文件/快捷方式/文件夹追加进固定项，并让运行中的 Dock 热重载。**打包应用（Store / MSIX）也给得进来**：传裸 AUMID（`OpenAI.Codex_2p2nqsd0c76g0!App`）、`shell:AppsFolder\<AUMID>` 或 WindowsApps 里的 exe 都行，内部统一换成 `shell:AppsFolder\<AUMID>`（直接跑包内 exe 起不来） |
-| `--restore-taskbar` | 不进 UI、直接还原 Windows 任务栏 |
-| `--quit` | 让运行中的 Dock 正常退出（任务栏还原、AppBar 释放） |
+| `--quit` | 让运行中的 Dock 正常退出（释放 AppBar、移除托盘图标、停掉热键） |
 | `--set-autostart on\|off` | 开关开机自启 |
 | `--version` / `--selftest` | 版本 / 自检 |
 

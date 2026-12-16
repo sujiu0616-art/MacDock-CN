@@ -28,12 +28,6 @@ internal static class Program
                 return Guard.RunSpawner(args);
             case Guard.WatchArg:
                 return Guard.RunGuard(args);
-            case "--hide-taskbar":
-                // 开机第一步：只把 Windows 任务栏藏起来（不加载 WPF、不建 Dock），几百毫秒就完成。
-                // 但"替换任务栏"关掉之后就不该再藏：MacDock.vbs 是无条件跑这一步的，
-                // 早先没有这个判断，重启后原生任务栏会被藏掉且再没人恢复（2026-11-04 实测）。
-                if (DockConfig.LoadOrCreate().Settings.ReplaceTaskbar) TaskbarState.Hide();
-                return 0;
             case "--restore-taskbar":
                 // Emergency switch: shows the Windows taskbar whatever state it was left in.
                 TaskbarState.Restore(force: true);

@@ -14,8 +14,12 @@ internal sealed class DockSettings
     public bool AutoHide { get; set; }
     public DockEdge Edge { get; set; } = DockEdge.Bottom;
 
-    /// <summary>Hide the Windows taskbar while the dock runs (it always comes back when the dock ends).</summary>
-    public bool ReplaceTaskbar { get; set; } = true;
+    /// <summary>
+    /// 【已停用】替换 / 隐藏 Windows 原生任务栏。这个项目只是一个单纯的 Dock，不替换任务栏
+    /// （2026-12-16 用户明确）；设置窗口、右键菜单和安装包都不再提供入口，Dock 也不再创建
+    /// TaskbarReplacer。字段只为兼容旧配置保留，默认 false —— 新配置不会去动别人的任务栏。
+    /// </summary>
+    public bool ReplaceTaskbar { get; set; } = false;
 
     /// <summary>
     /// 安全模式：外壳只做"显示 Dock/菜单栏 + 启动应用"，不再介入全局输入、
@@ -25,7 +29,7 @@ internal sealed class DockSettings
     /// </summary>
     public bool SafeMode { get; set; }
 
-    /// <summary>Shows / hides the Windows taskbar again while the dock replaces it.</summary>
+    /// <summary>【已停用】"临时显示 / 隐藏任务栏"的快捷键：不再注册，字段只为兼容旧配置保留。</summary>
     public string TaskbarHotkey { get; set; } = "Ctrl+Alt+Shift+B";
 
     /// <summary>Start MacDock at sign-in (Run key). On by default: the dock replaces the taskbar.</summary>

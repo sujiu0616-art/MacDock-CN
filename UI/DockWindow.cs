@@ -55,7 +55,6 @@ internal sealed class DockWindow : Window
     readonly DispatcherTimer _revealTimer;
     readonly DispatcherTimer _hideTimer;
 
-    const int TaskbarHotkeyId = 1;
     const int GameModeHotkeyId = 2;
 
     DockMetrics _m;
@@ -68,8 +67,6 @@ internal sealed class DockWindow : Window
     bool _breathPtrSet;
     AppBar? _appBar;
     WindowTracker? _tracker;
-    TaskbarReplacer? _replacer;
-    Hotkey? _taskbarHotkey;
     Hotkey? _gameModeHotkey;
     DndTray? _dndTray;
     NumberShortcuts? _numberShortcuts;
@@ -481,7 +478,6 @@ internal sealed class DockWindow : Window
         _reloadMessage = RegisterWindowMessage(CommandLine.ReloadMessageName);
 
 
-        _taskbarHotkey = Hotkey.Register(_hwnd, TaskbarHotkeyId, _config.Settings.TaskbarHotkey);
         _gameModeHotkey = Hotkey.Register(_hwnd, GameModeHotkeyId, _config.Settings.GameModeHotkey);        // 一行现场：勿扰开关、自动勿扰、热键是否真的抢到了（被别的程序占用时 Hotkey.Register 只记日志）。
         Log.Info($"DND: game mode={(_config.Settings.GameMode ? "on" : "off")} auto={_config.Settings.GameModeAuto} hotkey={(_gameModeHotkey?.Text ?? "none")}");
         Log.Info($"DND: game list (Game Bar) {GameLibrary.Describe()}, manual {_config.Settings.GameApps.Count}");
@@ -491,18 +487,6 @@ internal sealed class DockWindow : Window
         _explorerPid = TaskbarState.ExplorerProcessId();
         _displayLayout = Displays.Layout();
         Place();
-
-
-        Dispatcher.BeginInvoke(new Action(() =>
-        {
-            // 先收掉 Windows 任务栏（几毫秒），再做慢的托盘挂钩：Dock 已经画出来了，
-            // 所以不会有"任务栏没了但 Dock 还没出现"的空窗，双任务栏也只存在这几毫秒。
-            _replacer = new TaskbarReplacer(_config.Settings.ReplaceTaskbar);
-            _replacer.Start();
-            long afterTaskbar = StartupTiming.ElapsedMilliseconds;
-            Log.Info($"StartupTiming: taskbarReplacer={afterTaskbar}ms at={DateTime.Now:HH:mm:ss.fff} deferred=yes");
-        }), System.Windows.Threading.DispatcherPriority.Background);
-
 
         if (_config.Settings.NumberShortcuts) _numberShortcuts = new NumberShortcuts(OnNumberShortcut);
         StartTrashWatch();
@@ -606,10 +590,6 @@ internal sealed class DockWindow : Window
     /// <summary>Gives the reserved screen space and the Windows taskbar back. Safe to call more than once.</summary>
     public void ReleaseShell()
     {
-        // The taskbar first: it matters most, and nothing below may keep it from coming back.
-        Try(() => _replacer?.Dispose(), "Restoring the taskbar");
-        _taskbarHotkey?.Dispose();
-        _taskbarHotkey = null;
         _gameModeHotkey?.Dispose();
         _gameModeHotkey = null;
         _dndTray?.Dispose();
@@ -2375,7 +2355,6 @@ internal sealed class DockWindow : Window
         Loc.Init(settings.Language);
         _m = BuildMetrics();
 
-        if (_replacer is { } replacer && replacer.Enabled != settings.ReplaceTaskbar) replacer.SetEnabled(settings.ReplaceTaskbar);
         if (_chosenDisplay != settings.Display) _displayName = _chosenDisplay = settings.Display; // not on other changes: the dock may have followed the pointer
         UpdateFollowTimer();
         if (AutoStart.IsEnabled != settings.StartWithWindows) AutoStart.Set(settings.StartWithWindows);
@@ -2449,24 +2428,11 @@ internal sealed class DockWindow : Window
     DockMenu BuildDockMenu()
     {
         var menu = new DockMenu();
-        var replacer = _replacer!;
         menu.Add(Loc.T("{0} Settings…", AppInfo.Name), ShowSettings);
         menu.AddSeparator();
         // 游戏里摸不到菜单，但 Window 化的游戏仍然能看到 Dock，从这儿切最直观；全屏时用快捷键。
         menu.Add(Loc.T("Game Mode"), () => SetGameMode(!_config.Settings.GameMode),
             isChecked: _config.Settings.GameMode, gesture: _gameModeHotkey?.Text);
-        menu.AddSeparator();
-        menu.Add(Loc.T("Replace the Windows Taskbar"), () =>
-        {
-            _config.Settings.ReplaceTaskbar = !replacer.Enabled;
-            _config.Save();
-            replacer.SetEnabled(_config.Settings.ReplaceTaskbar);
-        }, isChecked: replacer.Enabled);
-        if (replacer.Enabled)
-        {
-            menu.Add(replacer.TemporarilyShown ? Loc.T("Hide the Windows Taskbar") : Loc.T("Show the Windows Taskbar"),
-                replacer.ToggleTemporarilyShown, gesture: _taskbarHotkey?.Text);
-        }
         bool autoStart = AutoStart.IsEnabled;
         menu.Add(Loc.T("Start with Windows"), () =>
         {
@@ -2693,7 +2659,6 @@ internal sealed class DockWindow : Window
         if (pid != 0 && pid != _explorerPid)
         {
             _explorerPid = pid;
-            _replacer?.OnTaskbarCreated();
             _appBar?.Reregister();
         }
         Theme.Refresh();
@@ -2804,10 +2769,6 @@ internal sealed class DockWindow : Window
             case WM_WINDOWPOSCHANGED:
                 _appBar?.NotifyWindowPosChanged();
                 break;
-            case WM_HOTKEY when (int)wParam == TaskbarHotkeyId:
-                _replacer?.ToggleTemporarilyShown();
-                handled = true;
-                return IntPtr.Zero;
             case WM_HOTKEY when (int)wParam == GameModeHotkeyId:
                 // 游戏里摸不到 Dock，只能靠键盘进/出勿扰。
                 SetGameMode(!_config.Settings.GameMode);
@@ -2822,20 +2783,9 @@ internal sealed class DockWindow : Window
                     return IntPtr.Zero;
                 }
                 break;
-            case WM_QUERYENDSESSION:
-                // Every app is asked before any is closed, so Explorer is still there to take its
-                // taskbar back. Waiting for WM_ENDSESSION can be too late: Explorer may be gone and
-                // the taskbar would stay in auto-hide after the restart.
-                Log.Info("Session ending: restoring the taskbar");
-                _replacer?.SetSessionEnding(true);
-                break;
-            case WM_ENDSESSION when wParam == IntPtr.Zero:
-                // The shutdown was cancelled (an app refused it).
-                Log.Info("Session end cancelled");
-                _replacer?.SetSessionEnding(false);
-                break;
-            case WM_ENDSESSION:
+            case WM_ENDSESSION when wParam != IntPtr.Zero:
                 // Signing out or shutting down: nothing after this is guaranteed to run.
+                // （wParam 为 0 是"关机被取消"：会话还在，这时绝不能把自己拆掉。）
                 ReleaseShell();
                 break;
         }
@@ -2857,7 +2807,6 @@ internal sealed class DockWindow : Window
             if (pid != 0 && pid != _explorerPid)
             {
                 _explorerPid = pid;
-                _replacer?.OnTaskbarCreated();
                 _appBar?.Reregister();
                 SchedulePlace();
             }
