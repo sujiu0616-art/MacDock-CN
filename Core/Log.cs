@@ -14,7 +14,7 @@ internal static class Log
     {
         try
         {
-            lock (Gate) // the guard thread, the keyboard thread and crash handlers log too
+            lock (Gate) // the keyboard thread, background tasks and crash handlers log too
             {
                 Directory.CreateDirectory(DockConfig.Folder);
                 var path = Path.Combine(DockConfig.Folder, "log.txt");

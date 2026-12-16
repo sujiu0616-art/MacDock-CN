@@ -10,7 +10,7 @@ namespace MacDock.Core;
 /// </summary>
 internal static class CommandLine
 {
-    /// <summary>Message the running dock answers by quitting normally (taskbar restored, app bars released).</summary>
+    /// <summary>Message the running dock answers by quitting normally (app bar and hooks released).</summary>
     public const string QuitMessageName = "MacDock.Quit";
     /// <summary>Broadcast after the config changed on disk so a running dock can pick it up.</summary>
     public const string ReloadMessageName = "MacDock.ReloadConfig";
@@ -32,11 +32,9 @@ internal static class CommandLine
             case "--quit":
                 return Quit() ? 0 : 1;
             case "--uninstall":
-                // Leaves the PC as it was: dock closed, taskbar back, no start-up entries.
+                // Closes the dock and removes its start-up entries; the native taskbar is never touched.
                 Quit();
-                TaskbarState.Restore(force: true);
                 AutoStart.Set(false);
-                AutoStart.SetRestoreFallback(false);
                 return 0;
             case "--add-to-dock":
                 return AddToDock(args.Skip(1));
@@ -109,7 +107,7 @@ internal static class CommandLine
         if (hwnd != IntPtr.Zero) PostMessage(hwnd, msg, IntPtr.Zero, IntPtr.Zero);
     }
 
-    /// <summary>Asks a running dock to quit and waits for it (and its guard) to be gone.</summary>
+    /// <summary>Asks a running dock to quit and waits for it to be gone.</summary>
     static bool Quit()
     {
         var running = Process.GetProcessesByName(AppInfo.Name).Where(p => p.Id != Environment.ProcessId).ToList();
@@ -119,10 +117,9 @@ internal static class CommandLine
         bool gone = running.All(p => p.WaitForExit(8000));
         if (!gone)
         {
-            // Did not answer: stop it. The guard sees that and restores the taskbar.
+            // Did not answer: stop it.
             foreach (var p in running.Where(p => !p.HasExited)) p.Kill();
         }
-        foreach (var guard in Process.GetProcessesByName(AppInfo.Name + "Guard")) guard.WaitForExit(5000);
         return true;
     }
 

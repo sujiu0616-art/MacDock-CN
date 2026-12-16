@@ -32,15 +32,15 @@ namespace MacDock.UI;
 internal sealed class BackdropWindow : Window
 {
     /// <summary>最外圈阴影带宽（DIU）。窗口按它外扩，阴影才有地方画。</summary>
-    const double ShadowBand = 7;
+    const double ShadowBand = GlassStyle.ShadowBand;
 
     // 三层叠加：外圈最宽最淡、内圈最窄最深 → 不用 BlurEffect 也能得到自然衰减，
     // 单层同 alpha 的环一旦看边角就是一整圈"相框"。
     // 三层都用 squircle Path 而不是 Border：Border 的 CornerRadius 是圆弧，角上会和玻璃板错位。
-    static readonly double[] ShadowBands = { ShadowBand, ShadowBand * 0.62, ShadowBand * 0.3 };
-    static readonly double[] ShadowAlphas = { 0.32, 0.55, 1.0 };
+    static readonly double[] ShadowBands = GlassStyle.ShadowBands;
+    static readonly double[] ShadowAlphas = GlassStyle.ShadowAlphas;
     /// <summary>描边中线内缩量：0.5 DIU 让 1px 线落在整像素上。</summary>
-    const double RimInset = 0.5;
+    const double RimInset = GlassStyle.RimInset;
 
     readonly Canvas _root = new();
     /// <summary>整块板（玻璃+描边+阴影）在窗口内的平移量。收起/展开只动它 —— 窗口本身尺寸不动。</summary>
@@ -244,19 +244,12 @@ internal sealed class BackdropWindow : Window
         // 真透明：只留一层很淡的 tint，背后是壁纸、窗口还是视频都能透出来（不模糊）。
         // 最大化时也保持这样 —— macOS 的 Zoom 状态下 Dock 那条本来就是壁纸，
         // Dock 只是个悬浮胶囊，不会把整条屏幕底部填实。
-        _tint.Background = new SolidColorBrush(dark
-            ? Color.FromArgb(0x38, 0x08, 0x08, 0x0C)   // 22%
-            : Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF)); // 25%
+        _tint.Background = new SolidColorBrush(GlassStyle.Tint(dark));
         // 描边两种主题都用**白色**：它表达的是"玻璃边缘的反光"，跟主题无关。
         // 早先浅色主题用的是 22% 黑，可浅色 tint 只是一层半透明白 —— 叠在深色壁纸上板子仍然是深灰，
         // 黑描边直接消失（用户截图反馈的"浅色模式不行"）。玻璃越亮，白线就越需要更高的 alpha。
-        _rim.Stroke = new SolidColorBrush(Color.FromArgb(dark ? (byte)0x3C : (byte)0x50, 0xFF, 0xFF, 0xFF));
-        double shadowAlpha = dark ? 0x4A : 0x18;   // 最内层的不透明度
-        for (int i = 0; i < _shadows.Length; i++)
-        {
-            int alpha = (int)Math.Round(shadowAlpha * ShadowAlphas[i]);
-            _shadows[i].Stroke = new SolidColorBrush(Color.FromArgb((byte)Math.Clamp(alpha, 0, 255), 0, 0, 0));
-        }
+        _rim.Stroke = new SolidColorBrush(GlassStyle.Rim(dark));
+        for (int i = 0; i < _shadows.Length; i++) _shadows[i].Stroke = new SolidColorBrush(GlassStyle.Shadow(dark, i));
         // 颜色变了要重画一遍描边/阴影（几何没变，_lastPlate 缓存会拦下重排，这里清掉它）
         _lastPlate = new RECT(-1, -1, -1, -1);
     }

@@ -8,7 +8,7 @@
 > 起点代码来自 [**lupanostefano/Gravitone**](https://github.com/lupanostefano/Gravitone)（MIT License，© 2026 Stefano Lupano），此后按自己的方向开发与维护。
 > 与上游作者无关；问题请提到本仓库，不要打扰上游。
 
-屏幕**顶部**是一条 macOS 风格的 **Dock**，配一个全屏**启动台**；Windows 原生任务栏留在底部——托盘图标、输入法、时钟、运行中窗口都还在系统原来那套里，不自绘第二份。
+一条 macOS 风格的 **Dock**，配一个全屏**启动台**；Windows 原生任务栏原样保留——托盘图标、输入法、时钟、运行中窗口都还在系统原来那套里，不自绘第二份。项目已经从"替换任务栏的外壳"收尾为单纯的 Dock：隐藏/还原任务栏、任务栏守卫、MacDock 菜单栏与自绘托盘相关代码均已删除。
 
 ---
 
@@ -33,6 +33,22 @@
 - **网页应用**：右键「添加网页应用…」，或直接把网址拖到 Dock 上
 - 玻璃板：三层渐隐阴影 + 圆角对齐设备像素 + 内外两道渐变高光；顶部时阴影只朝下，不会漏到板子下方
 
+### 音乐灵动岛（通用 SMTC）
+
+- 有播放器接入 Windows 系统媒体会话时，屏幕顶部居中显示一枚玻璃胶囊：封面 + 歌名 + 随专辑主色染色的律动条
+- 外观和 Dock 统一：与 Dock 的 `BackdropWindow` 共用 `GlassStyle`（同一套深浅色 tint、Squircle 连续圆角、1px 白 rim、三层阴影带），但直接画在音乐岛自己的**单窗** `GlassPlateVisual` 里，不再用两个分层窗口逐帧同步。内容底衬浅色 88% / 深色 80% 保证可读；封面按 Dock 图标的 22.5% 连续圆角裁切（不是 `Border.CornerRadius` 的圆弧，也不会露方形四角）
+- 动画：物理弹簧 `Core/Spring.cs`（1/240s 固定子步，保留速度可中断）；开 `response 0.42 / damping 0.8`，关 `response 0.45 / damping 1.0`（对齐 Boring Notch 的 SwiftUI 弹簧）。封面与律动条是共享节点，在收起/展开几何间连续插值（`matchedGeometryEffect` 思路）；展开文字/进度/控件从 `scale 0.8`（顶部锚点）到 1 并淡入
+- 鼠标悬停约 140 ms（或点一下）弹性展开：专辑封面、歌名/歌手、进度条与时间（仅当播放器上报时间轴）、上一首 / 播放暂停 / 下一首（仅显示播放器声明支持的控制）
+- 暂停后保留 2 分钟再隐藏；没有有效标题/会话时不建可见窗口；全屏应用、启动台、锁屏/睡眠时收起
+- 与 Dock 的位置约定：Dock 在顶部且自动隐藏时，Dock 被呼出的期间灵动岛暂时收起，两者不重叠；顶部 Dock 不自动隐藏时，灵动岛放在 Dock 玻璃板下方；Dock 在其它边时灵动岛独立在屏幕顶部
+- 层级：创建时在 topmost 带最上层；每 120ms 心跳检查实际 z 序，**只有另一个可见、未最小化、未 cloaked 的置顶窗口确实压住当前胶囊**才无激活 `SetWindowPos(HWND_TOPMOST)` 重新置顶（前台变化时也立即检查；不会每帧盲抢焦点）
+- 显示条件（必须全部满足）：设置开启且当前会话有非空标题媒体；状态为播放中，或暂停/缓冲/停止后 2 分钟内；非全屏应用、非启动台、无锁屏/睡眠/切换用户暂停原因；**没有与胶囊实际矩形相交的系统弹出层**（托盘溢出/快速设置/通知中心在底部或侧边、未碰到胶囊时保持显示；经典 `#32768`/XAML 菜单/开始/搜索/ShellExperience 宿主按真实窗口矩形判断；桌面右键宿主按显式规则；经典全屏 Alt+Tab 任务切换器隐藏）；屏幕顶部没有露出的原生任务栏；前台不是截图/录屏/GameBar 浮层；**顶部自动隐藏 Dock 与岛共享顶边舞台，但只做垂直让位**：Dock 是主 chrome，呼出时岛不隐藏。`DockWindow.UpdateMusicIslandDockYield()` 每帧用 Dock 自身 `_hide` 弹簧算 `amount=1-_hide`，`MusicIslandWindow.SetDockYield(amount, yieldCenterYPx)` 只改变窗口 Y：岛保持水平居中，X 永远是显示器中心，绝不向左右移动；若岛原本展开则先用 0.45s 临界阻尼弹簧收成正常胶囊，同时整窗平滑下移到 Dock 玻璃板正下方（板底 `EdgeGap+PlateThickness`，间隔 `YieldGapDiu=6 DIU`）。落位后仍是完整胶囊（封面+歌名+四柱律动），不缩成侧边卫星。Dock 收回时沿同一垂直路径上移回顶部；顶部常驻 Dock 时岛仍放在其下方；其它边独立顶部居中。`SetDockYield` 同时用于媒体中途出现时立即对齐
+- 退场：不再瞬间 `Hide()`。全屏视频、锁屏、启动台、暂停超时、截图/模态让位或媒体结束时，岛先以 `Core/Spring.cs` 临界阻尼 `response=0.45s, damping=1.0`（与 Dock 收起相同）向上滑出顶边并淡出，静止后才隐藏；若中途恢复显示则携带当前速度反向回位。实测预览从触发到完全隐藏约 **859ms**
+- Dock 收放节奏：`UI/DockWindow.cs` 的 `_hide` 用 `Core/Spring.cs` 临界阻尼弹簧。呼出 `response=0.22, damping=1.0`；收起 `response=0.45, damping=1.0`（与灵动岛关闭同参）；不再用指数 `Approach` 第一帧跳 22% 位移。RevealDelay 150ms、HideDelay 350ms 保留
+- 统一用 `Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager`，不针对任何播放器做专属适配；没有歌词、红心、网易云内存时钟或调试端口
+- 状态层单测覆盖：时间轴外推/拖动目标、换会话交接、多播放器栈、时间轴占位、旧封面防护
+- 设置「正在播放时显示音乐灵动岛」可关闭，对应配置 `MusicIsland`（默认 `true`）
+
 ### 往 Dock 里加东西
 
 三种方式，都是一次性生效、不用重启 Dock：
@@ -41,7 +57,7 @@
 2. 把文件 / 快捷方式 / 文件夹直接拖到 Dock 上
 3. 设置窗口里手动加条目
 
-右键菜单那条走 `D:\MacDock\add-to-dock.vbs`：先设好 `DOTNET_ROOT` 再以无窗口方式调 `MacDock.exe --add-to-dock "%1"`，写完配置广播 `MacDock.ReloadConfig`，运行中的 Dock 立刻重读并补建图标。
+右键菜单那条直接调 `MacDock.exe --add-to-dock "%1"`（安装版自包含，不再经过 vbs 启动器），写完配置广播 `MacDock.ReloadConfig`，运行中的 Dock 立刻重读并补建图标。
 
 ### 启动台
 
@@ -63,13 +79,13 @@
 | --- | --- |
 | 顶部 | **MacDock 的 Dock**（自动隐藏，让开 24 px） |
 | 底部 | **Windows 原生任务栏**，一切照旧 |
-| 是否隐藏原生任务栏 | **否**，而且不提供入口：这是一个单纯的 Dock，不替换任务栏（`ReplaceTaskbar` 字段只为兼容旧配置保留，默认 `false`） |
+| 是否隐藏原生任务栏 | **否**：隐藏/还原任务栏、任务栏守卫、MacDock 菜单栏与自绘托盘的代码已全部删除；旧配置里的 `ReplaceTaskbar` / `MenuBar` 等字段读取时忽略，保存后消失 |
 
 Dock 和任务栏可以各自换边：任务栏挪到底部、Dock 放顶部互不打架；判断"要不要给原生任务栏让位"只看**它是不是占了 Dock 那一条边**，不是看它可不可见。
 
 ## 构建
 
-需要 .NET 9 SDK（Windows）。本机的 SDK 在 `D:\dotnet`，`tools\*.ps1` 会自动设 `DOTNET_ROOT`。
+需要 .NET 10 SDK（Windows）。本机的 SDK 在 `D:\dotnet`（10.0.405，旁边保留 9.0.321 给旧项目），`tools\*.ps1` 会自动设 `DOTNET_ROOT`。
 
 ```powershell
 .\tools\build.ps1        # 编译（调试）
@@ -77,9 +93,10 @@ Dock 和任务栏可以各自换边：任务栏挪到底部、Dock 放顶部互�
 .\tools\build-setup.ps1  # 自包含发布 + Inno Setup 打安装包 → dist\MacDock-Setup-1.0.0.exe
 ```
 
-> **发布形态（2026-11-29 起）**：安装包用**自包含**发布，目标机不需要 .NET、不需要 `DOTNET_ROOT`，
-> 也没有 vbs 启动器——快捷方式直接指向 `MacDock.exe`。早期"self-contained 会让 ManagedShell 托盘
-> 服务初始化失败"的结论已随托盘面板删除而失效（现在只剩 `Interop/AppBarRelay.cs` 用 ManagedShell）。
+> **发布形态（2026-11-29 起）**：安装包用**自包含 .NET 10** 发布，目标机不需要 .NET、不需要 `DOTNET_ROOT`，
+> 也没有 vbs 启动器——快捷方式直接指向 `MacDock.exe`。2026-12-17 收尾后应用工程无任何第三方运行时 NuGet 依赖，
+> ManagedShell 与 `AppBarRelay.cs`、任务栏守卫 `MacDockGuard.exe` 均已删除；旧版"self-contained 会让 ManagedShell
+> 托盘服务初始化失败"的结论随这整套代码一起作废。
 
 其它脚本：`verify.ps1`（构建+校验）、`shot.ps1 -Region dock|top|full`（DPI 感知截图）、`add-webapp.ps1`、`quit.ps1`、`run.ps1`。
 
@@ -115,9 +132,11 @@ Dock 和任务栏可以各自换边：任务栏挪到底部、Dock 放顶部互�
 | `IconSize` | `32` | 静止图标（DIU），玻璃板高度 ≈ IconSize + 2×Pad |
 | `MagnifiedSize` | `44` | 悬停放大上限（DIU） |
 | `LaunchpadKey` | `115` | 启动台热键，`115` = F4 |
-| `ReplaceTaskbar` | `false` | 【已停用】不再有入口，只为兼容旧配置保留 |
+| `MusicIsland` | `true` | 有 SMTC 媒体会话时显示顶部通用音乐灵动岛 |
 
 > 改 `Edge` / `IconSize` 这类值要重启 Dock；`AutoHide`、热键也是。
+
+旧的 `ReplaceTaskbar`、`TaskbarHotkey`、`SafeMode`、`MenuBar`、`MenuBarOnAllDisplays`、`TrayOrder` 已从 schema 删除；带着这些键的旧配置仍可加载，下次保存时自动清掉。
 
 ## 快捷键
 

@@ -22,10 +22,8 @@
 
 ## 第三方组件
 
-由上游引入，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)：
-
-- **ManagedShell** — 托盘图标、AppBar 与 shell 交互
-- （上游曾使用，本项目已移除）**Vortice.Windows** — D3D11 / D3DCompiler / DirectComposition 的 genie 动画
+当前应用工程没有第三方运行时 NuGet 依赖，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。早先由上游引入的
+**ManagedShell**（托盘/菜单栏阶段）与 **Vortice.Windows**（genie 动画）都已随对应功能移除。
 
 ## 商标与美术
 

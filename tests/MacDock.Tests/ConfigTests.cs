@@ -1,4 +1,6 @@
 using MacDock.Core;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MacDock.Tests;
 
@@ -21,10 +23,38 @@ public class ConfigTests
     {
         var s = new DockSettings();
         // 这是一个单纯的 Dock，不替换任务栏：新配置也不许默认去动别人的任务栏（2026-12-16 用户明确）
-        Assert.False(s.ReplaceTaskbar);
         Assert.Equal(DockEdge.Bottom, s.Edge);
         Assert.Equal("", s.Language);
         Assert.Equal("", s.Display);
+        Assert.True(s.MusicIsland);
+    }
+
+    [Fact]
+    public void Legacy_taskbar_and_menu_bar_settings_are_ignored()
+    {
+        // 已删除的 ReplaceTaskbar / TaskbarHotkey / SafeMode / MenuBar / MenuBarOnAllDisplays / TrayOrder
+        // 仍可能留在旧配置里：反序列化不能因此失败，其余设置照常生效。
+        const string json = """
+            {
+              "Settings": {
+                "ReplaceTaskbar": true,
+                "TaskbarHotkey": "Ctrl+Alt+Shift+B",
+                "SafeMode": true,
+                "MenuBar": true,
+                "MenuBarOnAllDisplays": true,
+                "TrayOrder": ["guid:leftover"],
+                "Edge": "Top",
+                "AutoHide": true
+              }
+            }
+            """;
+        var options = new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } };
+        var config = JsonSerializer.Deserialize<DockConfig>(json, options);
+        Assert.NotNull(config);
+        Assert.Equal(DockEdge.Top, config.Settings.Edge);
+        Assert.True(config.Settings.AutoHide);
+        foreach (var removed in new[] { "ReplaceTaskbar", "TaskbarHotkey", "SafeMode", "MenuBar", "MenuBarOnAllDisplays", "TrayOrder" })
+            Assert.Null(typeof(DockSettings).GetProperty(removed));
     }
 
     [Theory]

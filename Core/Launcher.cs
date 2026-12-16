@@ -46,8 +46,8 @@ internal static class Launcher
 
     /// <summary>
     /// Starts the item with the "Run as administrator" verb. <paramref name="owner"/> must be a window of
-    /// ours in front: UAC puts its prompt in front only when asked from the foreground window, otherwise
-    /// it waits as a flashing taskbar button — and the taskbar is hidden.
+    /// ours in front: UAC puts its prompt in front only when asked from the foreground window;
+    /// otherwise the prompt can open behind the Dock or wait for attention instead.
     /// </summary>
     public static void LaunchAsAdmin(DockItem item, IntPtr owner)
     {

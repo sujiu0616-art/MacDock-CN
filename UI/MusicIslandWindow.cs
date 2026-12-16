@@ -1,0 +1,1149 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using MacDock.Core;
+using MacDock.Interop;
+using static MacDock.Interop.NativeMethods;
+using ShapeRectangle = System.Windows.Shapes.Rectangle;
+
+namespace MacDock.UI;
+
+/// <summary>
+/// Generic now-playing pill. One layered WPF window draws BOTH the glass (same GlassStyle as the
+/// Dock's BackdropWindow: tint, continuous-corner squircle, rim, three shadow bands) and the content.
+/// Keeping them in one render tree avoids two topmost layered windows drifting apart by a frame.
+///
+/// Motion is a physical, interruptible spring on width/height/radius (same approach as Apple fluid
+/// interfaces): hovering away mid-expand keeps velocity and settles back without a seam. Content views
+/// have fixed size and are revealed by a squircle Clip while opacity crosses over from compact to
+/// expanded — no Width/Height layout animation and no per-frame rebuild of a second window.
+/// </summary>
+internal sealed class MusicIslandWindow : Window
+{
+    const double StageWidth = 460, StageHeight = 250, TopMargin = 7;
+    const double CompactWidth = 236, CompactHeight = 36, CompactRadius = CompactHeight / 2;
+    const double ExpandedWidth = 388, ExpandedRadius = 30;
+    // Vertical yielding: while the primary top Dock is revealed, the island stays horizontally
+    // centred and slides directly below the Dock plate (never sideways to a Dock end).
+    public const double CompactPillHeight = CompactHeight;
+    public const double YieldGapDiu = 9;
+    const int HoverExpandMs = 140, HoverCollapseMs = 300;
+    static readonly TimeSpan PauseLinger = TimeSpan.FromMinutes(2);
+    static readonly Color DefaultAccentDark = Color.FromRgb(0xE8, 0xC8, 0x7C);
+    static readonly Color DefaultAccentLight = Color.FromRgb(0x9A, 0x6B, 0x16);
+    const string PlayGlyph = "\uE768", PauseGlyph = "\uE769", PreviousGlyph = "\uE892", NextGlyph = "\uE893";
+
+    readonly SmtcMediaService _media;
+    readonly MediaTimelineHold _timelineHold = new();
+
+    // Fixed geometry stage; only the plate rectangle/radius changes during a spring animation.
+    readonly Canvas _stage;
+    readonly GlassPlateVisual _glass;
+    readonly ShapeRectangle _hitArea;
+    readonly Canvas _contentLayer;
+    readonly TranslateTransform _contentShift = new();
+    readonly ScaleTransform _expandedScale = new(1, 1);
+
+    readonly Grid _compactView;
+    readonly TextBlock _compactTitle;
+    // Shared elements (SwiftUI matchedGeometryEffect equivalent): one album cover and one equalizer
+    // physically travel/interpolate between compact and expanded geometry instead of cross-fading copies.
+    readonly Border _morphCoverFrame;
+    readonly Image _morphCover;
+    readonly TextBlock _morphPlaceholder;
+    readonly EqualizerVisual _morphBars;
+    readonly ScaleTransform _morphBarsScale = new(1, 1);
+
+    readonly Grid _expandedView;
+    readonly StackPanel _textStack;
+    readonly TextBlock _titleText, _artistText;
+    readonly Grid _progressRow, _progressHit;
+    readonly Border _progressTrack, _progressFill;
+    readonly TextBlock _elapsedText, _totalText;
+    readonly StackPanel _controls;
+    readonly IslandButton _previousButton, _playButton, _nextButton;
+
+    readonly DispatcherTimer _hoverIn, _hoverOut, _linger, _layoutDeadline, _progressTick;
+
+    // Three springs share response/damping so the pill, radius and height move as one body.
+    readonly Spring _width = new(CompactWidth, 0.08);
+    readonly Spring _height = new(CompactHeight, 0.05);
+    readonly Spring _radius = new(CompactRadius, 0.02);
+    // Same critically damped response as the Dock retract / island close; used only for leaving the screen.
+    readonly Spring _exitSpring = new(0, 0.0015);
+    TimeSpan _lastFrame;
+    bool _animating;
+    bool _exiting;
+    long _exitStartedAt;
+    double _expandedTargetHeight = 84;
+    // Dock drives this directly from its own _hide spring: 0 = at top, 1 = yielded below the Dock.
+    double _dockAmount;
+    double _dockYieldCenterYPx;
+    bool _atHome = true;
+    bool _pendingExpand;
+    long _returnHoverSince;
+    bool _returnMouseWasDown;
+    // Desktop with no app windows: Dock is pinned open. Let the island expand below it and keep Dock visible.
+    // When a real window appears this goes false: Dock retracts and the island resets upward to compact at home.
+    bool _expandBelowDock;
+
+    IntPtr _hwnd;
+    MediaTrack? _track;
+    BitmapSource? _art;
+    bool _allowShow, _shown, _expanded;
+    DateTimeOffset? _pausedSince;
+    Display _display;
+    DockEdge _shadowEdge = DockEdge.Top;
+    double _topOffsetDiu;
+    string _placementKey = "";
+    Rect _currentPlate;
+    Color _accentColor = DefaultAccentDark;
+    Brush _accentBrush = Frozen(DefaultAccentDark);
+    Brush _primaryBrush = Frozen(Color.FromRgb(0xF7, 0xF7, 0xF9));
+    Brush _secondaryBrush = Frozen(Color.FromArgb(0xD0, 0xFF, 0xFF, 0xFF));
+    Brush _faintBrush = Frozen(Color.FromArgb(0xA8, 0xFF, 0xFF, 0xFF));
+    Brush _coverBackdrop = Frozen(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
+    Brush _trackBrush = Frozen(Color.FromArgb(0x35, 0xFF, 0xFF, 0xFF));
+    Brush _hoverBrush = Frozen(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF));
+    bool _seeking;
+    double _seekFraction, _seekPreviewFraction;
+    DateTimeOffset _seekPreviewUntil;
+
+    public MusicIslandWindow(SmtcMediaService media)
+    {
+        _media = media;
+        Title = "MacDock Music Island";
+        WindowStyle = WindowStyle.None;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        ResizeMode = ResizeMode.NoResize;
+        ShowInTaskbar = false;
+        ShowActivated = false;
+        Topmost = true;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Width = StageWidth;
+        Height = StageHeight;
+        Left = -32000;
+        Top = -32000;
+        Focusable = false;
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
+
+        _glass = new GlassPlateVisual { Width = StageWidth, Height = StageHeight, IsHitTestVisible = false };
+        _hitArea = new ShapeRectangle { Fill = Frozen(Color.FromArgb(2, 0, 0, 0)) };
+        _contentLayer = new Canvas { Width = StageWidth, Height = StageHeight, RenderTransform = _contentShift };
+        _stage = new Canvas { Width = StageWidth, Height = StageHeight, ClipToBounds = false };
+        _stage.Children.Add(_glass);
+        _stage.Children.Add(_hitArea);
+        _stage.Children.Add(_contentLayer);
+
+        // Compact content: fixed size, centred in the stage. During expansion it stays put and fades out.
+        // Its cover/bars are invisible layout spacers; the shared morph visuals occupy the same coordinates.
+        _compactTitle = new TextBlock
+        {
+            FontFamily = Typo.Ui, FontSize = 12.5, FontWeight = FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 6, 0),
+        };
+        var compactBarsSpace = new Border { Width = 21.6, Height = 16, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+        var compactCoverSpace = new Border { Width = 26, Height = 26, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+        _compactView = new Grid
+        {
+            Width = CompactWidth, Height = CompactHeight, Margin = new Thickness(0),
+            Background = Brushes.Transparent,
+        };
+        var compactInset = new Grid { Margin = new Thickness(7, 3, 10, 3), VerticalAlignment = VerticalAlignment.Center };
+        compactInset.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        compactInset.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        compactInset.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        compactInset.Children.Add(compactCoverSpace);
+        Grid.SetColumn(_compactTitle, 1); compactInset.Children.Add(_compactTitle);
+        Grid.SetColumn(compactBarsSpace, 2); compactInset.Children.Add(compactBarsSpace);
+        _compactView.Children.Add(compactInset);
+        Canvas.SetLeft(_compactView, (StageWidth - CompactWidth) / 2);
+        Canvas.SetTop(_compactView, TopMargin);
+        _contentLayer.Children.Add(_compactView);
+
+        // Expanded content: fixed width, height changes only when capability rows change (not each frame).
+        _expandedView = new Grid
+        {
+            // Canvas gives children unlimited space, so Width/Height must exclude this margin (unlike Grid stretch).
+            Width = ExpandedWidth - 32, Height = _expandedTargetHeight - 20, Margin = new Thickness(16, 10, 16, 10),
+            RenderTransform = _expandedScale, RenderTransformOrigin = new Point(0.5, 0),
+            Visibility = Visibility.Collapsed, Opacity = 0, IsHitTestVisible = false,
+        };
+        _expandedView.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _expandedView.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _expandedView.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var expandedCoverSpace = new Border { Width = 56, Height = 56, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+        var expandedBarsSpace = new Border { Width = 27, Height = 20, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+        _titleText = new TextBlock
+        {
+            FontFamily = Typo.Ui, FontSize = 15, FontWeight = FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
+        };
+        _artistText = new TextBlock
+        {
+            FontFamily = Typo.Ui, FontSize = 12.5, Margin = new Thickness(0, 3, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
+        };
+        _textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 8, 0) };
+        _textStack.Children.Add(_titleText);
+        _textStack.Children.Add(_artistText);
+        var top = new Grid();
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.Children.Add(expandedCoverSpace);
+        Grid.SetColumn(_textStack, 1); top.Children.Add(_textStack);
+        Grid.SetColumn(expandedBarsSpace, 2); top.Children.Add(expandedBarsSpace);
+        _expandedView.Children.Add(top);
+
+        _progressFill = new Border
+        {
+            Height = 4, CornerRadius = new CornerRadius(2), Background = _accentBrush,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Width = 0,
+        };
+        _progressTrack = new Border
+        {
+            Height = 4, CornerRadius = new CornerRadius(2),
+            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center,
+            Child = _progressFill, Cursor = Cursors.Arrow,
+        };
+        _progressHit = new Grid { Height = 18, Background = Brushes.Transparent };
+        _progressHit.Children.Add(_progressTrack);
+        _elapsedText = TimeLabel(HorizontalAlignment.Left);
+        _totalText = TimeLabel(HorizontalAlignment.Right);
+        var times = new Grid();
+        times.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        times.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        times.Children.Add(_elapsedText);
+        Grid.SetColumn(_totalText, 1); times.Children.Add(_totalText);
+        var progressStack = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+        progressStack.Children.Add(_progressHit);
+        progressStack.Children.Add(times);
+        _progressRow = new Grid { Visibility = Visibility.Collapsed, Children = { progressStack } };
+        Grid.SetRow(_progressRow, 1); _expandedView.Children.Add(_progressRow);
+
+        _previousButton = new IslandButton(PreviousGlyph, 18, 34, () => _ = _media.PreviousAsync());
+        _playButton = new IslandButton(PlayGlyph, 20, 34, () => _ = _media.TogglePlayPauseAsync());
+        _nextButton = new IslandButton(NextGlyph, 18, 34, () => _ = _media.NextAsync());
+        _controls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 0, 0),
+            Children = { _previousButton, _playButton, _nextButton }, Visibility = Visibility.Collapsed,
+        };
+        Grid.SetRow(_controls, 2); _expandedView.Children.Add(_controls);
+        Canvas.SetLeft(_expandedView, (StageWidth - ExpandedWidth) / 2);
+        Canvas.SetTop(_expandedView, TopMargin);
+        _contentLayer.Children.Add(_expandedView);
+
+        // Shared album art and equalizer always sit above the clipped text views. One instance each.
+        _morphCoverFrame = BuildCoverFrame(26, out _morphCover, out _morphPlaceholder);
+        _morphCoverFrame.IsHitTestVisible = false;
+        Canvas.SetLeft(_morphCoverFrame, 119); Canvas.SetTop(_morphCoverFrame, 12);
+        _stage.Children.Add(_morphCoverFrame);
+        _morphBars = new EqualizerVisual(height: 16, barWidth: 2.4, gap: 2.0)
+        {
+            RenderTransformOrigin = new Point(0, 0), RenderTransform = _morphBarsScale, IsHitTestVisible = false,
+        };
+        Canvas.SetLeft(_morphBars, 316.4); Canvas.SetTop(_morphBars, 17);
+        _stage.Children.Add(_morphBars);
+
+        Content = _stage;
+
+        _hoverIn = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(HoverExpandMs) };
+        _hoverIn.Tick += (_, _) =>
+        {
+            _hoverIn.Stop();
+            if (!_shown || _expanded || _exiting) return;
+            if (_atHome || _expandBelowDock) SetExpanded(true, animate: true);
+            else _pendingExpand = true;   // pointer entered while the capsule was still returning home
+        };
+        _hoverOut = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(HoverCollapseMs) };
+        _hoverOut.Tick += (_, _) => { _hoverOut.Stop(); if (_shown && _expanded && !_seeking) SetExpanded(false, animate: true); };
+        _linger = new DispatcherTimer(DispatcherPriority.Background);
+        _linger.Tick += (_, _) => { _linger.Stop(); RefreshVisibility(DateTimeOffset.UtcNow); };
+        _layoutDeadline = new DispatcherTimer(DispatcherPriority.Background);
+        _layoutDeadline.Tick += (_, _) =>
+        {
+            _layoutDeadline.Stop();
+            var now = DateTimeOffset.UtcNow;
+            if (_shown) { UpdateTargetLayout(now); UpdateProgress(now); }
+        };
+        _progressTick = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
+        _progressTick.Tick += (_, _) =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (_shown) UpdateProgress(now);
+            UpdateProgressTimer(now);
+        };
+        _stage.MouseEnter += OnStageEnter;
+        _stage.MouseLeave += OnStageLeave;
+        _stage.MouseLeftButtonUp += (_, e) =>
+        {
+            if (!_shown || _expanded || _exiting) return;
+            _hoverIn.Stop();
+            if (_atHome || _expandBelowDock) SetExpanded(true, animate: true);
+            else _pendingExpand = true;   // a click during the return is honored on the home frame
+            e.Handled = true;
+        };
+        _progressHit.MouseLeftButtonDown += OnProgressDown;
+        _progressHit.MouseMove += OnProgressMove;
+        _progressHit.MouseLeftButtonUp += OnProgressUp;
+        _progressHit.LostMouseCapture += (_, _) => { if (_seeking) { _seeking = false; UpdateProgress(DateTimeOffset.UtcNow); } };
+        _progressTrack.SizeChanged += (_, _) => { if (_shown) UpdateProgress(DateTimeOffset.UtcNow); };
+        Closed += (_, _) => { StopTimers(); StopAnimating(); };
+        ApplyTheme();
+        ApplyFrame();
+    }
+
+    static Brush Frozen(Color color) { var b = new SolidColorBrush(color); b.Freeze(); return b; }
+
+    static double Smooth(double t) { t = Math.Clamp(t, 0, 1); return t * t * (3 - 2 * t); }
+
+    static TextBlock TimeLabel(HorizontalAlignment align) => new()
+    {
+        FontFamily = Typo.Ui, FontSize = 10.5, HorizontalAlignment = align, Text = "",
+    };
+
+    static Border BuildCoverFrame(double size, out Image image, out TextBlock placeholder)
+    {
+        image = new Image { Stretch = Stretch.UniformToFill, Visibility = Visibility.Collapsed };
+        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+        placeholder = new TextBlock
+        {
+            Text = "\uE8D6", FontFamily = Typo.Icons, FontSize = Math.Round(size * 0.42),
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
+        var stack = new Grid();
+        stack.Children.Add(placeholder);
+        stack.Children.Add(image);
+        // Dock icons use the continuous 0.225×side squircle (IconArt.CornerRatio); cover art is an icon too.
+        // Border.CornerRadius does not clip its child Image, so a geometric Clip is mandatory.
+        return new Border
+        {
+            Width = size, Height = size, Background = Brushes.Transparent,
+            Clip = Squircle.Create(new Rect(0, 0, size, size), size * 0.225),
+            ClipToBounds = true, Child = stack, VerticalAlignment = VerticalAlignment.Center,
+        };
+    }
+
+    /// <summary>Re-reads the system theme; the glass palette comes from the same GlassStyle as the Dock.</summary>
+    public void ApplyTheme()
+    {
+        bool dark = Theme.IsDark;
+        _primaryBrush = Frozen(dark ? Color.FromRgb(0xF9, 0xF9, 0xFB) : Color.FromRgb(0x10, 0x11, 0x14));
+        _secondaryBrush = Frozen(dark ? Color.FromArgb(0xDC, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xD8, 0x1D, 0x1D, 0x22));
+        _faintBrush = Frozen(dark ? Color.FromArgb(0xBC, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xBA, 0x1D, 0x1D, 0x22));
+        _coverBackdrop = Frozen(dark ? Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1C, 0, 0, 0));
+        _trackBrush = Frozen(dark ? Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x38, 0, 0, 0));
+        _hoverBrush = Frozen(dark ? Color.FromArgb(0x34, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x26, 0, 0, 0));
+        _compactTitle.Foreground = _primaryBrush;
+        _titleText.Foreground = _primaryBrush;
+        _artistText.Foreground = _secondaryBrush;
+        _elapsedText.Foreground = _faintBrush;
+        _totalText.Foreground = _faintBrush;
+        _morphPlaceholder.Foreground = _faintBrush;
+        _morphCoverFrame.Background = _coverBackdrop;
+        _progressTrack.Background = _trackBrush;
+        _previousButton.SetTheme(_primaryBrush, _hoverBrush);
+        _playButton.SetTheme(_primaryBrush, _hoverBrush);
+        _nextButton.SetTheme(_primaryBrush, _hoverBrush);
+        UpdateAccent(dark);
+        _glass.SetTheme(dark);
+    }
+
+    void UpdateAccent(bool dark)
+    {
+        _accentColor = ArtworkAccent(_art, dark);
+        _accentBrush = Frozen(_accentColor);
+        _morphBars.SetColor(_accentColor);
+        _progressFill.Background = _accentBrush;
+    }
+
+    void OnStageEnter(object sender, MouseEventArgs e)
+    {
+        _hoverOut.Stop();
+        if (_shown && !_expanded && !_exiting)
+        {
+            _hoverIn.Interval = TimeSpan.FromMilliseconds(HoverExpandMs);
+            _hoverIn.Start();
+        }
+    }
+
+    void OnStageLeave(object sender, MouseEventArgs e)
+    {
+        _hoverIn.Stop();
+        _pendingExpand = false;
+        if (_shown && _expanded && !_seeking) _hoverOut.Start();
+    }
+
+    void SetExpanded(bool expanded, bool animate)
+    {
+        if (expanded && (_exiting || !(_atHome || _expandBelowDock))) return;
+        if (_expanded == expanded) return;
+        _expanded = expanded;
+        if (expanded) _pendingExpand = false;
+        if (!expanded && _seeking)
+        {
+            _seeking = false;
+            _progressHit.ReleaseMouseCapture();
+        }
+        var now = DateTimeOffset.UtcNow;
+        UpdateTargetLayout(now);
+        // Apple-style spring parameters, matching Boring Notch's SwiftUI island:
+        // open  .spring(response: 0.42, dampingFraction: 0.8)  (tiny organic overshoot)
+        // close .spring(response: 0.45, dampingFraction: 1.0)  (critically damped, no bounce)
+        double response = expanded ? 0.42 : 0.45;
+        double damping = expanded ? 0.80 : 1.0;
+        _width.Target = expanded ? ExpandedWidth : CompactWidth;
+        _width.Response = response; _width.DampingRatio = damping;
+        _height.Target = expanded ? _expandedTargetHeight : CompactHeight;
+        _height.Response = response; _height.DampingRatio = damping;
+        _radius.Target = expanded ? ExpandedRadius : CompactRadius;
+        _radius.Response = response; _radius.DampingRatio = damping;
+        if (!animate)
+        {
+            _width.Snap(_width.Target); _height.Snap(_height.Target); _radius.Snap(_radius.Target);
+            StopAnimating();
+            ApplyFrame();
+        }
+        else StartAnimating();
+        UpdateProgressTimer(now);
+    }
+
+    void StartAnimating()
+    {
+        if (_animating) return;
+        _animating = true;
+        _lastFrame = default;
+        CompositionTarget.Rendering += OnFrame;
+    }
+
+    void StopAnimating()
+    {
+        if (!_animating) return;
+        CompositionTarget.Rendering -= OnFrame;
+        _animating = false;
+        _lastFrame = default;
+    }
+
+    void OnFrame(object? sender, EventArgs e)
+    {
+        var now = ((RenderingEventArgs)e).RenderingTime;
+        if (now == _lastFrame) return;   // Rendering can fire more than once in a frame
+        double dt = _lastFrame == default ? 1.0 / 60 : Math.Min((now - _lastFrame).TotalSeconds, 1.0 / 30);
+        if (dt <= 0) return;
+        _lastFrame = now;
+        _width.Step(dt); _height.Step(dt); _radius.Step(dt); _exitSpring.Step(dt);
+        ApplyFrame();
+        if (_width.IsSettled && _height.IsSettled && _radius.IsSettled && _exitSpring.IsSettled)
+        {
+            _width.Snap(_width.Target); _height.Snap(_height.Target); _radius.Snap(_radius.Target);
+            _exitSpring.Snap(_exitSpring.Target);
+            bool finishedExit = _exiting && _exitSpring.Target == 1;
+            StopAnimating();
+            if (finishedExit) { FinishExit(); return; }
+            ApplyFrame();
+        }
+    }
+
+    /// <summary>Animate off the top edge with the same critically damped 0.45s response as the Dock retract.</summary>
+    void BeginExit()
+    {
+        if (_exiting) return;
+        _exiting = true;
+        _exitStartedAt = Environment.TickCount64;
+        _hoverIn.Stop();
+        _hoverOut.Stop();
+        if (_seeking) { _seeking = false; _progressHit.ReleaseMouseCapture(); }
+        if (_expanded) SetExpanded(false, true);
+        _progressTick.Stop();
+        _exitSpring.Target = 1;
+        _exitSpring.Response = 0.45;
+        _exitSpring.DampingRatio = 1.0;
+        StartAnimating();
+    }
+
+    void FinishExit()
+    {
+        Log.Info($"MusicIsland: retracted in {Environment.TickCount64 - _exitStartedAt}ms");
+        _exiting = false;
+        _exitSpring.Snap(0);
+        _returnHoverSince = 0;
+        _pendingExpand = false;
+        _shown = false;
+        _expanded = false;
+        _progressTick.Stop();
+        StopAnimating();
+        Hide();
+    }
+
+    /// <summary>One synchronous frame: glass shape, content clip, hit area and crossfade from the same spring values.</summary>
+    void ApplyFrame()
+    {
+        // Normal hover morph values.
+        double wNormal = Math.Max(2, _width.Value);
+        double hNormal = Math.Max(1, _height.Value);
+        double rNormal = Math.Clamp(_radius.Value, 0, Math.Min(wNormal, hNormal) / 2);
+
+        // Vertical yield amount (driven by Dock's own reveal spring). Geometry stays the normal island;
+        // only the window position moves downward so the Dock remains the unobstructed primary chrome.
+        double w = wNormal, h = hNormal, r = rNormal;
+
+        // Leaving the screen (fullscreen/lock/media end): slide the actual glass, clip and shared elements
+        // up through the top edge with the 0.45s critically damped retract spring.
+        double exit = Math.Clamp(_exitSpring.Value, 0, 1);
+        double exitOffset = exit * (TopMargin + h + 16);
+        var localPlate = new Rect((StageWidth - w) / 2, TopMargin, w, h);
+        var plate = new Rect(localPlate.X, TopMargin - exitOffset, w, h);
+        _currentPlate = plate;
+        _glass.SetPlate(plate, r, _shadowEdge);
+        _contentLayer.Clip = Squircle.Create(localPlate, r);
+        _contentShift.Y = -exitOffset;
+        Canvas.SetLeft(_hitArea, plate.Left);
+        Canvas.SetTop(_hitArea, plate.Top);
+        _hitArea.Width = w;
+        _hitArea.Height = h;
+        // Always accept pointer input while visible so a hover/click during the upstream return can be
+        // remembered. Expansion itself is still gated by _atHome (or the desktop-pinned exception).
+        _hitArea.IsHitTestVisible = _shown && !_exiting;
+
+        double progress = Math.Clamp((wNormal - CompactWidth) / (ExpandedWidth - CompactWidth), 0, 1);
+        // Keep content fully opaque while leaving: like the Dock, the whole capsule physically slides
+        // through the top edge. Fading during the slide made the first fullscreen retract read as a
+        // dissolve instead of a collapse.
+
+        // Choreography modelled on SwiftUI Dynamic Island implementations:
+        // compact copy fades quickly; expanded content enters with scale 0.8 -> 1 (top anchor) + opacity,
+        // while the shared album art / equalizer interpolate geometry through the whole spring.
+        double compactOpacity = 1 - Smooth(Math.Clamp(progress / 0.32, 0, 1));
+        double enter = Smooth(Math.Clamp((progress - 0.12) / 0.68, 0, 1));
+        _compactView.Visibility = compactOpacity > 0.004 ? Visibility.Visible : Visibility.Collapsed;
+        _compactView.Opacity = compactOpacity;
+        _compactView.IsHitTestVisible = _shown && !_exiting && (_atHome || _expandBelowDock) && compactOpacity > 0.35;
+        _expandedView.Visibility = enter > 0.004 ? Visibility.Visible : Visibility.Collapsed;
+        _expandedView.Opacity = enter;
+        _expandedView.IsHitTestVisible = _shown && !_exiting && (_atHome || _expandBelowDock) && enter > 0.65;
+        double scale = 0.8 + 0.2 * enter;
+        _expandedScale.ScaleX = _expandedScale.ScaleY = scale;
+
+        // matchedGeometryEffect equivalent: one cover 119,12,26 -> expanded 52,17,56;
+        // one equalizer 316.4,17 -> expanded 381,35 scale1.25. Yielding is purely vertical.
+        double coverSize = 26 + 30 * progress;
+        Canvas.SetLeft(_morphCoverFrame, 119 - 67 * progress);
+        Canvas.SetTop(_morphCoverFrame, 12 + 5 * progress - exitOffset);
+        _morphCoverFrame.Width = coverSize;
+        _morphCoverFrame.Height = coverSize;
+        _morphCoverFrame.Clip = Squircle.Create(new Rect(0, 0, coverSize, coverSize), coverSize * 0.225);
+        Canvas.SetLeft(_morphBars, 316.4 + 64.6 * progress);
+        Canvas.SetTop(_morphBars, 17 + 18 * progress - exitOffset);
+        double barsScale = 1 + 0.25 * progress;
+        _morphBarsScale.ScaleX = _morphBarsScale.ScaleY = barsScale;
+        _morphBars.Opacity = 1;
+
+        UpdatePlacement();
+    }
+
+    public void Update(MediaTrack? track, BitmapSource? art, bool allowShow, Display display, double topOffsetDiu, DockEdge shadowEdge)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => Update(track, art, allowShow, display, topOffsetDiu, shadowEdge)));
+            return;
+        }
+        var now = DateTimeOffset.UtcNow;
+        var previous = _track;
+        _allowShow = allowShow;
+        _display = display;
+        _shadowEdge = shadowEdge;
+        _topOffsetDiu = Math.Max(0, topOffsetDiu);
+        bool trackChanged = !ReferenceEquals(_track, track);
+        bool artChanged = !ReferenceEquals(_art, art);
+        if (track is not null)
+        {
+            if (track.State == MediaPlaybackState.Playing) _pausedSince = null;
+            else if (previous is null || previous.State == MediaPlaybackState.Playing
+                     || !string.Equals(previous.Identity, track.Identity, StringComparison.Ordinal) || _pausedSince is null)
+                _pausedSince = now;
+        }
+        _track = track;
+        if (trackChanged)
+        {
+            _timelineHold.Observe(track, now);
+            ScheduleLayoutDeadline(now);
+            ApplyTrack(now);
+        }
+        if (artChanged)
+        {
+            _art = art;
+            ApplyArtwork();
+        }
+        RefreshVisibility(now);
+        UpdatePlacement();
+    }
+
+    void ApplyTrack(DateTimeOffset now)
+    {
+        var track = _track;
+        if (track is null) return;
+        _compactTitle.Text = track.Title;
+        _titleText.Text = track.Title;
+        _artistText.Text = track.Artist;
+        _artistText.Visibility = string.IsNullOrWhiteSpace(track.Artist) ? Visibility.Collapsed : Visibility.Visible;
+        _previousButton.Visibility = track.CanPrevious ? Visibility.Visible : Visibility.Collapsed;
+        _playButton.Visibility = track.CanToggle ? Visibility.Visible : Visibility.Collapsed;
+        _nextButton.Visibility = track.CanNext ? Visibility.Visible : Visibility.Collapsed;
+        _playButton.SetGlyph(track.State == MediaPlaybackState.Playing ? PauseGlyph : PlayGlyph);
+        bool playing = track.State == MediaPlaybackState.Playing;
+        _morphBars.SetPlaying(playing);
+        _progressTrack.Cursor = track.CanSeek ? Cursors.Hand : Cursors.Arrow;
+        UpdateTargetLayout(now);
+        UpdateProgress(now);
+        UpdateProgressTimer(now);
+    }
+
+    void UpdateTargetLayout(DateTimeOffset now)
+    {
+        var track = _track;
+        if (track is null) return;
+        bool timeline = track.HasTimeline || _timelineHold.Holds(now);
+        bool controls = track.CanToggle || track.CanPrevious || track.CanNext;
+        _progressRow.Visibility = timeline ? Visibility.Visible : Visibility.Collapsed;
+        _controls.Visibility = controls ? Visibility.Visible : Visibility.Collapsed;
+        double height = 84 + (timeline ? 34 : 0) + (controls ? 32 : 0);
+        if (Math.Abs(_expandedTargetHeight - height) < 0.01) return;
+        _expandedTargetHeight = height;
+        _expandedView.Height = height - 20;
+        if (_expanded || !_width.IsSettled)
+        {
+            // Only the expanded height changes; keep width/radius where they are, settle height alone.
+            _height.Target = height;
+            _height.Response = 0.45; _height.DampingRatio = 1.0;
+            if (_shown) StartAnimating();
+        }
+    }
+
+    void ApplyArtwork()
+    {
+        var art = _art;
+        _morphCover.Source = art;
+        bool has = art is not null;
+        _morphCover.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+        _morphPlaceholder.Visibility = has ? Visibility.Collapsed : Visibility.Visible;
+        UpdateAccent(Theme.IsDark);
+    }
+
+    static Color ArtworkAccent(BitmapSource? art, bool dark)
+    {
+        if (art is null) return dark ? DefaultAccentDark : DefaultAccentLight;
+        try
+        {
+            var converted = new FormatConvertedBitmap(art, PixelFormats.Bgra32, null, 0);
+            int width = converted.PixelWidth, height = converted.PixelHeight;
+            if (width <= 0 || height <= 0) return dark ? DefaultAccentDark : DefaultAccentLight;
+            var pixels = new byte[width * height * 4];
+            converted.CopyPixels(pixels, width * 4, 0);
+            double r = 0, g = 0, b = 0; int n = 0;
+            for (int i = 0; i + 3 < pixels.Length; i += 64)
+            {
+                if (pixels[i + 3] < 64) continue;
+                b += pixels[i]; g += pixels[i + 1]; r += pixels[i + 2]; n++;
+            }
+            if (n == 0) return dark ? DefaultAccentDark : DefaultAccentLight;
+            r /= n; g /= n; b /= n;
+            double max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b));
+            if (max - min < 24) return dark ? Color.FromRgb(0xE7, 0xE9, 0xEF) : Color.FromRgb(0x5B, 0x5F, 0x6B);
+            double k = (dark ? 238 : 170) / Math.Max(1, max), mid = (max + min) / 2;
+            byte Boost(double v) => (byte)Math.Max(dark ? 74 : 46, Math.Min(255, (mid + (v - mid) * 1.35) * k));
+            return Color.FromRgb(Boost(r), Boost(g), Boost(b));
+        }
+        catch
+        {
+            return dark ? DefaultAccentDark : DefaultAccentLight;
+        }
+    }
+
+    void RefreshVisibility(DateTimeOffset now)
+    {
+        bool hasTrack = _track is { Title.Length: > 0 };
+        bool linger = _pausedSince is { } paused && now - paused < PauseLinger;
+        bool active = hasTrack && (_track!.State == MediaPlaybackState.Playing || linger);
+        bool show = _allowShow && active;
+        if (show)
+        {
+            if (!_shown)
+            {
+                _shown = true;
+                _expanded = false;
+                _returnHoverSince = 0;
+                _pendingExpand = false;
+                _seeking = false;
+                _seekPreviewUntil = default;
+                _hoverIn.Stop();
+                _hoverOut.Stop();
+                StopAnimating();
+                _width.Snap(CompactWidth); _height.Snap(CompactHeight); _radius.Snap(CompactRadius);
+                ApplyFrame();
+                Show();
+                UpdatePlacement(force: true);
+            }
+            else
+            {
+                if (_exiting || _exitSpring.Target > 0 || _exitSpring.Value > 0.001)
+                {
+                    // Re-entering mid-retract: reverse from the current position and velocity, no jump.
+                    if (_exiting) Log.Info($"MusicIsland: retract reversed after {Environment.TickCount64 - _exitStartedAt}ms");
+                    _exiting = false;
+                    _exitSpring.Target = 0;
+                    _exitSpring.Response = 0.30;
+                    _exitSpring.DampingRatio = 1.0;
+                    StartAnimating();
+                }
+                UpdateTargetLayout(now);
+                UpdateProgress(now);
+                UpdateProgressTimer(now);
+            }
+        }
+        else if (_shown && !_exiting)
+        {
+            // No hard Hide: glide up with the same 0.45s critically damped spring as the Dock.
+            _hoverIn.Stop();
+            _hoverOut.Stop();
+            if (_seeking) { _seeking = false; _progressHit.ReleaseMouseCapture(); }
+            if (_layoutDeadline.IsEnabled) _layoutDeadline.Stop();
+            BeginExit();
+        }
+        UpdateLingerTimer(now, hasTrack, linger);
+    }
+
+    void UpdateLingerTimer(DateTimeOffset now, bool hasTrack, bool linger)
+    {
+        _linger.Stop();
+        if (!hasTrack || _track is null || _track.State == MediaPlaybackState.Playing || !linger || _pausedSince is not { } paused) return;
+        double ms = (paused + PauseLinger - now).TotalMilliseconds + 40;
+        if (ms < 50) ms = 50;
+        _linger.Interval = TimeSpan.FromMilliseconds(ms);
+        _linger.Start();
+    }
+
+    void ScheduleLayoutDeadline(DateTimeOffset now)
+    {
+        _layoutDeadline.Stop();
+        var until = _timelineHold.UntilAt(now);
+        if (until == default) return;
+        double ms = (until - now).TotalMilliseconds + 60;
+        if (ms < 50) ms = 50;
+        _layoutDeadline.Interval = TimeSpan.FromMilliseconds(ms);
+        _layoutDeadline.Start();
+    }
+
+    void UpdateProgress(DateTimeOffset now)
+    {
+        var track = _track;
+        if (track is null) return;
+        if (!track.HasTimeline)
+        {
+            _progressFill.Width = 0;
+            _elapsedText.Text = "";
+            _totalText.Text = "";
+            return;
+        }
+        TimeSpan position;
+        if (_seeking) position = TimeSpan.FromSeconds(track.Duration.TotalSeconds * _seekFraction);
+        else if (now < _seekPreviewUntil) position = TimeSpan.FromSeconds(track.Duration.TotalSeconds * _seekPreviewFraction);
+        else position = track.PositionAtNow(now);
+        double width = _progressTrack.ActualWidth > 0 ? _progressTrack.ActualWidth : _progressHit.ActualWidth;
+        double ratio = track.Duration.TotalSeconds > 0 ? Math.Clamp(position.TotalSeconds / track.Duration.TotalSeconds, 0, 1) : 0;
+        _progressFill.Width = Math.Max(0, width * ratio);
+        _elapsedText.Text = FormatTime(position);
+        _totalText.Text = FormatTime(track.Duration);
+    }
+
+    void UpdateProgressTimer(DateTimeOffset now)
+    {
+        bool run = _shown && _expanded
+                   && (_track is { State: MediaPlaybackState.Playing, HasTimeline: true } || now < _seekPreviewUntil);
+        if (run) { if (!_progressTick.IsEnabled) _progressTick.Start(); }
+        else _progressTick.Stop();
+    }
+
+    static string FormatTime(TimeSpan value)
+    {
+        if (value < TimeSpan.Zero) value = TimeSpan.Zero;
+        return value.TotalHours >= 1 ? $"{(int)value.TotalHours}:{value.Minutes:00}:{value.Seconds:00}" : $"{value.Minutes}:{value.Seconds:00}";
+    }
+
+    void OnProgressDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_track is not { CanSeek: true, HasTimeline: true } || !_shown || _expandedView.Opacity < 0.8) return;
+        _seeking = true;
+        _seekPreviewUntil = default;
+        _progressHit.CaptureMouse();
+        UpdateSeek(e.GetPosition(_progressHit).X);
+        _progressTick.Start();
+        e.Handled = true;
+    }
+
+    void OnProgressMove(object sender, MouseEventArgs e)
+    {
+        if (!_seeking || e.LeftButton != MouseButtonState.Pressed) return;
+        UpdateSeek(e.GetPosition(_progressHit).X);
+        e.Handled = true;
+    }
+
+    void OnProgressUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_seeking) return;
+        UpdateSeek(e.GetPosition(_progressHit).X);
+        _seeking = false;
+        _progressHit.ReleaseMouseCapture();
+        _seekPreviewFraction = _seekFraction;
+        _seekPreviewUntil = DateTimeOffset.UtcNow.AddMilliseconds(900);
+        _ = _media.SeekAsync(_seekPreviewFraction);
+        UpdateProgress(DateTimeOffset.UtcNow);
+        UpdateProgressTimer(DateTimeOffset.UtcNow);
+        if (!_stage.IsMouseOver) _hoverOut.Start();
+        e.Handled = true;
+    }
+
+    void UpdateSeek(double x)
+    {
+        double width = _progressTrack.ActualWidth > 0 ? _progressTrack.ActualWidth : _progressHit.ActualWidth;
+        if (width <= 0) return;
+        _seekFraction = Math.Clamp(x / width, 0, 1);
+        UpdateProgress(DateTimeOffset.UtcNow);
+    }
+
+    /// <summary>True while the pill is actually on screen (not merely constructed).</summary>
+    public bool IsShown => _shown && IsVisible;
+
+    /// <summary>Puts this tool window back at the head of the topmost band without activating or moving it.</summary>
+    public void EnsureTopmost()
+    {
+        if (_hwnd == IntPtr.Zero || !IsShown) return;
+        SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+
+    /// <summary>
+    /// Checks the live z-order above us: is another visible, non-cloaked, topmost window of another process
+    /// overlapping the CURRENT pill rectangle (not just the transparent stage)? Used to re-raise only when
+    /// genuinely covered, instead of blindly calling SetWindowPos every heartbeat.
+    /// </summary>
+    /// <summary>Where the top-centred pill will be, even before the window is shown; used only for conflict prediction.</summary>
+    public static RECT CompactScreenRect(Display display, double topOffsetDiu = 0)
+    {
+        double scale = display.Scale > 0 ? display.Scale : 1;
+        int stageW = (int)Math.Round(StageWidth * scale), stageH = (int)Math.Round(StageHeight * scale);
+        int left = display.Bounds.Left + (display.Bounds.Width - stageW) / 2;
+        int top = display.Work.Top + (int)Math.Round(topOffsetDiu * scale);
+        int x = left + (int)Math.Round((StageWidth - CompactWidth) / 2 * scale);
+        int y = top + (int)Math.Round(TopMargin * scale);
+        return new RECT(x, y, x + (int)Math.Round(CompactWidth * scale), y + (int)Math.Round(CompactHeight * scale));
+    }
+
+    /// <summary>Physical screen rectangle of the pill currently drawn (for shell-overlay conflict checks).</summary>
+    public RECT ScreenPillRectPx()
+    {
+        // While hidden (e.g. already yielding to a popup), predict its returning compact rect so the
+        // overlap decision remains stable instead of flapping visible -> hidden -> visible.
+        if (!_shown) return CompactScreenRect(_display, _topOffsetDiu);
+        if (_hwnd == IntPtr.Zero || !GetWindowRect(_hwnd, out var window) || window.Width <= 0 || window.Height <= 0) return default;
+        int left = window.Left + (int)Math.Floor(_currentPlate.Left * window.Width / StageWidth);
+        int top = window.Top + (int)Math.Floor(_currentPlate.Top * window.Height / StageHeight);
+        int right = window.Left + (int)Math.Ceiling(_currentPlate.Right * window.Width / StageWidth);
+        int bottom = window.Top + (int)Math.Ceiling(_currentPlate.Bottom * window.Height / StageHeight);
+        return new RECT(left, top, right, bottom);
+    }
+
+    public bool IsCoveredByOtherTopmost()
+    {
+        if (_hwnd == IntPtr.Zero || !IsShown) return false;
+        var pill = ScreenPillRectPx();
+        if (pill.Width <= 0 || pill.Height <= 0) return false;
+        int left = pill.Left, top = pill.Top, right = pill.Right, bottom = pill.Bottom;
+        uint self = (uint)Environment.ProcessId;
+        for (var h = MacDock.Interop.NativeMethods.GetWindow(_hwnd, GW_HWNDPREV); h != IntPtr.Zero; h = MacDock.Interop.NativeMethods.GetWindow(h, GW_HWNDPREV))
+        {
+            if (!IsWindowVisible(h) || IsIconic(h) || IsCloaked(h)) continue;
+            if (((long)GetWindowLongPtr(h, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) continue;
+            GetWindowThreadProcessId(h, out uint pid);
+            if (pid == self) continue;
+            if (!GetWindowRect(h, out var other) || other.Width <= 0 || other.Height <= 0) continue;
+            if (other.Left < right && other.Right > left && other.Top < bottom && other.Bottom > top) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Dock is the primary top chrome. amount (0..1) comes from Dock's own reveal spring; while it rises
+    /// the island collapses (if expanded) and glides straight DOWN to the given screen-pixel centre Y,
+    /// staying horizontally centred under the Dock. When the Dock retracts it glides back up and is a
+    /// complete normal capsule again. No side satellite and no horizontal displacement.
+    /// </summary>
+    public void SetDockYield(double amount, double yieldCenterYPx, bool allowExpandBelowDock)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => SetDockYield(amount, yieldCenterYPx, allowExpandBelowDock)));
+            return;
+        }
+        amount = Math.Clamp(amount, 0, 1);
+        bool anchorChanged = amount > 0.0001 && Math.Abs(yieldCenterYPx - _dockYieldCenterYPx) > 0.1;
+        bool pinnedChanged = allowExpandBelowDock != _expandBelowDock;
+        if (Math.Abs(amount - _dockAmount) < 0.00001 && !anchorChanged && !pinnedChanged) return;
+        _dockYieldCenterYPx = yieldCenterYPx;
+        _dockAmount = amount;
+        _expandBelowDock = allowExpandBelowDock;
+        // Unlock the moment Y is back at its original top position (not later when Dock amount reaches 0).
+        double scale = _display.Scale > 0 ? _display.Scale : 1;
+        double normalCenterY = _display.Work.Top + (_topOffsetDiu + TopMargin + CompactHeight / 2) * scale;
+        bool wasAtHome = _atHome;
+        _atHome = amount <= 0 || yieldCenterYPx <= normalCenterY + 0.5;
+        // An ordinary Dock reveal collapses an expanded island. A desktop-pinned Dock is different:
+        // expansion below it is explicitly allowed. When a window appears pinned flips false and the
+        // expanded card resets to compact while Y follows the retracting Dock back home.
+        if (amount > 0.0001 && !_expandBelowDock && _expanded) SetExpanded(false, animate: true);
+        if (_shown && !_exiting)
+        {
+            ApplyFrame();
+            // Do not rely on WPF MouseEnter while the layered window itself is being moved every frame.
+            // Poll the real OS cursor and button state: remember how long it has been over the MOVING pill
+            // and honor a real click immediately when home. This works even when the pointer tracks the
+            // capsule upward continuously.
+            bool over = CursorOverPill(12);
+            bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            bool pressed = down && !_returnMouseWasDown;
+            _returnMouseWasDown = down;
+            long nowTicks = Environment.TickCount64;
+            if (!over)
+            {
+                _returnHoverSince = 0;
+                _pendingExpand = false;
+            }
+            else
+            {
+                if (_returnHoverSince == 0) _returnHoverSince = nowTicks;
+                if (pressed) _pendingExpand = true;
+                if (!_expanded && (_atHome || _expandBelowDock))
+                {
+                    long elapsed = nowTicks - _returnHoverSince;
+                    if (_pendingExpand || elapsed >= HoverExpandMs)
+                    {
+                        _returnHoverSince = 0;
+                        _pendingExpand = false;
+                        _hoverIn.Stop();
+                        SetExpanded(true, animate: true);
+                    }
+                    else if (!_hoverIn.IsEnabled)
+                    {
+                        // Finish the remaining dwell even if the Dock stops rendering right at home.
+                        _hoverIn.Interval = TimeSpan.FromMilliseconds(HoverExpandMs - elapsed);
+                        _hoverIn.Start();
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>Is the system cursor currently inside the drawn pill (or 8px padding)?</summary>
+    bool CursorOverPill(int marginPx = 8)
+    {
+        if (_hwnd == IntPtr.Zero || !GetCursorPos(out var pt)) return false;
+        var r = ScreenPillRectPx();
+        return r.Width > 0 && r.Height > 0
+            && pt.X >= r.Left - marginPx && pt.X <= r.Right + marginPx
+            && pt.Y >= r.Top - marginPx && pt.Y <= r.Bottom + marginPx;
+    }
+
+    void UpdatePlacement(bool force = false)
+    {
+        if (_hwnd == IntPtr.Zero || _display.Scale <= 0 || !_shown) return;
+        double scale = _display.Scale;
+        int width = (int)Math.Round(StageWidth * scale), height = (int)Math.Round(StageHeight * scale);
+        double normalCenterX = _display.Bounds.Left + _display.Bounds.Width / 2.0;
+        double normalCenterY = _display.Work.Top + (_topOffsetDiu + TopMargin + CompactHeight / 2) * scale;
+        double centerX = normalCenterX, centerY = normalCenterY;
+        if (_dockAmount > 0)
+        {
+            // Only Y changes. X remains the display centre. Dock passes the live required centre Y
+            // (current plate bottom + gap + half pill); never go higher than the normal top position.
+            centerY = Math.Max(normalCenterY, _dockYieldCenterYPx);
+        }
+        int left = (int)Math.Round(centerX - StageWidth / 2 * scale);
+        int top = (int)Math.Round(centerY - (TopMargin + CompactHeight / 2) * scale);
+        string key = width + "x" + height + "@" + left + "," + top;
+        if (!force && key == _placementKey) return;
+        _placementKey = key;
+        SetWindowPos(_hwnd, HWND_TOPMOST, left, top, width, height, SWP_NOACTIVATE);
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        _hwnd = new WindowInteropHelper(this).Handle;
+        MakeToolWindow(_hwnd);
+        UpdatePlacement(force: true);
+    }
+
+    void StopTimers()
+    {
+        _hoverIn.Stop(); _hoverOut.Stop(); _linger.Stop(); _layoutDeadline.Stop(); _progressTick.Stop();
+    }
+
+    /// <summary>Draws the same glass recipe as BackdropWindow in the island's own render tree.</summary>
+    sealed class GlassPlateVisual : FrameworkElement
+    {
+        Rect _plate;
+        double _radius;
+        DockEdge _edge = DockEdge.Top;
+        bool _themeSet;
+        Brush _tint = Brushes.Transparent, _veil = Brushes.Transparent;
+        Pen _rim = new(Brushes.White, 1);
+        Pen[] _shadows = [new Pen(Brushes.Black, 1), new Pen(Brushes.Black, 1), new Pen(Brushes.Black, 1)];
+
+        public void SetTheme(bool dark)
+        {
+            _tint = Frozen(GlassStyle.Tint(dark));
+            _veil = Frozen(GlassStyle.Veil(dark));
+            var rim = new Pen(Frozen(GlassStyle.Rim(dark)), 1) { LineJoin = PenLineJoin.Round };
+            rim.Freeze();
+            _rim = rim;
+            var shadows = new Pen[3];
+            for (int i = 0; i < 3; i++)
+            {
+                var pen = new Pen(Frozen(GlassStyle.Shadow(dark, i)), GlassStyle.ShadowBands[i]) { LineJoin = PenLineJoin.Round };
+                pen.Freeze();
+                shadows[i] = pen;
+            }
+            _shadows = shadows;
+            _themeSet = true;
+            InvalidateVisual();
+        }
+
+        public void SetPlate(Rect plate, double radius, DockEdge edge)
+        {
+            if (_plate == plate && Math.Abs(_radius - radius) < 0.001 && _edge == edge) return;
+            _plate = plate; _radius = radius; _edge = edge;
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (!_themeSet || _plate.Width <= 0 || _plate.Height <= 0) return;
+            var body = Squircle.Create(_plate, _radius);
+            dc.DrawGeometry(_tint, null, body);
+            dc.DrawGeometry(_veil, null, body);
+
+            for (int i = 0; i < 3; i++)
+            {
+                double band = GlassStyle.ShadowBands[i];
+                double growUp = _edge is DockEdge.Bottom or DockEdge.Top ? 0 : band;
+                double growDown = _edge == DockEdge.Top ? band * 0.35 : band;
+                double growLeft = _edge == DockEdge.Right ? 0 : band;
+                double growRight = _edge == DockEdge.Left ? 0 : band;
+                double grow = Math.Min(Math.Min(growLeft, growRight), Math.Min(growUp, growDown));
+                double half = band / 2;
+                var rect = new Rect(
+                    _plate.X - growLeft + half, _plate.Y - growUp + half,
+                    Math.Max(0, _plate.Width + growLeft + growRight - band),
+                    Math.Max(0, _plate.Height + growUp + growDown - band));
+                dc.DrawGeometry(null, _shadows[i], Squircle.Create(rect, Math.Max(0, _radius + grow - half)));
+            }
+
+            const double inset = GlassStyle.RimInset;
+            var rimRect = new Rect(_plate.X + inset, _plate.Y + inset, Math.Max(0, _plate.Width - 2 * inset), Math.Max(0, _plate.Height - 2 * inset));
+            dc.DrawGeometry(null, _rim, Squircle.Create(rimRect, Math.Max(0, _radius - inset)));
+        }
+    }
+
+    sealed class EqualizerVisual : StackPanel
+    {
+        static readonly double[] Rest = [0.34, 0.62, 0.46, 0.30];
+        static readonly double[] Periods = [0.42, 0.55, 0.37, 0.50];
+        readonly ShapeRectangle[] _bars = new ShapeRectangle[4];
+        readonly ScaleTransform[] _scales = new ScaleTransform[4];
+
+        public EqualizerVisual(double height, double barWidth, double gap)
+        {
+            Orientation = Orientation.Horizontal;
+            Height = height;
+            IsHitTestVisible = false;
+            for (int i = 0; i < 4; i++)
+            {
+                var scale = new ScaleTransform(1, Rest[i]);
+                var bar = new ShapeRectangle
+                {
+                    Width = barWidth, Height = height, RadiusX = barWidth / 2, RadiusY = barWidth / 2,
+                    RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = scale,
+                    Margin = new Thickness(i == 0 ? 0 : gap, 0, i == 3 ? 0 : gap, 0),
+                };
+                _bars[i] = bar; _scales[i] = scale;
+                Children.Add(bar);
+            }
+            SetColor(DefaultAccentDark);
+        }
+
+        public void SetColor(Color color)
+        {
+            var brush = Frozen(color);
+            foreach (var bar in _bars) bar.Fill = brush;
+        }
+
+        public void SetPlaying(bool playing)
+        {
+            Opacity = playing ? 1 : 0.55;
+            for (int i = 0; i < _bars.Length; i++)
+            {
+                _scales[i].BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                _scales[i].ScaleY = Rest[i];
+                if (!playing) continue;
+                var animation = new DoubleAnimation(0.22, 1.0, TimeSpan.FromSeconds(Periods[i]))
+                {
+                    AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever,
+                    EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+                };
+                Timeline.SetDesiredFrameRate(animation, 24);
+                _scales[i].BeginAnimation(ScaleTransform.ScaleYProperty, animation);
+            }
+        }
+    }
+
+    sealed class IslandButton : Border
+    {
+        readonly TextBlock _glyph;
+        Brush _hover = Frozen(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF));
+
+        public IslandButton(string glyph, double glyphSize, double box, Action click)
+        {
+            Width = box; Height = box; CornerRadius = new CornerRadius(box / 2);
+            Background = Brushes.Transparent; Cursor = Cursors.Hand;
+            Child = _glyph = new TextBlock
+            {
+                Text = glyph, FontFamily = Typo.Icons, FontSize = glyphSize,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false,
+            };
+            MouseEnter += (_, _) => Background = _hover;
+            MouseLeave += (_, _) => Background = Brushes.Transparent;
+            MouseLeftButtonUp += (_, e) => { click(); e.Handled = true; };
+        }
+
+        public void SetGlyph(string glyph) => _glyph.Text = glyph;
+
+        public void SetTheme(Brush foreground, Brush hover)
+        {
+            _glyph.Foreground = foreground;
+            _hover = hover;
+            Background = Brushes.Transparent;
+        }
+    }
+}

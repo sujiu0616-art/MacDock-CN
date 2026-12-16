@@ -9,9 +9,9 @@ namespace MacDock.Core;
 /// 为什么走 WinRT Toast 而不是自己画浮层：用户要的是"系统级"——能进通知中心、受 Windows 通知设置管；
 /// 而 Dock 在游戏全屏时是 SW_HIDE 的，自己画的浮层反倒弹不出来。
 ///
-/// 为什么不直接调 WinRT：本工程是 <c>net9.0-windows</c>，没有 CsWinRT 投影；改 TFM 会连带
-/// <c>tools\*.ps1</c> 里写死的 <c>bin\Debug\net9.0-windows\</c> 与发布目录一整套。这里用一条
-/// <c>-EncodedCommand</c> 的 PowerShell 子进程发（切换勿扰是低频动作，起一个进程无感）。
+/// 现在工程的目标框架已带 Windows SDK 投影（音乐灵动岛用它读 SMTC），但 Toast 继续走已验证的
+/// <c>-EncodedCommand</c> PowerShell 子进程：AUMID 注册、图标解码与 <c>--toast-test</c> 这条路径都依赖它，
+/// 且切换勿扰是低频动作，起一个进程无感。
 ///
 /// 图标也交给那条脚本：Toast 只认 png/jpg（给 .ico 或 exe 路径就是空白），而 ico 里是 PNG 帧，
 /// System.Drawing 解出来是彩色噪点、WPF 的 IconBitmapDecoder 才对 —— 但那套在无 Application 的

@@ -335,7 +335,7 @@ internal sealed class LaunchpadWindow : Window
     void Place()
     {
         if (_hwnd == IntPtr.Zero) return;
-        // 铺满整块屏，只给顶部菜单栏留出那条 26 DIU：Dock 那条带也要盖住（Dock 此时已隐藏），
+        // 铺满整块屏（ScreenRect 取显示器全边界），Dock 那条带也要盖住（Dock 此时已隐藏），
         // 否则启动台底下会露出一条没模糊的桌面。
         var rect = ScreenRect();
         SetWindowPos(_hwnd, HWND_TOPMOST, rect.Left, rect.Top, rect.Width, rect.Height, SWP_NOACTIVATE);
@@ -1033,8 +1033,7 @@ internal sealed class LaunchpadGlass : AcrylicWindow   // 只用它的分层窗�
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        // Same wallpaper frost as the menu bar: the OS blur on this build is nearly opaque, and a
-        // launchpad that hides the desktop entirely is exactly what macOS does not do.
+        // 壁纸磨砂：系统模糊在这版 Windows 上几乎不透明，启动台若把桌面彻底盖死就失去了 macOS 的层次感。
         // 不用系统的 accent 模糊：这台 Win11 上它渲染成一块不透明的灰板（就是"浅色启动台很丑"的根因）。
         // 启动台本身就是分层窗口，靠 tint 的真透明即可。
     }

@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net9.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -42,21 +42,4 @@
     <InternalsVisibleTo Include="MacDock.Tests" />
   </ItemGroup>
 
-  <ItemGroup>
-    <PackageReference Include="ManagedShell" Version="0.0.374" />
-  </ItemGroup>
-
-  <!-- The taskbar guard runs this same app under its own process name (see Core/Guard.cs):
-       a copy of the app host still loads MacDock.dll from the same folder. -->
-  <Target Name="CopyGuardHost" AfterTargets="Build">
-    <Copy SourceFiles="$(TargetDir)$(AssemblyName).exe" DestinationFiles="$(TargetDir)MacDockGuard.exe" SkipUnchangedFiles="true" Retries="10" RetryDelayMilliseconds="500" />
-  </Target>
-
-  <!-- Same trick for the published copy (single-file or not). -->
-  <Target Name="CopyGuardHostOnPublish" AfterTargets="Publish">
-    <Copy SourceFiles="$(PublishDir)$(AssemblyName).exe" DestinationFiles="$(PublishDir)MacDockGuard.exe" SkipUnchangedFiles="true" Retries="10" RetryDelayMilliseconds="500" />
-  </Target>
-
 </Project>
-
-

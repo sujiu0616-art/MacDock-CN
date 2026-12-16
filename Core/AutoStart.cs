@@ -10,8 +10,6 @@ internal static class AutoStart
     // Where Task Manager's "Startup apps" page records the entries the user disabled.
     const string ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
     const string ValueName = "MacDock";
-    const string FallbackValueName = "MacDockRestoreTaskbar";
-    public const string FallbackArg = "--restore-taskbar-if-orphaned";
 
     public const string AutoStartArg = "--autostart";
     const string TaskName = "MacDock";
@@ -127,7 +125,11 @@ internal static class AutoStart
             using (var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true))
                 run?.DeleteValue("WinDock", throwOnMissingValue: false);
             using (var runOnce = Registry.CurrentUser.OpenSubKey(RunOnceKey, writable: true))
+            {
                 runOnce?.DeleteValue("WinDockRestoreTaskbar", throwOnMissingValue: false);
+                // 旧版隐藏任务栏时留下的登录兜底；现在不再有这条路径，升级时不能让它再被执行。
+                runOnce?.DeleteValue("MacDockRestoreTaskbar", throwOnMissingValue: false);
+            }
             using (var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey, writable: true))
                 approved?.DeleteValue("WinDock", throwOnMissingValue: false);
             if (RunSchtasks("/Query /TN \"WinDock\"").Code == 0) RunSchtasks("/Delete /TN \"WinDock\" /F");
@@ -135,25 +137,6 @@ internal static class AutoStart
         catch (Exception ex)
         {
             Log.Error(ex, "Removing the autostart entries of the first version");
-        }
-    }
-
-    /// <summary>
-    /// While the taskbar is hidden, a one-shot entry restores it at the next sign-in if no MacDock
-    /// hid it again by then: covers a power cut, a forced restart or a disabled autostart.
-    /// Windows deletes RunOnce entries before running them.
-    /// </summary>
-    public static void SetRestoreFallback(bool enabled)
-    {
-        try
-        {
-            using var runOnce = Registry.CurrentUser.CreateSubKey(RunOnceKey);
-            if (enabled) runOnce.SetValue(FallbackValueName, $"{Command} {FallbackArg}");
-            else runOnce.DeleteValue(FallbackValueName, throwOnMissingValue: false);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Setting the sign-in taskbar restore");
         }
     }
 
@@ -185,6 +168,7 @@ internal static class AutoStart
 
     public static void Set(bool enabled)
     {
+        RemoveLegacyEntries();
         try
         {
             using (var run = Registry.CurrentUser.CreateSubKey(RunKey))
@@ -206,7 +190,7 @@ internal static class AutoStart
 
     /// <summary>
     /// Windows holds back <c>Run</c> entries for 10-15 seconds after sign-in. A scheduled task with a
-    /// logon trigger starts at once, so the dock and the menu bar are up with the desktop.
+    /// logon trigger starts at once, so the Dock is up with the desktop.
     /// The Run entry stays as a fallback (the single-instance mutex makes the second start a no-op).
     /// </summary>
     static void EnsureLogonTask()

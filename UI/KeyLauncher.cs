@@ -96,7 +96,7 @@ internal static class KeyLauncher
 
     /// <summary>
     /// 按下 Win 时通知（**不拦截**，原生开始菜单照常弹出）。
-    /// DockWindow 用它把菜单栏 + Dock 立刻放出来，配合原生开始菜单一起出现。
+    /// DockWindow 用它把 Dock 立刻放出来，配合原生开始菜单一起出现。
     /// </summary>
     public static Action? OnWinDown;
 
@@ -178,7 +178,7 @@ internal static class KeyLauncher
                     if (_keyLog)
                         Log.Info($"Key: vk=0x{info.vkCode:X2} ({info.vkCode}) scan=0x{info.scanCode:X2} flags=0x{info.flags:X}");
 
-                    // 单按 Win / Win 组合键：都先把外壳（菜单栏 + Dock）放出来。
+                    // 单按 Win / Win 组合键：都先把 Dock 放出来。
                     // 只通知，不吞键 —— 开始菜单由系统自己弹，零延迟、零副作用。
                     if (info.vkCode == 0x5B || info.vkCode == 0x5C)
                     {

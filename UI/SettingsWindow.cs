@@ -48,6 +48,7 @@ internal sealed class SettingsWindow : Window
         panel.Children.Add(Check(Loc.T("Win+1 … Win+9 open the Dock's apps"), _settings.NumberShortcuts, v => _settings.NumberShortcuts = v));
         panel.Children.Add(Check(Loc.T("Game Mode: no notification bouncing"), _settings.GameMode, v => _settings.GameMode = v));
         panel.Children.Add(Check(Loc.T("Turn Game Mode on while a full-screen app is in front"), _settings.GameModeAuto, v => _settings.GameModeAuto = v));
+        panel.Children.Add(Check(Loc.T("Show the music island while something is playing"), _settings.MusicIsland, v => _settings.MusicIsland = v));
         panel.Children.Add(new TextBlock
         {
             Text = Loc.T("Game Mode shortcut: {0}", _settings.GameModeHotkey.Replace("+", " + ")),

@@ -21,29 +21,13 @@ internal static class Program
             Log.Info($"Environment: ELECTRON_RUN_AS_NODE={electronNode} inherited - cleared for child processes");
         }
 
-        // The guard runs this same app under another name, without any UI (see Core/Guard.cs).
-        switch (args.FirstOrDefault())
-        {
-            case Guard.SpawnArg:
-                return Guard.RunSpawner(args);
-            case Guard.WatchArg:
-                return Guard.RunGuard(args);
-            case "--restore-taskbar":
-                // Emergency switch: shows the Windows taskbar whatever state it was left in.
-                TaskbarState.Restore(force: true);
-                return 0;
-            case AutoStart.FallbackArg:
-                TaskbarState.RestoreIfOrphaned();
-                return 0;
-            case "--launchpad":
-                // 自测与验收入口：只开启动台，不接管任务栏、不建 Dock。
-                return LaunchpadWindow.RunStandalone();
-        }
+        // 自测与验收入口：只开启动台，不建 Dock。
+        if (args.FirstOrDefault() == "--launchpad") return LaunchpadWindow.RunStandalone();
         if (CommandLine.Run(args) is int code) return code;
         return RunDock();
     }
 
-    // Kept out of Main so the guard never loads WPF.
+    // Kept out of Main so command-line paths never load WPF.
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int RunDock()
     {
@@ -66,23 +50,17 @@ internal sealed class App : Application
             Log.Error(args.Exception, "Unhandled exception");
             args.Handled = true;
         };
-        // Last chance on a fatal crash; the guard covers the cases where not even this runs.
+        // Keep a record of fatal crashes that bypass the dispatcher handler.
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
             if (args.ExceptionObject is Exception ex) Log.Error(ex, "Fatal error");
-            TaskbarState.Restore(onlyForPid: Environment.ProcessId);
         };
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => TaskbarState.Restore(onlyForPid: Environment.ProcessId);
 
-        // Started at sign-in, possibly before Explorer has its taskbar: the tray and the app bars need it.
+        // Started at sign-in, possibly before Explorer has its taskbar: the notification icon and the Dock's app bar need it.
         if (Environment.GetCommandLineArgs().Contains(AutoStart.AutoStartArg)) WaitForExplorer();
 
         Theme.Refresh();
         var config = DockConfig.LoadOrCreate();
-        // "替换任务栏"关着的时候，任何来源留下的隐藏都该在这一步撤销：
-        // 开机那一步（--hide-taskbar）在旧版本里是无条件藏的，marker 的 owner 又是一个已经退出的进程，
-        // 主进程按 pid 匹配恢复不到它 —— 表现就是"重启后 Windows 任务栏不见了"。
-        if (!config.Settings.ReplaceTaskbar) TaskbarState.Restore(force: true);
         Loc.Init(config.Settings.Language);
         // 自启的真相在设置里：开着就补 Run 键/登录任务，关着就把残留清掉（安装包会无条件写入）。
         AutoStart.Reconcile(config.Settings.StartWithWindows);
@@ -102,7 +80,7 @@ internal sealed class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        // Always hand the reserved strip and the taskbar back.
+        // Always release the Dock's app-bar reservation, timers and hooks.
         _dock?.ReleaseShell();
         base.OnExit(e);
     }

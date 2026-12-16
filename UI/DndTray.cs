@@ -7,8 +7,8 @@ namespace MacDock.UI;
 /// 通知区域（系统托盘）里的"打游戏勿扰"指示：常驻一个图标，月亮是紫的 = 勿扰开着，灰的 = 关着；
 /// 左键/右键点一下切换。用户不用去翻右键菜单也知道现在是什么状态。
 ///
-/// 为什么不挂 ManagedShell 的托盘宿主：那是给别的程序转发图标用的（菜单栏时代的东西），
-/// 我们只要一个自己的图标，<c>Shell_NotifyIcon</c> 就够，回调消息直接进 Dock 窗口的 WndProc。
+/// 只放自己的一个图标：不转发其它程序的托盘图标，<c>Shell_NotifyIcon</c> 就够，
+/// 回调消息直接进 Dock 窗口的 WndProc。
 ///
 /// 两张图标由 <c>app\tools\make-tray-icons.ps1</c> 生成，随输出目录发布。
 /// </summary>

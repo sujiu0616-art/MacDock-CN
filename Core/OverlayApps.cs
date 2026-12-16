@@ -28,7 +28,7 @@ internal static class OverlayApps
     /// <summary>
     /// 系统外壳自绘的窗口类：桌面、任务栏、开始菜单/搜索/任务视图宿主、任务切换器、输入法候选。
     /// 它们"铺满屏幕"也不是应用全屏。**真实应用不在此列** —— UWP 的 ApplicationFrameWindow
-    /// 要留给调用方自己判断（StripGuard 不藏它，全屏判定也认它是应用）。
+    /// 要留给调用方自己判断（全屏判定也认它是应用）。
     /// </summary>
     static readonly HashSet<string> ShellHostClasses = new(StringComparer.OrdinalIgnoreCase)
     {

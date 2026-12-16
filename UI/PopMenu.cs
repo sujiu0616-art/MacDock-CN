@@ -11,7 +11,7 @@ using static MacDock.Interop.NativeMethods;
 namespace MacDock.UI;
 
 /// <summary>
-/// 自绘的弹出菜单（任务栏、菜单栏、启动台共用）。
+/// 自绘的弹出菜单（Dock、启动台共用）。
 ///
 /// 为什么不用 WPF 的 ContextMenu：它的模板在这套"分层 + 不激活"的窗口上不绘制，
 /// 而默认外观又是 Windows 那套白底直角菜单，跟 macOS 风格的 Dock 完全不搭。
@@ -62,7 +62,7 @@ internal sealed class PopMenu : IDisposable
     /// <summary>菜单窗口的句柄（用于判断点击是否落在菜单内）。</summary>
     internal IntPtr WindowHandle => new System.Windows.Interop.WindowInteropHelper(_window).Handle;
 
-    /// <summary>关掉所有打开的弹出菜单（Dock/菜单栏被点击时调用）。</summary>
+    /// <summary>关掉所有打开的弹出菜单（Dock/启动台被点击时调用）。</summary>
     internal static void CloseAllOpen()
     {
         foreach (var menu in Open.ToList()) menu.CloseAll("dock clicked");

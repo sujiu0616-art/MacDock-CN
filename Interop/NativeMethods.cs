@@ -127,11 +127,8 @@ internal static partial class NativeMethods
     public static readonly IntPtr HWND_TOPMOST = new(-1);
     public const int SW_HIDE = 0;
     public const int SW_SHOWNOACTIVATE = 4;
-    public const int SW_SHOWNA = 8;
 
     // Messages
-    public const int WM_ACTIVATE = 0x0006;
-    public const int WM_QUERYENDSESSION = 0x0011;
     public const int WM_ENDSESSION = 0x0016;
     public const int WM_HOTKEY = 0x0312;
     public const int WM_SETTINGCHANGE = 0x001A;
@@ -151,17 +148,12 @@ internal static partial class NativeMethods
     public const uint ABM_REMOVE = 0x1;
     public const uint ABM_QUERYPOS = 0x2;
     public const uint ABM_SETPOS = 0x3;
-    public const uint ABM_ACTIVATE = 0x6;
     public const uint ABM_WINDOWPOSCHANGED = 0x9;
     public const int ABN_POSCHANGED = 0x1;
     public const int ABN_FULLSCREENAPP = 0x2;
     public const uint ABE_LEFT = 0;
     public const uint ABE_RIGHT = 2;
     public const uint ABE_BOTTOM = 3;
-    public const uint ABM_GETSTATE = 0x4;
-    public const uint ABM_SETSTATE = 0xA;
-    public const int ABS_AUTOHIDE = 0x1;
-    public const int ABS_ALWAYSONTOP = 0x2;
 
     // DWM
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
@@ -184,9 +176,6 @@ internal static partial class NativeMethods
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern bool LockWorkStation();
 
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);

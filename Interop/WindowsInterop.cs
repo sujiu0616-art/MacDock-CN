@@ -62,6 +62,7 @@ internal static partial class NativeMethods
     public static readonly PROPERTYKEY PKEY_Link_TargetParsingPath = new(new Guid("B9B4B3FC-2B51-4A42-B5D8-324146AFCF25"), 2);
 
     public const long WS_EX_TOPMOST = 0x00000008;
+    public const uint GW_HWNDPREV = 3;
     public const uint GW_OWNER = 4;
     public const uint GA_ROOT = 2;
     public const int DWMWA_CLOAKED = 14;

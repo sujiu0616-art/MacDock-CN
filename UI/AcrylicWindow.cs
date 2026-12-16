@@ -198,7 +198,7 @@ internal abstract class AcrylicWindow : Window
             case WM_WINDOWPOSCHANGING:
                 // Every resize is clamped to the minimum size of a captioned window (39 px high at
                 // 100%; WPF records it before any hook can lower it): the glass must be free to be
-                // thinner (menu bar) or tiny (dock plate). WPF's layout then no longer matches the
+                // thin enough for the Dock's plate. WPF's layout then no longer matches the
                 // window, so these windows hold nothing but a tint; content goes in a window above.
                 handled = true;
                 return IntPtr.Zero;

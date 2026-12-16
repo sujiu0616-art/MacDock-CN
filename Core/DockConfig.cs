@@ -14,25 +14,7 @@ internal sealed class DockSettings
     public bool AutoHide { get; set; }
     public DockEdge Edge { get; set; } = DockEdge.Bottom;
 
-    /// <summary>
-    /// 【已停用】替换 / 隐藏 Windows 原生任务栏。这个项目只是一个单纯的 Dock，不替换任务栏
-    /// （2026-12-16 用户明确）；设置窗口、右键菜单和安装包都不再提供入口，Dock 也不再创建
-    /// TaskbarReplacer。字段只为兼容旧配置保留，默认 false —— 新配置不会去动别人的任务栏。
-    /// </summary>
-    public bool ReplaceTaskbar { get; set; } = false;
-
-    /// <summary>
-    /// 安全模式：外壳只做"显示 Dock/菜单栏 + 启动应用"，不再介入全局输入、
-
-    /// 不再抢占前台、不再动别的程序的窗口（键盘钩子/StripGuard/前台 hack 全部关闭）。
-    /// 代价：F4 打开启动台失效、火狐那个 Battery Watcher 小窗会重新透出来。
-    /// </summary>
-    public bool SafeMode { get; set; }
-
-    /// <summary>【已停用】"临时显示 / 隐藏任务栏"的快捷键：不再注册，字段只为兼容旧配置保留。</summary>
-    public string TaskbarHotkey { get; set; } = "Ctrl+Alt+Shift+B";
-
-    /// <summary>Start MacDock at sign-in (Run key). On by default: the dock replaces the taskbar.</summary>
+    /// <summary>Start MacDock at sign-in (Run key).</summary>
     public bool StartWithWindows { get; set; } = true;
 
     /// <summary>Win+1 … Win+9 start / activate the dock's apps (taken away from Explorer while the dock runs).</summary>
@@ -53,17 +35,14 @@ internal sealed class DockSettings
     /// </summary>
     public List<string> GameApps { get; set; } = [];
 
-    /// <summary>切换打游戏勿扰模式的全局快捷键，空 = 不绑定（与任务栏快捷键同一套写法）。</summary>
+    /// <summary>切换打游戏勿扰模式的全局快捷键，空 = 不绑定。</summary>
     public string GameModeHotkey { get; set; } = "Ctrl+Alt+Shift+G";
 
     /// <summary>打开启动台的按键（Windows 虚拟键码，例如 0xB3 = 键盘上的"媒体选台"；0 = 不绑定）。</summary>
     public int LaunchpadKey { get; set; }
 
-    /// <summary>
-    /// 【已停用】macOS 风格菜单栏在 2026-11-04 下线（托盘交还 Windows 原生任务栏，见 HANDOVER §0）。
-    /// 字段只保留给旧配置文件解析用，没有任何代码读它。
-    /// </summary>
-    public bool MenuBar { get; set; } = true;
+    /// <summary>有 Windows SMTC 媒体会话时，在屏幕顶部显示通用的正在播放灵动岛；不针对任何播放器做深度适配。</summary>
+    public bool MusicIsland { get; set; } = true;
 
     /// <summary>Interface language: "" follows Windows, otherwise "en" or "it".</summary>
     public string Language { get; set; } = "";
@@ -71,18 +50,8 @@ internal sealed class DockSettings
     /// <summary>旧版的"精灵"缩窗动画已删除：字段保留只为兼容老配置文件的解析。</summary>
     public bool Genie { get; set; }
 
-    /// <summary>【已停用】见 <see cref="MenuBar"/>：菜单栏下线后不再有多显示器菜单栏。</summary>
-    public bool MenuBarOnAllDisplays { get; set; } = true;
-
     /// <summary>The monitor the dock lives on (<c>\\.\DISPLAY2</c>); empty = the primary monitor, whichever it is.</summary>
     public string Display { get; set; } = "";
-
-    /// <summary>
-    /// 托盘图标的显示顺序（菜单栏上拖动排序的结果）。键优先用图标的 GUID（<c>guid:xxx</c>），
-    /// 没有 GUID 的老式图标退回应用名（<c>title:应用名</c>）。新增字段：老配置读进来是空表，
-    /// 就按系统给的顺序显示。
-    /// </summary>
-    public List<string> TrayOrder { get; set; } = [];
 
     /// <summary>
     /// As on macOS: pushing the pointer against the dock's edge of another monitor brings the dock there
@@ -183,9 +152,6 @@ internal sealed class DockConfig
         string.Equals(pinned, target, StringComparison.OrdinalIgnoreCase)
         || AppIdentity.FromTarget(pinned).Matches(AppIdentity.FromTarget(target));
 
-    /// <summary>当前生效的安全模式（由 Dock 启动时写入，WindowActions 等无实例的地方读它）。</summary>
-    public static bool SafeMode { get; set; }
-
     /// <summary>
     /// 数据目录：默认 <c>%APPDATA%\MacDock</c>，启动器可用 <c>MACDOCK_HOME</c> 覆盖
     /// （本机安装在 <c>D:\MacDock\data</c>，见 <see cref="AppPaths"/>）。
@@ -228,11 +194,12 @@ internal sealed class DockConfig
         {
             if (File.Exists(FilePath))
             {
+                // 旧版的任务栏 / 菜单栏字段已删除；System.Text.Json 默认忽略未知成员，旧配置仍可读，
+                // 下次保存时这些键自然消失。
                 var loaded = JsonSerializer.Deserialize<DockConfig>(File.ReadAllText(FilePath), JsonOptions);
                 if (loaded is not null)
                 {
                     loaded.Settings ??= new();
-                    loaded.Settings.TrayOrder ??= [];
                     loaded.Settings.GameApps ??= [];
                     loaded.Items ??= [];
                     loaded.Folders ??= [];
