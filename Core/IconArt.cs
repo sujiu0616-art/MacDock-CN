@@ -54,10 +54,54 @@ internal static class IconArt
     /// <see cref="Trim"/> 是**先**从图标四条边各切掉的比例，用来去掉原图自带的描边，
     /// 再让底板色充当新的、粗细均匀的描边。
     /// </summary>
-    readonly record struct PlateSpec(Color Background, double Content, double Trim = 0);
+    readonly record struct PlateSpec(Color Background, double Content, double Trim = 0)
+    {
+        /// <summary>纵向渐变的下端颜色；null 表示纯色底板。</summary>
+        public Color? GradientBottom { get; init; }
+
+        /// <summary>是否画白色玻璃板的细描边与内沿高光。</summary>
+        public bool WhiteRim { get; init; }
+    }
 
     /// <summary>深色底板的颜色：接近纯黑但比 #000 柔和，白色图形坐上去不刺眼。</summary>
     static readonly Color DarkPlateColor = Color.FromRgb(0x1A, 0x1A, 0x1D);
+
+    /// <summary>
+    /// Apple 白色系图标的底色不是整块纯白。对 Apple 官方现行 1024px 图标取样：
+    /// Photos、Apple Music、Files、Health、Safari 等都是顶部 #FFFFFF 向下过渡到
+    /// 底部 #ECECEC 的极浅纵向渐变（AirPort Utility 这类图标仍是通体纯白）。
+    /// HIG 不规定图标白底的具体色号，只建议纯色或渐变；这里取现行白色系的主流配方，
+    /// 让白板在深色 Dock 上也有 Apple 那种从亮到柔和的层次，而不是一块发硬的 #FFFFFF。
+    /// </summary>
+    static readonly Color WhitePlateTop = Colors.White;
+    static readonly Color WhitePlateBottom = Color.FromRgb(0xEC, 0xEC, 0xEC);
+
+    static Brush WhitePlateBrush() => new LinearGradientBrush(WhitePlateTop, WhitePlateBottom, 90);
+
+    // 白色玻璃板的边缘处理。实测 Apple Music 官方 1024px 图标：外沿是一圈极细的
+    // 中性灰描边；描边内侧还有一圈提亮的内沿高光（底部从 #ECECEC 回升到 #F5F5F5 左右）。
+    // 只有底色渐变、没有这两层时，白板落到浅色透明白玻璃上会融成一片。
+    //
+    // 描边本身不是一色到底，也不是简单的上浅下深：它沿 squircle 周长连续渐变（环形/圆锥渐变）。
+    // 以屏幕坐标角度取样（0°=右，90°=下，180°=左，270°=上，顺时针增大）：
+    //   左上圆角最亮约 #EC (236)；顶部向右渐暗到 #E4 (228)；右上圆角继续压到 #DD (221)；
+    //   右边中段 #DE～#DF (222～224)；右下圆角回到 #DF (223) 再到底部右端 #DC (220)；
+    //   底部向左一路压暗，左下圆角中央最深约 #D0 (208)，再沿左边回升 #D8→#E7 (216→231)。
+    // 下面每条是（角度°, 最终灰度 0–255），取自官方图的描边实测，中间线性插值。
+    static readonly (double Angle, double Shade)[] WhiteRimInk =
+    {
+        (0, 222.3), (10, 222.8), (17.4, 223), (28, 224), (40, 223.6), (52, 223), (62, 222.3),
+        (72.6, 220.2), (82.8, 217.3), (90, 216), (98.8, 213.2), (107.3, 211),
+        (116, 208), (122, 207.6), (130, 208), (140, 209.2), (152, 212.5), (156, 215.5), (160, 219.2),
+        (162.6, 221), (170, 223.5), (178, 226), (186, 228.3), (197.3, 231),
+        (205, 234), (212, 235.8), (220, 236.4), (225, 236.7), (232, 236.2), (242, 235.4), (252.7, 235),
+        (256, 233.7), (262, 232.7), (270, 232.2), (275, 230.3), (287.4, 228),
+        (295, 226.3), (305, 224.8), (315, 224.3), (325, 223.8), (332, 222.2), (342.7, 221), (350, 221.5),
+        (360, 222.3),
+    };
+    const byte WhiteBevelAlpha = 0x80;
+    const double WhiteRimRatio = 0.022;
+    const double WhiteBevelRatio = 0.026;
 
     /// <summary>无畏契约图标自带的深黑底（实测 #0F1923）。底板用它，切掉红框后看不出接缝。</summary>
     static readonly Color ValorantBlack = Color.FromRgb(0x0F, 0x19, 0x23);
@@ -65,7 +109,8 @@ internal static class IconArt
     /// <summary>底板上图标默认占的边长比例。</summary>
     const double PlateContent = 0.70;
 
-    static PlateSpec White(double content = PlateContent) => new(Colors.White, content);
+    static PlateSpec White(double content = PlateContent) =>
+        new(WhitePlateTop, content) { GradientBottom = WhitePlateBottom, WhiteRim = true };
     static PlateSpec Dark(double content = PlateContent) => new(DarkPlateColor, content);
 
     // 176 足够：Dock 图标放大到最大也只有 76 DIU（150% 下 114px），256 是 2.2 倍过采样、每张多占 150KB。
@@ -263,7 +308,10 @@ internal static class IconArt
         using (var dc = visual.RenderOpen())
         {
             dc.PushClip(IconShape(new Rect(0, 0, size, size), size));
-            dc.DrawRectangle(new SolidColorBrush(spec.Background), null, new Rect(0, 0, size, size));
+            Brush background = spec.GradientBottom is { } bottom
+                ? new LinearGradientBrush(spec.Background, bottom, 90)
+                : new SolidColorBrush(spec.Background);
+            dc.DrawRectangle(background, null, new Rect(0, 0, size, size));
 
             if (spec.Trim > 0 && CropSource(icon, spec.Trim) is { } cropped)
             {
@@ -280,12 +328,97 @@ internal static class IconArt
                 double w = icon.Width * scale, h = icon.Height * scale;
                 dc.DrawImage(icon, new Rect((size - w) / 2, (size - h) / 2, w, h));
             }
+            if (spec.WhiteRim) DrawWhitePlateRim(dc, new Rect(0, 0, size, size));
             dc.Pop();
         }
         var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(visual);
         bitmap.Freeze();
         return bitmap;
+    }
+
+    /// <summary>
+    /// 白色玻璃板的两层边缘：靠里一圈半透明白做内沿高光（顶部本来就是纯白，看不出来；
+    /// 侧面和底部会把浅灰底提亮成 Apple Music 图标那种玻璃倒角），最外沿再压一圈
+    /// 极细的环形渐变灰描边。线宽按画布边长走，128px 预览和 76px Dock 解码尺寸下都是约 1px 的成品观感。
+    /// </summary>
+    static void DrawWhitePlateRim(DrawingContext dc, Rect plate)
+    {
+        double side = Math.Min(plate.Width, plate.Height);
+        double rim = Math.Max(1.25, side * WhiteRimRatio);
+        double bevel = Math.Max(1.2, side * WhiteBevelRatio);
+
+        // 先画靠里的高光带，占据 [rim, rim + bevel]；再用外沿描边盖住 [0, rim]。
+        double hi = rim + bevel / 2;
+        var hiRect = new Rect(plate.X + hi, plate.Y + hi,
+            Math.Max(0, plate.Width - hi * 2), Math.Max(0, plate.Height - hi * 2));
+        var bevelPen = new Pen(new SolidColorBrush(Color.FromArgb(WhiteBevelAlpha, 0xFF, 0xFF, 0xFF)), bevel);
+        dc.DrawGeometry(null, bevelPen, IconShape(hiRect, Math.Max(0, side - rim - bevel)));
+
+        double half = rim / 2;
+        var rimRect = new Rect(plate.X + half, plate.Y + half,
+            Math.Max(0, plate.Width - rim), Math.Max(0, plate.Height - rim));
+        StrokeGradientRim(dc, IconShape(rimRect, Math.Max(0, side - rim)), rimRect, rim);
+    }
+
+    /// <summary>
+    /// WPF 没有现成的圆锥渐变画笔，所以把 squircle 外沿压成折线，每小段取中点角度查
+    /// <see cref="WhiteRimInk"/>，用不透明的实色圆头线段接起来。颜色本身不透明，相邻段
+    /// 圆头重叠不会叠出更深的接缝；分段足够密（公差 0.05px），看起来就是一条连续的渐变细线。
+    /// </summary>
+    static void StrokeGradientRim(DrawingContext dc, Geometry shape, Rect bounds, double thickness)
+    {
+        var path = shape.GetFlattenedPathGeometry(0.05, ToleranceType.Absolute);
+        double cx = bounds.X + bounds.Width / 2, cy = bounds.Y + bounds.Height / 2;
+        foreach (var figure in path.Figures)
+        {
+            var points = new List<Point> { figure.StartPoint };
+            foreach (var segment in figure.Segments)
+            {
+                if (segment is PolyLineSegment poly) points.AddRange(poly.Points);
+                else if (segment is LineSegment line) points.Add(line.Point);
+            }
+            if (figure.IsClosed) points.Add(figure.StartPoint);
+
+            // 直边在压平后的折线里只是一条长线段，不能整条只取中点色 —— 那样描边会变成
+            // 四段纯色、只有圆角在渐变。按约半个线宽再细分，直边与圆角都沿周长连续插值。
+            double maxStep = Math.Max(0.75, thickness / 2);
+            for (int i = 0; i + 1 < points.Count; i++)
+            {
+                Point a = points[i], b = points[i + 1];
+                if (a == b) continue;
+                int steps = Math.Max(1, (int)Math.Ceiling((b - a).Length / maxStep));
+                for (int k = 0; k < steps; k++)
+                {
+                    Point p = a + (b - a) * ((double)k / steps);
+                    Point q = a + (b - a) * ((double)(k + 1) / steps);
+                    double angle = Math.Atan2((p.Y + q.Y) / 2 - cy, (p.X + q.X) / 2 - cx) * 180 / Math.PI;
+                    if (angle < 0) angle += 360;
+                    byte shade = (byte)Math.Round(RimShade(angle));
+                    var pen = new Pen(new SolidColorBrush(Color.FromRgb(shade, shade, shade)), thickness)
+                    {
+                        StartLineCap = PenLineCap.Round,
+                        EndLineCap = PenLineCap.Round,
+                        LineJoin = PenLineJoin.Round,
+                    };
+                    dc.DrawLine(pen, p, q);
+                }
+            }
+        }
+    }
+
+    /// <summary>沿周长角度在实测标尺上线性插值；0° 与 360° 同色，首尾相接。</summary>
+    static double RimShade(double angle)
+    {
+        if (angle <= WhiteRimInk[0].Angle) return WhiteRimInk[0].Shade;
+        for (int i = 1; i < WhiteRimInk.Length; i++)
+        {
+            var (a1, s1) = WhiteRimInk[i];
+            if (angle > a1) continue;
+            var (a0, s0) = WhiteRimInk[i - 1];
+            return s0 + (s1 - s0) * (angle - a0) / (a1 - a0);
+        }
+        return WhiteRimInk[^1].Shade;
     }
 
     /// <summary>把图标中间那块裁出来（四边各切 <paramref name="trim"/>），用来去掉自带的描边。</summary>
@@ -619,9 +752,7 @@ internal static class IconArt
                 dc.PushClip(IconShape(new Rect(pad, pad, side, side), side));
                 // White regular plate for the launcher too; the 3×3 grid is a muted blue-grey glyph,
                 // so every visible app tile shares the same white outer silhouette.
-                dc.DrawRectangle(new LinearGradientBrush(
-                    Color.FromRgb(0xFF, 0xFF, 0xFF), Color.FromRgb(0xF1, 0xF4, 0xF9), 90), null,
-                    new Rect(pad, pad, side, side));
+                dc.DrawRectangle(WhitePlateBrush(), null, new Rect(pad, pad, side, side));
 
                 // 3×3 小格：占底板宽度的 46%，四周留白更多
                 double cell = side * 0.155, gap = side * 0.085;
@@ -635,6 +766,7 @@ internal static class IconArt
                             Color.FromRgb(0xA7, 0xB3, 0xC5), Color.FromRgb(0x87, 0x96, 0xAC), 90), null, rr, cell * 0.3, cell * 0.3);
                     }
                 }
+                DrawWhitePlateRim(dc, new Rect(pad, pad, side, side));
                 dc.Pop();
             }
             var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
