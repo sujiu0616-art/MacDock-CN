@@ -41,8 +41,6 @@ internal sealed class DockWindow : Window
     readonly List<DockItem> _pinned = [];
     readonly List<DockItem> _running = [];      // open but not pinned, after the separator
     readonly List<DockItem> _folders = [];      // stacks, between the open apps and the trash
-    readonly DockItem _separator = DockItem.CreateSeparator();
-    readonly DockItem _folderSeparator = DockItem.CreateSeparator();
     readonly DockItem _trash = DockItem.CreateTrash();
     readonly List<DockItem> _entries = [];      // what is on screen, in order
     readonly List<DockSlot> _slots = [];
@@ -247,7 +245,6 @@ internal sealed class DockWindow : Window
         foreach (var folderConfig in config.Folders) _folders.Add(new DockItem(folderConfig));
         // 回收站左侧那条线是"文件夹分隔符"：有文件夹时才该出现。
         // 原来是写死 Presence = 1，哪怕一个文件夹都没有，回收站左边也永远挂着一根白线。
-        _folderSeparator.Presence = _folderSeparator.TargetPresence = _folders.Count > 0 ? 1 : 0;
         RebuildEntries();
         Content = _canvas;
 
@@ -844,7 +841,6 @@ internal sealed class DockWindow : Window
         {
             if (item.IsRunning && item.Bounce.Kind == BounceKind.Launch) item.Bounce.Stop(now);
         }
-        _separator.TargetPresence = _running.Any(r => r.TargetPresence > 0) ? 1 : 0;
 
         RebuildEntries();
         foreach (var view in _views.Values) view.Refresh();
@@ -1052,9 +1048,8 @@ internal sealed class DockWindow : Window
     {
         _entries.Clear();
         _entries.AddRange(_pinned);
-        if (_running.Count > 0 || _separator.Presence > 0) _entries.Add(_separator);
+        // No separator slots: the old vertical rules and the wide gaps they reserved are gone.
         _entries.AddRange(_running);
-        _entries.Add(_folderSeparator);
         _entries.AddRange(_folders);
         _entries.Add(_trash);
 
@@ -1242,8 +1237,7 @@ internal sealed class DockWindow : Window
             RebuildEntries();
             busy = true;
         }
-        bool separatorGone = _separator.Presence == 0 && _running.Count == 0 && _entries.Contains(_separator);
-        if (_running.RemoveAll(r => r.Presence == 0 && r.TargetPresence == 0) > 0 || separatorGone)
+        if (_running.RemoveAll(r => r.Presence == 0 && r.TargetPresence == 0) > 0)
             RebuildEntries();
 
         UpdateFrame();
@@ -1386,7 +1380,9 @@ internal sealed class DockWindow : Window
         // 重建整块表面，那就是收起动画不丝滑、还顺带在屏幕边上留残影的原因。
         double v0 = _m.EdgeGap;
         double v1 = _m.EdgeGap + _plateThickness;
-        bool visible = !_fullscreen && v1 - slide > 0.5;
+        // Same single visibility predicate as ApplyVisibility: in particular, never re-show the glass
+        // when the Dock stepped aside for a native taskbar occupying the same edge.
+        bool visible = ShouldShowDock() && v1 - slide > 0.5;
         if (visible)
         {
             // 顶部呼吸：底板高度不动，只让它在左右方向跟着张一点（左右有空间）。
@@ -1403,7 +1399,7 @@ internal sealed class DockWindow : Window
         {
             _backdrop.SetPlate(default, 0, Edge, false, 0);
         }
-        _backdrop.SetVisible(visible && !_launchpadOpen);
+        _backdrop.SetVisible(visible);
     }
 
     void UpdateHitZone()
@@ -2577,9 +2573,12 @@ internal sealed class DockWindow : Window
         double topOffset = 0;
         if (Edge == DockEdge.Top && !_config.Settings.AutoHide)
         {
+            // A top Dock that is always visible still has a tall transparent window for labels/bounce.
+            // Place the island below the real plate/icon body, never below that invisible window bottom.
             double scale = display.Scale > 0 ? display.Scale : _scale;
             if (scale <= 0) scale = 1;
-            topOffset = Math.Max(0, (_windowPx.Bottom - display.Work.Top) / scale + 8);
+            double bodyBottom = Math.Max(_m.EdgeGap + _m.PlateThickness, _m.EdgeGap + _m.Pad + _m.MaxSize);
+            topOffset = Math.Max(0, (_windowPx.Top - display.Work.Top) / scale + bodyBottom + MusicIslandWindow.YieldGapDiu);
         }
         var track = _smtc.Current;
         var art = _smtc.Artwork;

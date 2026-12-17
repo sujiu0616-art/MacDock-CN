@@ -32,6 +32,8 @@
     <None Update="MacDock.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="MacDockDndOn.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="MacDockDndOff.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- 开始菜单 / Win+X 的「新建文件」入口使用独立的文档+加号图标，不再复用主程序图标。 -->
+    <None Update="MacDockNewFile.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- The tests, the installer and the artwork live in this folder too, but are not part of the app. -->

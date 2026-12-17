@@ -8,11 +8,11 @@ internal enum DockEdge { Bottom, Left, Right, Top }
 internal sealed class DockSettings
 {
     /// <summary>Resting icon size, in device-independent pixels (56 = the Dock of macOS Tahoe).</summary>
-    public double IconSize { get; set; } = 56;
+    public double IconSize { get; set; } = 38;
     public bool Magnification { get; set; } = true;
-    public double MagnifiedSize { get; set; } = 76;
-    public bool AutoHide { get; set; }
-    public DockEdge Edge { get; set; } = DockEdge.Bottom;
+    public double MagnifiedSize { get; set; } = 44;
+    public bool AutoHide { get; set; } = true;
+    public DockEdge Edge { get; set; } = DockEdge.Top;
 
     /// <summary>Start MacDock at sign-in (Run key).</summary>
     public bool StartWithWindows { get; set; } = true;
@@ -39,7 +39,7 @@ internal sealed class DockSettings
     public string GameModeHotkey { get; set; } = "Ctrl+Alt+Shift+G";
 
     /// <summary>打开启动台的按键（Windows 虚拟键码，例如 0xB3 = 键盘上的"媒体选台"；0 = 不绑定）。</summary>
-    public int LaunchpadKey { get; set; }
+    public int LaunchpadKey { get; set; } = 115;   // VK_F4
 
     /// <summary>有 Windows SMTC 媒体会话时，在屏幕顶部显示通用的正在播放灵动岛；不针对任何播放器做深度适配。</summary>
     public bool MusicIsland { get; set; } = true;
@@ -112,8 +112,8 @@ internal sealed class DockItemConfig
 
     /// <summary>
     /// 这个图标的处理方式，**逐项指定**（不再一刀切）：
-    ///   null / "auto"  → 按默认规则（6 个异形图标套白底，其余吸边缘色填满）
-    ///   "white"        → 统一白底，原图标占 85%
+    ///   null / "auto"  → 所有应用统一白底圆角板（原图标占 70%，四周留出明显白边）
+    ///   "white"        → 统一白底，原图标占 70%
     ///   "fill"         → 吸图标自己的边缘色填满画布
     ///   "raw"          → 只裁圆角，什么都不填（保留透明背景）
     ///   "#RRGGBB"      → 用指定颜色填满
@@ -139,7 +139,7 @@ internal sealed class DockConfig
     public List<AppOverride> AppOverrides { get; set; } = [];
 
     /// <summary>Folders shown as stacks, between the running apps and the Recycle Bin.</summary>
-    public List<DockItemConfig> Folders { get; set; } = [new DockItemConfig { Target = KnownFolders.Downloads }];
+    public List<DockItemConfig> Folders { get; set; } = [];
 
     /// <summary>这条应用的设置（没有就是 null）。判据和固定项一致：目标字符串或应用身份相同。</summary>
     public AppOverride? AppOverrideFor(string target) =>

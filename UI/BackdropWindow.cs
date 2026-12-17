@@ -244,7 +244,7 @@ internal sealed class BackdropWindow : Window
         // 真透明：只留一层很淡的 tint，背后是壁纸、窗口还是视频都能透出来（不模糊）。
         // 最大化时也保持这样 —— macOS 的 Zoom 状态下 Dock 那条本来就是壁纸，
         // Dock 只是个悬浮胶囊，不会把整条屏幕底部填实。
-        _tint.Background = new SolidColorBrush(GlassStyle.Tint(dark));
+        _tint.Background = new SolidColorBrush(GlassStyle.Surface(dark));
         // 描边两种主题都用**白色**：它表达的是"玻璃边缘的反光"，跟主题无关。
         // 早先浅色主题用的是 22% 黑，可浅色 tint 只是一层半透明白 —— 叠在深色壁纸上板子仍然是深灰，
         // 黑描边直接消失（用户截图反馈的"浅色模式不行"）。玻璃越亮，白线就越需要更高的 alpha。

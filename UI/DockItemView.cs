@@ -143,7 +143,8 @@ internal sealed class DockItemView
     {
         if (_line is not null)
         {
-            _line.Fill = Theme.IsDark ? LineDark : LineLight;
+            // Separator slots remain for spacing, but no vertical rule is drawn in the Dock.
+            _line.Visibility = Visibility.Collapsed;
             return;
         }
         if (!ReferenceEquals(_image!.Source, Item.Icon))

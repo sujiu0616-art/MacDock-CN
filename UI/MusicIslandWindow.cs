@@ -1060,14 +1060,13 @@ internal sealed class MusicIslandWindow : Window
         double _radius;
         DockEdge _edge = DockEdge.Top;
         bool _themeSet;
-        Brush _tint = Brushes.Transparent, _veil = Brushes.Transparent;
+        Brush _tint = Brushes.Transparent;
         Pen _rim = new(Brushes.White, 1);
         Pen[] _shadows = [new Pen(Brushes.Black, 1), new Pen(Brushes.Black, 1), new Pen(Brushes.Black, 1)];
 
         public void SetTheme(bool dark)
         {
-            _tint = Frozen(GlassStyle.Tint(dark));
-            _veil = Frozen(GlassStyle.Veil(dark));
+            _tint = Frozen(GlassStyle.Surface(dark));
             var rim = new Pen(Frozen(GlassStyle.Rim(dark)), 1) { LineJoin = PenLineJoin.Round };
             rim.Freeze();
             _rim = rim;
@@ -1095,7 +1094,6 @@ internal sealed class MusicIslandWindow : Window
             if (!_themeSet || _plate.Width <= 0 || _plate.Height <= 0) return;
             var body = Squircle.Create(_plate, _radius);
             dc.DrawGeometry(_tint, null, body);
-            dc.DrawGeometry(_veil, null, body);
 
             for (int i = 0; i < 3; i++)
             {

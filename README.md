@@ -32,7 +32,7 @@
 ### 音乐灵动岛（通用 SMTC）
 
 - 有播放器接入 Windows 系统媒体会话时，屏幕顶部居中显示一枚玻璃胶囊：封面 + 歌名 + 随专辑主色染色的律动条
-- 外观和 Dock 统一：与 Dock 的 `BackdropWindow` 共用 `GlassStyle`（Squircle 连续圆角、1px 白 rim、三层阴影带），但直接画在音乐岛自己的**单窗** `GlassPlateVisual` 里。折中材质：Dock tint 浅 37% / 深 35%，岛内容底衬浅 66% / 深 65%，折算实际覆盖约 78% / 77%。封面按 Dock 图标的 22.5% 连续圆角裁切
+- 外观和 Dock 统一：与 Dock 的 `BackdropWindow` 共用 `GlassStyle`（Squircle 连续圆角、1px 白 rim、三层阴影带），但直接画在音乐岛自己的**单窗** `GlassPlateVisual` 里。两边共用同一层 regular 磨砂基材：浅色 69% 白 / 深色 71% 墨色，不再给岛单独叠厚底衬；最坏纯色背景下主文字对比约 9.5:1 / 7:1。封面按 Dock 图标的 22.5% 连续圆角裁切
 - 动画：物理弹簧 `Core/Spring.cs`（1/240s 固定子步，保留速度可中断）；开 `response 0.42 / damping 0.8`，关 `response 0.45 / damping 1.0`（对齐 Boring Notch 的 SwiftUI 弹簧）。封面与律动条是共享节点，在收起/展开几何间连续插值（`matchedGeometryEffect` 思路）；展开文字/进度/控件从 `scale 0.8`（顶部锚点）到 1 并淡入
 - 普通顶部状态鼠标悬停约 140ms（或点一下）弹性展开：专辑封面、歌名/歌手、进度条与时间（仅当播放器上报时间轴）、上一首 / 播放暂停 / 下一首（仅显示播放器声明支持的控制）
 - 暂停后保留 2 分钟再隐藏；没有有效标题/会话时不建可见窗口；全屏应用、启动台、锁屏/睡眠时收起
@@ -68,6 +68,13 @@
 - 扫描结果缓存，打开约 0.4 秒
 - 背景是**打开前那一帧屏幕的模糊版** + 一层 75% 的 `#1C1C1E` 暗色，深色下能透出壁纸而不是一块黑板
 - `F4` 开关（虚拟键码可在配置里改）
+
+### 新建文件 / 新建文件夹（开始菜单附加功能）
+
+- 安装器创建「开始 → 所有应用 → MacDock → 新建文件」和 Win+X 菜单「MacDock 新建文件」两个快捷方式，调用 `MacDock.exe --new-file`；独立进程/窗口，不依赖 Dock 是否运行。开始菜单入口可手动固定到开始屏幕。安装向导提供默认不勾的可选任务 `pinnewfile`：用原用户权限调用系统 Pin to Start 动词，已固定则成功；Windows 11 若返回 E_ACCESSDENIED 会弹出引导提示，由用户右键固定一次。
+- `Core/NewFileService.cs` 是纯规则层：名称校验、保留设备名拦截、按类型补扩展名、路径必须留在所选文件夹内；空文件用 `FileMode.CreateNew`、空文件夹用 Win32 `CreateDirectoryW` 原子创建，永不覆盖同名项。
+- `UI/NewFileWindow.cs` 提供深浅色主题创建窗口，顶部可切换**文件 / 文件夹**：文件夹模式默认“新建文件夹”、不显示扩展名和文件类型，可选资源管理器打开；文件模式默认桌面、桌面/文档/下载快捷位置、系统文件夹选择器、15 种类型、可选创建后打开。
+- Win+X 菜单通过每用户 `%LOCALAPPDATA%\Microsoft\Windows\WinX\Group3` 的快捷方式分组扩展，不改系统文件；卸载时移除该快捷方式。
 
 ### 和 Windows 任务栏的关系
 
@@ -147,6 +154,7 @@ Dock 和任务栏可以各自换边：任务栏挪到底部、Dock 放顶部互�
 | `--add-to-dock <target…>` | 把文件/快捷方式/文件夹追加进固定项，并让运行中的 Dock 热重载。**打包应用（Store / MSIX）也给得进来**：传裸 AUMID（`OpenAI.Codex_2p2nqsd0c76g0!App`）、`shell:AppsFolder\<AUMID>` 或 WindowsApps 里的 exe 都行，内部统一换成 `shell:AppsFolder\<AUMID>`（直接跑包内 exe 起不来） |
 | `--quit` | 让运行中的 Dock 正常退出（释放 AppBar、移除托盘图标、停掉热键） |
 | `--set-autostart on\|off` | 开关开机自启 |
+| `--new-file` | 打开独立的新建文件窗口（右键开始按钮 → MacDock 新建文件） |
 | `--version` / `--selftest` | 版本 / 自检 |
 
 ## 已知限制

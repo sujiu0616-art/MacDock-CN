@@ -20,7 +20,7 @@ internal sealed class DockMetrics(double iconSize, double maxSize, DockEdge edge
     /// 板子太薄时，连续圆角的过渡段塞不进半个板高，曲线只能在起弯处留一个曲率跳变
     /// （板高 44、半径 21 时起点曲率已经是 1/r 的 47%，肉眼就是"忽然起弯"）。
     /// </summary>
-    public double Pad => Math.Round(IconSize * 0.28);
+    public double Pad => Math.Round(IconSize * 0.16);   // 38 DIU icons → 6 DIU padding → 50 DIU plate
 
     /// <summary>
     /// 玻璃板左右两端的内边距。比上下（<see cref="Pad"/>）宽得多 ——

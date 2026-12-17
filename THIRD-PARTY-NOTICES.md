@@ -11,6 +11,6 @@ Earlier versions used the components below. They were removed together with the 
 
 Build tooling only (not shipped as a runtime library): [Inno Setup](https://jrsoftware.org/isinfo.php) 7 for the installer, and the xUnit test packages listed in the test project.
 
-The icon, the wallpaper used in the screenshots and every other graphic in this repository are original artwork.
+The icon (including the original solid-paper new-file icon generated from `art/newfile*.svg`), the wallpaper used in the screenshots and every other graphic in this repository are original artwork.
 MacDock is an independent project and is not affiliated with, endorsed by, or sponsored by Apple Inc. or Microsoft.
 macOS and Dock are trademarks of Apple Inc.; Windows is a trademark of Microsoft.

@@ -31,6 +31,13 @@ internal static class CommandLine
         {
             case "--quit":
                 return Quit() ? 0 : 1;
+            case "--restore-taskbar":
+            case "--restore-taskbar-if-orphaned":
+            case "--hide-taskbar":
+                // Compatibility with uninstall data written by old taskbar-replacement builds. Those
+                // uninstallers may call back into the current exe with these removed flags. Never fall
+                // through to RunDock here: launching the Dock would make Inno wait forever.
+                return 0;
             case "--uninstall":
                 // Closes the dock and removes its start-up entries; the native taskbar is never touched.
                 Quit();
@@ -54,12 +61,30 @@ internal static class CommandLine
             case "--icon-preview":
                 // 调图标观感用：把原图和加工后的图标渲染成 PNG，不用开外壳（见 Core/IconPreview.cs）
                 return IconPreview.Run(args.Skip(1).ToList());
+            case "--pin-new-file":
+                return PinNewFile();
             case "--version":
                 Print(Version);
                 return 0;
             default:
                 return null;
         }
+    }
+
+    /// <summary>Optional installer task: best-effort Pin to Start, with a manual fallback when Windows refuses.</summary>
+    static int PinNewFile()
+    {
+        bool ok = StartMenuPin.TryPinNewFile(out string detail);
+        Log.Info("Start menu pin: " + (ok ? "ok" : "not completed") + " - " + detail);
+        if (!ok)
+        {
+            System.Windows.MessageBox.Show(
+                "Windows 11 不允许安装程序静默固定第三方磁贴，本次自动固定未完成。\n\n" +
+                "请打开开始菜单，搜索“新建文件”，右键它并选择“固定到开始屏幕”。\n只需手动确认一次。\n\n" +
+                "详情：" + detail,
+                "MacDock 新建文件", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+        }
+        return ok ? 0 : 1;
     }
 
     public static string Version =>

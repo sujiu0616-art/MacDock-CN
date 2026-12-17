@@ -3,8 +3,11 @@ using System.Windows.Media;
 namespace MacDock.UI;
 
 /// <summary>
-/// Single source of truth for the Dock's glass material. Both the Dock's BackdropWindow and the
-/// music island draw their tint, continuous-corner rim and three shadow bands from these values.
+/// Single source of truth for Dock and music island: one regular, text-legible glass surface.
+/// Following Apple HIG Materials, text/control-rich surfaces use the thicker "regular" variant rather
+/// than an almost-clear material that gambles on the backdrop. Both surfaces fill with exactly this
+/// colour — there is no separate stronger island veil, so their material reads as one family on any
+/// wallpaper or app window.
 /// </summary>
 internal static class GlassStyle
 {
@@ -14,13 +17,13 @@ internal static class GlassStyle
     public static readonly double[] ShadowAlphas = [0.32, 0.55, 1.0];
     public const double RimInset = 0.5;
 
-    // Compromise material: the Dock used to be almost completely clear (22/25%) while the island
-    // was almost solid (effective ~84/91%). Meet in the middle: a slightly frostier Dock and a more
-    // translucent island whose content veil keeps text legible over busy windows.
-    // Resulting effective white/ink coverage: light ~78%, dark ~77%.
-    public static Color Tint(bool dark) => dark
-        ? Color.FromArgb(0x58, 0x08, 0x08, 0x0C)
-        : Color.FromArgb(0x5E, 0xFF, 0xFF, 0xFF);
+    // Regular frosted fill: light 69% white / dark 71% ink. One layer used identically by both.
+    // Worst-case primary-text contrast over any flat backdrop:
+    // light: ink on 69% white over black ≈ 9.5:1; dark: white on 71% ink over white ≈ 7:1.
+    // The remaining ~30% lets the changing backdrop and its colour read through on both surfaces.
+    public static Color Surface(bool dark) => dark
+        ? Color.FromArgb(0xB6, 0x0D, 0x0E, 0x12)
+        : Color.FromArgb(0xB0, 0xFF, 0xFF, 0xFF);
 
     public static Color Rim(bool dark) => Color.FromArgb(dark ? (byte)0x3C : (byte)0x50, 0xFF, 0xFF, 0xFF);
 
@@ -31,8 +34,4 @@ internal static class GlassStyle
         return Color.FromArgb((byte)Math.Clamp(alpha, 0, 255), 0, 0, 0);
     }
 
-    /// <summary>Island-only content veil inside the same translucent glass; keeps text readable over busy windows.</summary>
-    public static Color Veil(bool dark) => dark
-        ? Color.FromArgb(0xA6, 0x0D, 0x0E, 0x12)
-        : Color.FromArgb(0xA8, 0xFF, 0xFF, 0xFF);
 }

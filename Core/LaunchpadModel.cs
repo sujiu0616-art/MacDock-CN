@@ -303,13 +303,103 @@ internal static class LaunchpadModel
             packaged++;
         }
 
+        // Some installed desktop apps/games never create a Start-menu shortcut (for example
+        // 「燕云十六声」 keeps only its launcher .lnk in E:\yysls). Their uninstall registration still
+        // carries a proper display name and DisplayIcon executable, so use that as a fallback.
+        var knownTargets = new HashSet<string>(
+            byTarget.Values.Select(e => e.Target).Where(t => !string.IsNullOrWhiteSpace(t))!,
+            StringComparer.OrdinalIgnoreCase);
+        int registered = 0, skippedRegistered = 0;
+        foreach (var (rawName, rawPath) in RegisteredApps())
+        {
+            string clean = Clean(rawName);
+            string? exe = RegisteredIconExecutable(rawPath);
+            if (clean.Length == 0 || exe is null || IsNoise(clean) || IsHiddenName(clean)
+                || DistroSuffix.IsMatch(clean) || RegisteredNoise.IsMatch(clean)
+                || RegisteredNoise.IsMatch(exe) || !IsApplication(exe) || IsSystemTool(exe)
+                || knownTargets.Contains(exe) || !taken.Add(clean))
+            {
+                skippedRegistered++;
+                continue;
+            }
+            knownTargets.Add(exe);
+            byTarget["registered:" + exe] = new LaunchpadEntry(clean, exe, exe);
+            registered++;
+        }
+
         var entries = byTarget.Values.ToList();
         entries.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
         Log.Info($"Launchpad: {entries.Count} apps kept of {considered} shortcuts " +
                  $"(distro {skippedDistro}, noise {skippedNoise}, not-an-app {skippedNotApp}, " +
                   $"system {skippedSystem}, hidden {skippedHidden}, merged {merged}, " +
-                  $"packaged {packaged} added / {skippedPackaged} skipped)");
+                  $"packaged {packaged} added / {skippedPackaged} skipped, " +
+                  $"registered {registered} added / {skippedRegistered} skipped)");
         return entries;
+    }
+
+    static readonly System.Text.RegularExpressions.Regex RegisteredNoise = new(
+        @"redistributable|shared framework|\.net (sdk|runtime)|windows desktop runtime|windows software development kit|" +
+        @"windows sdk|maintenance service|visual studio installer|office clicktorun|webview2 runtime|package cache|" +
+        @"anticheat|anti-cheat|easy anti-cheat|battleye|\bpython \d|\bsoftware development kit\b|" +
+        @"clicktorun|remote simulation manager|rsmservice|software protection platform",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>Installed programs registered for uninstall, across 64/32-bit HKLM and HKCU.</summary>
+    static IEnumerable<(string Name, string DisplayIcon)> RegisteredApps()
+    {
+        var roots = new (Microsoft.Win32.RegistryKey Root, string Path)[]
+        {
+            (Microsoft.Win32.Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (Microsoft.Win32.Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (Microsoft.Win32.Registry.CurrentUser, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        };
+        foreach (var (root, path) in roots)
+        {
+            using var parent = root.OpenSubKey(path);
+            if (parent is null) continue;
+            foreach (string subName in parent.GetSubKeyNames())
+            {
+                string? name = null, icon = null;
+                try
+                {
+                    using var sub = parent.OpenSubKey(subName);
+                    if (sub is null) continue;
+                    if (sub.GetValue("SystemComponent") is int sc && sc == 1) continue;
+                    if (sub.GetValue("ParentKeyName") is string pk && pk.Length > 0) continue;
+                    name = sub.GetValue("DisplayName") as string;
+                    icon = sub.GetValue("DisplayIcon") as string;
+                }
+                catch { /* inaccessible/broken uninstall record: just ignore it */ }
+                if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(icon))
+                    yield return (name!, icon!);
+            }
+        }
+    }
+
+    /// <summary>Parse DisplayIcon ("path",0 / path,-123 / plain path) into an existing absolute .exe path.</summary>
+    static string? RegisteredIconExecutable(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string text = raw.Trim();
+        if (text.StartsWith('"'))
+        {
+            int end = text.IndexOf('"', 1);
+            if (end < 0) return null;
+            text = text[1..end];
+        }
+        else
+        {
+            int comma = text.LastIndexOf(',');
+            if (comma > 0 && int.TryParse(text[(comma + 1)..].Trim(), out _)) text = text[..comma];
+        }
+        try
+        {
+            text = Environment.ExpandEnvironmentVariables(text.Trim());
+            if (!System.IO.Path.IsPathFullyQualified(text)) return null;
+            string full = System.IO.Path.GetFullPath(text);
+            return full.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && System.IO.File.Exists(full) ? full : null;
+        }
+        catch { return null; }
     }
 
     /// <summary>

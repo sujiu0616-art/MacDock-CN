@@ -23,6 +23,8 @@ internal static class Program
 
         // 自测与验收入口：只开启动台，不建 Dock。
         if (args.FirstOrDefault() == "--launchpad") return LaunchpadWindow.RunStandalone();
+        // Start-menu companion: create a new file without depending on Dock lifetime.
+        if (args.FirstOrDefault() == "--new-file") return NewFileWindow.RunStandalone();
         if (CommandLine.Run(args) is int code) return code;
         return RunDock();
     }

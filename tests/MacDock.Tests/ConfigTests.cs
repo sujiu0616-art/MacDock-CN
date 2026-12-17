@@ -23,7 +23,9 @@ public class ConfigTests
     {
         var s = new DockSettings();
         // 这是一个单纯的 Dock，不替换任务栏：新配置也不许默认去动别人的任务栏（2026-12-16 用户明确）
-        Assert.Equal(DockEdge.Bottom, s.Edge);
+        // Fresh installs use the top edge above the native bottom taskbar, auto-hidden like the original macOS-style setup.
+        Assert.Equal(DockEdge.Top, s.Edge);
+        Assert.True(s.AutoHide);
         Assert.Equal("", s.Language);
         Assert.Equal("", s.Display);
         Assert.True(s.MusicIsland);

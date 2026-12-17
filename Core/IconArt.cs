@@ -63,7 +63,7 @@ internal static class IconArt
     static readonly Color ValorantBlack = Color.FromRgb(0x0F, 0x19, 0x23);
 
     /// <summary>底板上图标默认占的边长比例。</summary>
-    const double PlateContent = 0.85;
+    const double PlateContent = 0.70;
 
     static PlateSpec White(double content = PlateContent) => new(Colors.White, content);
     static PlateSpec Dark(double content = PlateContent) => new(DarkPlateColor, content);
@@ -162,8 +162,9 @@ internal static class IconArt
                 if (kind == "raw") return AsRaw(icon, size);
                 if (kind.StartsWith('#') && TryParseColor(kind, out var custom)) return AsPlate(icon, size, new(custom, content));
             }
-            if (TryGetPlate(hint, out var spec)) return AsPlate(icon, size, spec);
-            return WantsGrow(hint) ? AsGrown(icon, size) : AsFilled(icon, size);
+            // Global default for applications: one unified white squircle. Per-app overrides above
+            // (fill / raw / dark / custom colour) still win when the user chooses them explicitly.
+            return AsPlate(icon, size, White());
         }
         catch (Exception ex)
         {
@@ -616,8 +617,10 @@ internal static class IconArt
             {
                 // 底板收进 pad，圆角按缩小后的边长算，保持同样的圆润度
                 dc.PushClip(IconShape(new Rect(pad, pad, side, side), side));
+                // White regular plate for the launcher too; the 3×3 grid is a muted blue-grey glyph,
+                // so every visible app tile shares the same white outer silhouette.
                 dc.DrawRectangle(new LinearGradientBrush(
-                    Color.FromRgb(0xEE, 0xEF, 0xF3), Color.FromRgb(0xD2, 0xD4, 0xDB), 90), null,
+                    Color.FromRgb(0xFF, 0xFF, 0xFF), Color.FromRgb(0xF1, 0xF4, 0xF9), 90), null,
                     new Rect(pad, pad, side, side));
 
                 // 3×3 小格：占底板宽度的 46%，四周留白更多
@@ -628,8 +631,8 @@ internal static class IconArt
                     for (int c = 0; c < 3; c++)
                     {
                         var rr = new Rect(start + c * (cell + gap), start + r * (cell + gap), cell, cell);
-                        dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF)),
-                            null, rr, cell * 0.3, cell * 0.3);
+                        dc.DrawRoundedRectangle(new LinearGradientBrush(
+                            Color.FromRgb(0xA7, 0xB3, 0xC5), Color.FromRgb(0x87, 0x96, 0xAC), 90), null, rr, cell * 0.3, cell * 0.3);
                     }
                 }
                 dc.Pop();
