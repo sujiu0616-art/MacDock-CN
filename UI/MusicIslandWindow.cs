@@ -906,6 +906,10 @@ internal sealed class MusicIslandWindow : Window
         return new RECT(left, top, right, bottom);
     }
 
+    /// <summary>置顶标志还在不在：会被外部的 HWND_NOTOPMOST 摘掉（截图脚本干过），掉了就得由 Dock 重申。</summary>
+    public bool LostTopmost =>
+        _hwnd != IntPtr.Zero && ((long)GetWindowLongPtr(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
+
     public bool IsCoveredByOtherTopmost()
     {
         if (_hwnd == IntPtr.Zero || !IsShown) return false;
@@ -1053,23 +1057,19 @@ internal sealed class MusicIslandWindow : Window
         _hoverIn.Stop(); _hoverOut.Stop(); _linger.Stop(); _layoutDeadline.Stop(); _progressTick.Stop(); _pointerWatch.Stop();
     }
 
-    /// <summary>Draws the island's glass in the island's own render tree: the Dock recipe (tint, shadow bands, rim) with the island's own fill and rim colours.</summary>
+    /// <summary>Draws the island's glass in the island's own render tree: the shared five-layer glass recipe (body gradient, sheen, shade, inner bevel, outer rim) with the island's own face colours.</summary>
     sealed class GlassPlateVisual : FrameworkElement
     {
         Rect _plate;
         double _radius;
         DockEdge _edge = DockEdge.Top;
         bool _themeSet;
-        Brush _tint = Brushes.Transparent;
-        Pen _rim = new(Brushes.White, 1);
+        bool _dark;
         Pen[] _shadows = [new Pen(Brushes.Black, 1), new Pen(Brushes.Black, 1), new Pen(Brushes.Black, 1)];
 
         public void SetTheme(bool dark)
         {
-            _tint = Frozen(GlassStyle.IslandSurface(dark));
-            var rim = new Pen(Frozen(GlassStyle.IslandRim(dark)), 1) { LineJoin = PenLineJoin.Round };
-            rim.Freeze();
-            _rim = rim;
+            _dark = dark;
             var shadows = new Pen[3];
             for (int i = 0; i < 3; i++)
             {
@@ -1092,8 +1092,6 @@ internal sealed class MusicIslandWindow : Window
         protected override void OnRender(DrawingContext dc)
         {
             if (!_themeSet || _plate.Width <= 0 || _plate.Height <= 0) return;
-            var body = Squircle.Create(_plate, _radius);
-            dc.DrawGeometry(_tint, null, body);
 
             for (int i = 0; i < 3; i++)
             {
@@ -1111,9 +1109,7 @@ internal sealed class MusicIslandWindow : Window
                 dc.DrawGeometry(null, _shadows[i], Squircle.Create(rect, Math.Max(0, _radius + grow - half)));
             }
 
-            const double inset = GlassStyle.RimInset;
-            var rimRect = new Rect(_plate.X + inset, _plate.Y + inset, Math.Max(0, _plate.Width - 2 * inset), Math.Max(0, _plate.Height - 2 * inset));
-            dc.DrawGeometry(null, _rim, Squircle.Create(rimRect, Math.Max(0, _radius - inset)));
+            GlassStyle.PaintGlass(dc, _plate, _radius, _dark, island: true);
         }
     }
 

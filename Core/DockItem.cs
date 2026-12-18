@@ -14,6 +14,10 @@ internal sealed class DockItem
         Identity = AppIdentity.None;
     }
 
+    /// <summary>这一项图标用的样式 / 自定义图标文件：深浅色切换后 <see cref="ReloadIcon"/> 要按原样重画。</summary>
+    readonly string? _style;
+    readonly string? _iconPath;
+
     /// <summary>A pinned item from the configuration.</summary>
     /// <param name="config">配置里的那一项。</param>
     /// <param name="app">
@@ -37,6 +41,8 @@ internal sealed class DockItem
         IsFolder = Directory.Exists(expanded);
         var style = app?.IconStyle ?? config.IconStyle;
         var iconPath = app?.IconPath ?? config.IconPath;
+        _style = style;
+        _iconPath = iconPath;
         Icon = !string.IsNullOrWhiteSpace(iconPath)
             ? Icons.FromFile(iconPath, style)
             : Icons.For(config.Target, style);
@@ -108,6 +114,20 @@ internal sealed class DockItem
     public string Name => Config.Name;
     public string Target => Config.Target;
     public ImageSource? Icon { get; set; }
+
+    /// <summary>
+    /// 系统深浅色切换后按新主题重画图标：描边取色跟主题走（<see cref="IconArt"/>），
+    /// 缓存的图标是旧主题那份。只在后台线程调用，由 <c>DockWindow</c> 在切主题时触发。
+    /// </summary>
+    public void ReloadIcon()
+    {
+        if (Kind == DockItemKind.Separator || IsTrash) return;
+        if (IsStart) { Icon = StartMenu.Icon; return; }
+        var target = Config.Target;
+        Icon = !string.IsNullOrWhiteSpace(_iconPath)
+            ? Icons.FromFile(_iconPath, _style)
+            : target.Length > 0 ? Icons.For(target, _style) : null;
+    }
 
     /// <summary>Open windows of this app, most recently used first.</summary>
     public List<TrackedWindow> Windows { get; } = [];

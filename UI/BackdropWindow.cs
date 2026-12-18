@@ -2,17 +2,14 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Shapes;
 using MacDock.Core;
 using MacDock.Interop;
 using static MacDock.Interop.NativeMethods;
-// System.IO 的隐式 using 也在作用域里，Path 会撞名
-using Path = System.Windows.Shapes.Path;
 
 namespace MacDock.UI;
 
 /// <summary>
-/// The frosted plate behind the icons, together with its 1px rim and its soft shadow.
+/// The frosted plate behind the icons, together with its 1px rim, inner bevel and its soft shadow.
 ///
 /// 玻璃、描边、阴影**必须同一个窗口**：早先描边和阴影画在 Dock 主窗口的 Canvas 上，玻璃是这里的
 /// 独立分层窗口，两者靠两次 ShowWindow 分别开关。DWM 合成不看我们的顺序，于是"主窗口已经画了阴影、
@@ -26,6 +23,9 @@ namespace MacDock.UI;
 /// Nothing is lost by going layered: the plate never needed the OS backdrop. It is a plain translucent
 /// tint (no blur) — whatever is behind it shows through unchanged.
 ///
+/// 玻璃的层次（渐变体、顶部高光、底部内阴影、内沿倒角、渐变外沿）统一由 <see cref="GlassStyle.PaintGlass"/>
+/// 画在同一个 <see cref="PlateVisual"/> 里，和音乐岛的绘制共用同一份配方。
+///
 /// 窗口矩形 = 玻璃板矩形 **外扩阴影带宽**；板在窗口内的位置由 <see cref="SetPlate"/> 决定。
 /// 外扩量随 Dock 贴的屏幕边变化（顶部 Dock 上沿不外扩，否则阴影会漏到板上面）。
 /// </summary>
@@ -34,33 +34,11 @@ internal sealed class BackdropWindow : Window
     /// <summary>最外圈阴影带宽（DIU）。窗口按它外扩，阴影才有地方画。</summary>
     const double ShadowBand = GlassStyle.ShadowBand;
 
-    // 三层叠加：外圈最宽最淡、内圈最窄最深 → 不用 BlurEffect 也能得到自然衰减，
-    // 单层同 alpha 的环一旦看边角就是一整圈"相框"。
-    // 三层都用 squircle Path 而不是 Border：Border 的 CornerRadius 是圆弧，角上会和玻璃板错位。
-    static readonly double[] ShadowBands = GlassStyle.ShadowBands;
-    static readonly double[] ShadowAlphas = GlassStyle.ShadowAlphas;
-    /// <summary>描边中线内缩量：0.5 DIU 让 1px 线落在整像素上。</summary>
-    const double RimInset = GlassStyle.RimInset;
-
-    readonly Canvas _root = new();
     /// <summary>整块板（玻璃+描边+阴影）在窗口内的平移量。收起/展开只动它 —— 窗口本身尺寸不动。</summary>
     readonly TranslateTransform _slide = new();
     /// <summary>开机滑入动画挂在这一层，和日常的 <see cref="_slide"/> 互不打架。</summary>
     readonly Grid _outer = new();
-    readonly Border _tint = new();
-    readonly Path _rim = new()
-    {
-        IsHitTestVisible = false,
-        Visibility = Visibility.Collapsed,
-        StrokeThickness = 1,
-        StrokeLineJoin = PenLineJoin.Round,
-    };
-    readonly Path[] _shadows =
-    {
-        new Path { IsHitTestVisible = false, Visibility = Visibility.Collapsed, StrokeLineJoin = PenLineJoin.Round },
-        new Path { IsHitTestVisible = false, Visibility = Visibility.Collapsed, StrokeLineJoin = PenLineJoin.Round },
-        new Path { IsHitTestVisible = false, Visibility = Visibility.Collapsed, StrokeLineJoin = PenLineJoin.Round },
-    };
+    readonly PlateVisual _plate = new();
 
     bool _visible = true;
     bool _edgesShown;
@@ -99,13 +77,9 @@ internal sealed class BackdropWindow : Window
         Width = 10;
         Height = 10;
 
-        // 玻璃在下，阴影/描边压在上面：阴影本来就落在板外的带子里，不会盖住玻璃；
-        // 描边要压住玻璃边缘那一像素的高光。
-        _root.Children.Add(_tint);
-        foreach (var layer in _shadows) _root.Children.Add(layer);
-        _root.Children.Add(_rim);
-        _root.RenderTransform = _slide;
-        _outer.Children.Add(_root);
+        _plate.RenderTransform = _slide;
+        _plate.SetTheme(Theme.IsDark);
+        _outer.Children.Add(_plate);
         Content = _outer;
     }
 
@@ -185,9 +159,7 @@ internal sealed class BackdropWindow : Window
         {
             if (_hidden) return;
             _hidden = true;
-            _tint.Visibility = Visibility.Collapsed;
-            _rim.Visibility = Visibility.Collapsed;
-            foreach (var layer in _shadows) layer.Visibility = Visibility.Collapsed;
+            _plate.Visibility = Visibility.Collapsed;
             return;
         }
         _hidden = false;
@@ -199,66 +171,23 @@ internal sealed class BackdropWindow : Window
         double h = platePx.Height / scale;
         double radius = Math.Max(0, radiusPx) / scale;
 
-        _tint.Visibility = Visibility.Visible;
-        Canvas.SetLeft(_tint, x);
-        Canvas.SetTop(_tint, y);
-        _tint.Width = w;
-        _tint.Height = h;
-        _tint.Clip = radius > 0.5 ? Squircle.Create(new Rect(0, 0, w, h), radius) : null;
-
-        var edgeVisibility = edges ? Visibility.Visible : Visibility.Collapsed;
-        _rim.Visibility = edgeVisibility;
-        foreach (var layer in _shadows) layer.Visibility = edgeVisibility;
-        if (!edges) return;
-
-        // 描边：一整圈**闭合**的 squircle，一条实色线，没有渐变、没有第二道高光。
-        _rim.Data = Squircle.Create(
-            new Rect(x + RimInset, y + RimInset, Math.Max(0, w - 2 * RimInset), Math.Max(0, h - 2 * RimInset)),
-            Math.Max(0, radius - RimInset));
-
-        // 阴影层同样是 squircle：Border 的 CornerRadius 是圆弧，角上会比玻璃板多出一截。
-        // 描边中线放在"外扩边界再往里半个带宽"，露出来的阴影正好是 [板边, 板边+band]。
-        for (int i = 0; i < _shadows.Length; i++)
-        {
-            double band = ShadowBands[i];
-            double growUp = edge is DockEdge.Bottom or DockEdge.Top ? 0 : band;   // 横向 Dock 才往上扩
-            double growDown = edge == DockEdge.Top ? band * 0.35 : band;          // 顶部 Dock：阴影收窄，否则漏到板下面
-            double growLeft = edge == DockEdge.Right ? 0 : band;
-            double growRight = edge == DockEdge.Left ? 0 : band;
-            double grow = Math.Min(Math.Min(growLeft, growRight), Math.Min(growUp, growDown));
-            double half = band / 2;
-            var layer = _shadows[i];
-            layer.StrokeThickness = band;
-            layer.Data = Squircle.Create(
-                new Rect(x - growLeft + half, y - growUp + half,
-                    Math.Max(0, w + growLeft + growRight - band),
-                    Math.Max(0, h + growUp + growDown - band)),
-                Math.Max(0, radius + grow - half));
-        }
+        _plate.Visibility = Visibility.Visible;
+        _plate.Place(new Rect(x, y, Math.Max(0, w), Math.Max(0, h)), radius, edge, edges);
     }
 
     public void ApplyTheme()
     {
         if (Handle == IntPtr.Zero) return;
-        bool dark = Theme.IsDark;
-        // 真透明：只留一层很淡的 tint，背后是壁纸、窗口还是视频都能透出来（不模糊）。
-        // 最大化时也保持这样 —— macOS 的 Zoom 状态下 Dock 那条本来就是壁纸，
-        // Dock 只是个悬浮胶囊，不会把整条屏幕底部填实。
-        _tint.Background = new SolidColorBrush(GlassStyle.DockSurface(dark));
-        // 描边两种主题都用**白色**：它表达的是"玻璃边缘的反光"，跟主题无关。
-        // 早先浅色主题用的是 22% 黑，可浅色 tint 只是一层半透明白 —— 叠在深色壁纸上板子仍然是深灰，
-        // 黑描边直接消失（用户截图反馈的"浅色模式不行"）。玻璃越亮，白线就越需要更高的 alpha。
-        _rim.Stroke = new SolidColorBrush(GlassStyle.DockRim(dark));
-        for (int i = 0; i < _shadows.Length; i++) _shadows[i].Stroke = new SolidColorBrush(GlassStyle.Shadow(dark, i));
-        // 颜色变了要重画一遍描边/阴影（几何没变，_lastPlate 缓存会拦下重排，这里清掉它）
+        _plate.SetTheme(Theme.IsDark);
+        // 颜色变了要重画一遍（几何没变，_lastPlate 缓存会拦下重排，这里清掉它）
         _lastPlate = new RECT(-1, -1, -1, -1);
     }
 
     /// <summary>开机时用：把整块玻璃（含阴影）从不透明到淡入（只在 --autostart 首帧调用一次）。</summary>
     public void FadeIn(int ms)
     {
-        _root.Opacity = 0;
-        _root.BeginAnimation(UIElement.OpacityProperty,
+        _outer.Opacity = 0;
+        _outer.BeginAnimation(UIElement.OpacityProperty,
             new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(ms))
             {
                 EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut },
@@ -271,7 +200,7 @@ internal sealed class BackdropWindow : Window
     /// </summary>
     public void SlideIn(int ms, double fromDiu)
     {
-        // 挂在 _outer 上：_root 的变换归日常的收起/展开滑动（_slide）所有，两者不能共用一个实例。
+        // 挂在 _outer 上：_plate 的变换归日常的收起/展开滑动（_slide）所有，两者不能共用一个实例。
         var slide = new TranslateTransform(0, fromDiu);
         _outer.RenderTransform = slide;
         var motion = new System.Windows.Media.Animation.DoubleAnimation(fromDiu, 0, TimeSpan.FromMilliseconds(ms))
@@ -295,4 +224,74 @@ internal sealed class BackdropWindow : Window
 
     /// <summary>Kept for the dock's "come back from sleep" path; a layered window has no frame to refresh.</summary>
     public void Reactivate() { }
+
+    /// <summary>Draws the plate's five glass layers and (optionally) its three shadow bands in one element.</summary>
+    sealed class PlateVisual : FrameworkElement
+    {
+        static readonly double[] ShadowBands = GlassStyle.ShadowBands;
+
+        Rect _plate;
+        double _radius;
+        DockEdge _edge = DockEdge.Top;
+        bool _edges;
+        bool _dark = true;
+        Pen[] _shadows = [new Pen(Brushes.Black, 1), new Pen(Brushes.Black, 1), new Pen(Brushes.Black, 1)];
+
+        public PlateVisual()
+        {
+            IsHitTestVisible = false;
+        }
+
+        public void SetTheme(bool dark)
+        {
+            _dark = dark;
+            var shadows = new Pen[3];
+            for (int i = 0; i < 3; i++)
+            {
+                var brush = new SolidColorBrush(GlassStyle.Shadow(dark, i));
+                brush.Freeze();
+                var pen = new Pen(brush, ShadowBands[i]) { LineJoin = PenLineJoin.Round };
+                pen.Freeze();
+                shadows[i] = pen;
+            }
+            _shadows = shadows;
+            InvalidateVisual();
+        }
+
+        public void Place(Rect plate, double radius, DockEdge edge, bool edges)
+        {
+            if (_plate == plate && Math.Abs(_radius - radius) < 0.001 && _edge == edge && _edges == edges) return;
+            _plate = plate;
+            _radius = radius;
+            _edge = edge;
+            _edges = edges;
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (_plate.Width <= 0 || _plate.Height <= 0) return;
+
+            if (_edges)
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    double band = ShadowBands[i];
+                    double growUp = _edge is DockEdge.Bottom or DockEdge.Top ? 0 : band;
+                    double growDown = _edge == DockEdge.Top ? band * 0.35 : band;
+                    double growLeft = _edge == DockEdge.Right ? 0 : band;
+                    double growRight = _edge == DockEdge.Left ? 0 : band;
+                    double grow = Math.Min(Math.Min(growLeft, growRight), Math.Min(growUp, growDown));
+                    double half = band / 2;
+                    var layer = new Rect(
+                        _plate.X - growLeft + half, _plate.Y - growUp + half,
+                        Math.Max(0, _plate.Width + growLeft + growRight - band),
+                        Math.Max(0, _plate.Height + growUp + growDown - band));
+                    dc.DrawGeometry(null, _shadows[i], Squircle.Create(layer, Math.Max(0, _radius + grow - half)));
+                }
+            }
+
+            GlassStyle.PaintGlass(dc, _plate, _radius, _dark, island: false, rim: _edges);
+        }
+    }
 }

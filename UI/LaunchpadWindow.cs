@@ -18,8 +18,9 @@ namespace MacDock.UI;
 /// 顶部是搜索框（认得拼音首字母：「wx」找得到「微信」），底部页码点，方向键 / 滚轮翻页，
 /// 回车启动，Esc 或点空白处关闭。
 ///
-/// 和 Dock 的玻璃条一样，内容画在一个透明的分层窗口里，真正带 DWM 亚克的玻璃在它下面单独一个窗口
-/// （<see cref="LaunchpadGlass"/>）：分层窗口用不了系统亚克力，非分层窗口又画不了半透明的图标和文字。
+/// 图标、文字和搜索框画在一个透明的分层窗口里（半透明的图标和文字只有分层窗口画得了），
+/// 磨砂背景在它下面单独一个窗口（<see cref="LaunchpadGlass"/>）：打开前抓一帧屏幕模糊成壁纸，
+/// 上面盖一层 <see cref="GlassStyle"/> 的启动台着色。
 /// </summary>
 internal sealed class LaunchpadWindow : Window
 {
@@ -747,6 +748,8 @@ internal sealed class LaunchpadWindow : Window
             isChecked: string.IsNullOrEmpty(current) || current == "auto");
         style.Add("白色底板", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "white")),
             isChecked: current == "white");
+        style.Add("深色底板", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "dark")),
+            isChecked: current is "dark" or "black");
         style.Add("吸色填满", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "fill")),
             isChecked: current == "fill");
         style.Add("保持原样", () => SetIcon(entry, () => AppOverrides.SetStyle(entry.Shortcut, "raw")),
@@ -1000,9 +1003,9 @@ internal sealed class LaunchpadWindow : Window
 }
 
 /// <summary>
-/// 启动台底下那块玻璃：整块工作区的 DWM 亚克力（透出来的桌面是糊的，正好压住背景不抢眼），
-/// 上面盖一层半透明深色，白字才读得清。淡入淡出靠动画这层颜色的透明度——分层窗口才能改整体不透明度，
-/// 这块是非分层窗口（为了系统亚克力），只能这么淡。
+/// 启动台底下那块磨砂：打开前抓一帧屏幕、缩小模糊一次当成壁纸（<see cref="ScreenFrost"/>），
+/// 上面盖一层 <see cref="GlassStyle.LaunchpadVeil"/> 的着色，把壁纸压暗/提亮到图标名字读得清的程度。
+/// 淡入淡出动画的是这一整层的透明度（壁纸和着色一起淡，只淡着色会闪）。
 /// </summary>
 internal sealed class LaunchpadGlass : AcrylicWindow   // 只用它的分层窗口骨架，不用 DWM 模糊
 {
@@ -1041,7 +1044,7 @@ internal sealed class LaunchpadGlass : AcrylicWindow   // 只用它的分层窗�
     public override void ApplyTheme()
     {
         ApplyGlassTheme(DWMWA_COLOR_NONE);
-        var brush = new SolidColorBrush(Tint(1));
+        var brush = new SolidColorBrush(GlassStyle.LaunchpadVeil(Theme.IsDark));
         brush.Freeze();
         _tint.Background = brush;
     }
@@ -1066,14 +1069,6 @@ internal sealed class LaunchpadGlass : AcrylicWindow   // 只用它的分层窗�
             EasingFunction = ease,
         });
     }
-
-    /// <summary>How dark the veil is: macOS keeps the desktop readable through Launchpad, so this is a
-    /// thin tint over the blur rather than the near-black sheet it used to be.</summary>
-    static Color Tint(double alpha) => Theme.IsDark
-        // macOS 深色启动台是"模糊壁纸 + 约四成暗化"，不是实底；底下的 _veil 就是那张模糊截图，
-        // 这里只负责压一层 #1C1C1E 的暗色。94% 会把壁纸完全盖住，看起来像一块黑板。
-        ? Color.FromArgb((byte)Math.Round(alpha * 0xC0), 0x14, 0x14, 0x18)   // 75%（macOS 深色启动台量级）
-        : Color.FromArgb((byte)Math.Round(alpha * 0xC0), 0xF4, 0xF6, 0xFA);   // 75%
 }
 
 

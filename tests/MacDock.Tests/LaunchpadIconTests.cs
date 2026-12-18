@@ -64,6 +64,7 @@ public class LaunchpadIconTests
 
     [Theory]
     [InlineData("white")]
+    [InlineData("dark")]
     [InlineData("fill")]
     [InlineData("raw")]
     public void The_pinned_style_is_honoured(string style)

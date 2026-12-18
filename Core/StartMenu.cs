@@ -15,7 +15,7 @@ internal static class StartMenu
     static readonly HashSet<string> StartProcesses =
         new(StringComparer.OrdinalIgnoreCase) { "StartMenuExperienceHost", "SearchHost", "SearchApp" };
 
-    static BitmapSource? _icon;
+    static readonly BitmapSource?[] _icons = new BitmapSource?[2];
 
     // "windock:start" is what configurations written before the product got its name contain.
     public static bool IsTarget(string target) =>
@@ -23,8 +23,15 @@ internal static class StartMenu
 
     public static DockItemConfig CreateConfig() => new() { Name = "Start", Target = Target };
 
-    /// <summary>Dock 里那个启动台的图标：左键开启动台，所以画成 macOS 的启动台样子，不是 Windows 徽标。</summary>
-    public static BitmapSource Icon => _icon ??= IconArt.Launchpad;
+    /// <summary>Dock 里那个启动台的图标：左键开启动台，所以画成 macOS 的启动台样子，不是 Windows 徽标。描边跟主题走，深浅各缓存一张。</summary>
+    public static BitmapSource Icon
+    {
+        get
+        {
+            bool dark = Theme.IsDark;
+            return _icons[dark ? 1 : 0] ??= IconArt.Launchpad(dark);
+        }
+    }
 
     /// <summary>Opens Start, or closes it when open, exactly like the Windows key.</summary>
     public static void Toggle() => PressKeys(VK_LWIN);

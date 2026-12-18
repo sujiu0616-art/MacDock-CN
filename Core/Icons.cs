@@ -27,9 +27,10 @@ internal static class Icons
         if (string.IsNullOrEmpty(target)) return null;
         if (size <= 0) size = ShellItems.IconPixels;
         hint ??= target;
-        // 缓存键必须带样式和尺寸：同一个目标可能分别按 "white" / "raw" 加工，也可能一边 76 px（Dock）
-        // 一边 128 px（启动台）；只按 target 存会让先加载的那份串到后面所有请求上。
-        string key = Key(target, style, size);
+        bool dark = Theme.IsDark;
+        // 缓存键必须带样式、尺寸和主题：同一个目标可能分别按 "white" / "raw" 加工，也可能一边 76 px（Dock）
+        // 一边 128 px（启动台），深浅模式的描边也不是同一套；只按 target 存会让先加载的那份串到后面所有请求上。
+        string key = Key(target, style, size, dark);
         if (Cache.TryGetValue(key, out var cached)) return cached;
 
         if (IconCache.Load(key) is { } fromDisk)
@@ -39,7 +40,7 @@ internal static class Icons
         }
 
         var raw = ShellItems.Icon(target, size);
-        ImageSource? icon = IconArt.Squircle(raw, size, hint, style);
+        ImageSource? icon = IconArt.Squircle(raw, size, hint, style, dark);
 
         if (raw is null) Log.Info($"Icon: shell returned nothing for '{target}'");
         else if (icon is null) Log.Info($"Icon: squircle failed for '{target}' ({raw.PixelWidth}x{raw.PixelHeight})");
@@ -84,7 +85,8 @@ internal static class Icons
         catch { return null; }
         if (!File.Exists(full)) { Log.Info($"Icon: custom file not found: {full}"); return null; }
 
-        string key = "file:" + Key(full, style, size);
+        bool dark = Theme.IsDark;
+        string key = "file:" + Key(full, style, size, dark);
         if (Cache.TryGetValue(key, out var hit)) return hit;
         if (IconCache.Load(key) is { } fromDisk)
         {
@@ -105,7 +107,7 @@ internal static class Icons
         catch (Exception ex) { Log.Info($"Icon: failed to load {full}: {ex.Message}"); }
 
         if (raw is null) { Cache[key] = null; return null; }
-        var icon = IconArt.Squircle(raw, size, full, style);
+        var icon = IconArt.Squircle(raw, size, full, style, dark);
         if (icon is BitmapSource bitmap) IconCache.Save(key, bitmap);
         Cache[key] = icon;
         Log.Info($"Icon: custom {Path.GetFileName(full)} -> {icon?.Width ?? 0}x{icon?.Height ?? 0}");
@@ -116,12 +118,12 @@ internal static class Icons
     /// 缓存键：加工规则版本 + 目标 + 样式 + 尺寸 + 文件时间戳
     /// （程序更新后图标自己变新；加工规则改了旧缓存也不会赖着不走）。
     /// </summary>
-    static string Key(string target, string? style, int size)
+    static string Key(string target, string? style, int size, bool dark)
     {
         long stamp = 0;
         try { if (File.Exists(target)) stamp = File.GetLastWriteTimeUtc(target).Ticks; }
         catch (Exception) { /* 取不到时间就当不变，退化成"检查不到更新" */ }
-        return "v" + IconCache.Version + "|" + target + "\u001f" + (style ?? "") + "\u001f" + size + "\u001f" + stamp;
+        return "v" + IconCache.Version + "|" + target + "\u001f" + (style ?? "") + "\u001f" + size + "\u001f" + stamp + "\u001f" + (dark ? "d" : "l");
     }
 
     static ImageSource? LoadImageFile(string path, int size)

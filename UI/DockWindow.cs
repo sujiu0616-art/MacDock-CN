@@ -194,6 +194,10 @@ internal sealed class DockWindow : Window
     DispatcherTimer? _hideWatchdog;   // hideTarget 的驱动源在外部，渲染停了要有人补一脚
     double _lastTick;
     bool _placePending;
+    /// <summary>上一帧玻璃板是不是显示着的：只在"藏 → 显"的那一帧查一次背板置顶（见 <see cref="EnsurePlateTopmost"/>）。</summary>
+    bool _plateShown;
+    /// <summary>上次画图标用的主题：描边取色跟主题走（见 <c>IconArt</c>），切深浅色时要重画。</summary>
+    bool _iconsDark = Theme.IsDark;
 
     public DockWindow(DockConfig config, BackdropWindow backdrop)
     {
@@ -277,6 +281,7 @@ internal sealed class DockWindow : Window
         _fullscreenCheck.Tick += (_, _) => EnforceFullscreenInvariant();
         _fullscreenCheck.Tick += (_, _) => SuppressForNativeTaskbar(NativeTaskbarShown());
         _fullscreenCheck.Tick += (_, _) => EnsureMusicIslandOnTop();
+        _fullscreenCheck.Tick += (_, _) => EnsurePlateTopmost();
         // 注：曾经有个每 120ms 采样的 EnsureDockOnTop 兜底（被别的 TOPMOST 窗口压住就重排 z 序），
         // 实测副作用更大：收起/展开时采样点落在空白处会误判"被覆盖"，反复 SetWindowPos 打断
         // MouseLeave，导致呼出来收不回去。已删除，别再加回来（2026-11-29 清理）。
@@ -716,6 +721,7 @@ internal sealed class DockWindow : Window
             if (((long)ex & WS_EX_TOPMOST) == 0)
                 SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            EnsurePlateTopmost();
             if (_backdrop is not null && !IsWindowVisible(_backdrop.Handle)) _backdrop.SetVisible(true);
         }
         catch (Exception ex)
@@ -1399,7 +1405,30 @@ internal sealed class DockWindow : Window
         {
             _backdrop.SetPlate(default, 0, Edge, false, 0);
         }
+        if (visible && !_plateShown) EnsurePlateTopmost();
+        _plateShown = visible;
         _backdrop.SetVisible(visible);
+    }
+
+    /// <summary>
+    /// 玻璃板窗口的置顶兜底。主窗口只重申它自己的 topmost，而背板是主窗口的 owner（见构造函数），
+    /// 主窗口回到置顶带时带不动它：一旦被外部的 HWND_NOTOPMOST 降成普通窗口（截图脚本干过），
+    /// 背板就落到激活的应用窗口后面 —— 图标还在、玻璃板整块不见；桌面上没窗口时它照样露出来，
+    /// 所以平时发现不了（2026-12-18 用户截图：图标四周像素和背后窗口完全一样）。
+    /// 和主窗口一样只在真丢了置顶时才动手，不做任何"是否被盖住"的采样（那段的教训见 _fullscreenCheck 处注释）。
+    /// </summary>
+    void EnsurePlateTopmost()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        bool mainLost = ((long)GetWindowLongPtr(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
+        IntPtr plate = _backdrop?.Handle ?? IntPtr.Zero;
+        bool plateLost = plate != IntPtr.Zero && ((long)GetWindowLongPtr(plate, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
+        if (!mainLost && !plateLost) return;
+        // 外部对 owner 背板做 HWND_NOTOPMOST 时 Windows 会把被拥有的主窗口一起带出置顶带，所以两个都查、都补。
+        if (plateLost) SetWindowPos(plate, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        // owner 被提到置顶带最前面，主窗口（它的被拥有窗口）要回到它上面
+        SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        Log.Info(plateLost ? "Backdrop: topmost restored" : "Dock: topmost restored");
     }
 
     void UpdateHitZone()
@@ -2166,14 +2195,14 @@ internal sealed class DockWindow : Window
                     ReloadPinned();
                 });
 
-            // 图标样式逐项指定：默认按"6 个异形套白底、其余吸色"的规则，
-            // 个别图标可以单独改成白底/吸色/保持原样。
+            // 图标样式逐项指定：默认规则是白底；个别图标可以单独改成白底/深色底/吸色/保持原样。
             var styleMenu = options.AddSubmenu("图标样式");
             // 当前值要算上启动台的覆盖（那边设的样式在这里也得打勾），否则两个地方显示不一致
             string? current = (_config.AppOverrideFor(item.Target)?.IconStyle ?? item.Config.IconStyle)?.Trim().ToLowerInvariant();
             styleMenu.Add("跟随默认", () => SetIconStyle(item, null),
                 isChecked: string.IsNullOrEmpty(current) || current == "auto");
             styleMenu.Add("白色底板", () => SetIconStyle(item, "white"), isChecked: current == "white");
+            styleMenu.Add("深色底板", () => SetIconStyle(item, "dark"), isChecked: current is "dark" or "black");
             styleMenu.Add("吸色填满", () => SetIconStyle(item, "fill"), isChecked: current == "fill");
             styleMenu.Add("保持原样", () => SetIconStyle(item, "raw"), isChecked: current == "raw");
             var revealPath = RevealPathOf(item);
@@ -2520,10 +2549,13 @@ internal sealed class DockWindow : Window
         long now = Environment.TickCount64;
         if (!force && now - _islandTopCheckedAt < 700) return;
         _islandTopCheckedAt = now;
-        if (force || island.IsCoveredByOtherTopmost())
+        // LostTopmost：被外部的 HWND_NOTOPMOST 降成普通窗口后，岛落到应用窗口后面，
+        // 而 IsCoveredByOtherTopmost 只看"上面压着的置顶窗口"，永远发现不了这种情形。
+        bool lost = island.LostTopmost;
+        if (force || lost || island.IsCoveredByOtherTopmost())
         {
             island.EnsureTopmost();
-            if (!force) Log.Info("MusicIsland: raised above covering topmost window");
+            if (!force) Log.Info(lost ? "MusicIsland: topmost restored" : "MusicIsland: raised above covering topmost window");
         }
     }
 
@@ -3740,10 +3772,34 @@ internal sealed class DockWindow : Window
         _label.Background = new SolidColorBrush(dark ? Color.FromArgb(0xE6, 0x10, 0x10, 0x14) : Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF));
         _label.BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1F, 0x00, 0x00, 0x00));
         _labelText.Foreground = new SolidColorBrush(dark ? Color.FromRgb(0xF5, 0xF5, 0xF7) : Color.FromRgb(0x1D, 0x1D, 0x1F));
+        if (dark != _iconsDark)
+        {
+            _iconsDark = dark;
+            ReloadIconsForTheme();
+        }
         // 描边与阴影随 BackdropWindow 一起换色：它们在同一个窗口里，颜色也只在那里定义一次。
         foreach (var view in _views.Values) view.Refresh();
         _backdrop.ApplyTheme();
         _musicIsland?.ApplyTheme();
+    }
+
+    /// <summary>切深浅色后后台重画 Dock 图标（描边深浅两套）；完成后回到 UI 线程换掉 Image.Source。</summary>
+    async void ReloadIconsForTheme()
+    {
+        bool dark = _iconsDark;
+        var items = _entries.ToList();
+        try
+        {
+            await Task.Run(() => { foreach (var item in items) item.ReloadIcon(); });
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Reloading icons after a theme change");
+            return;
+        }
+        if (dark != _iconsDark) return;   // 期间又切回去了，让下一次那轮收尾
+        foreach (var view in _views.Values) view.Refresh();
+        Log.Info($"Icons: re-rendered for {(dark ? "dark" : "light")} theme ({items.Count} items)");
     }
 
     void LogDiagnostics()
