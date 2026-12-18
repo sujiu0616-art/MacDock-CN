@@ -33,6 +33,10 @@ internal sealed class SmtcMediaService : IDisposable
         public bool HasArtworkForTrack;
         public bool ArtworkPending;
         public bool ArtworkRetried;
+        public ulong? ArtworkHash;          // hash of the artwork shown for this track
+        public bool ArtworkProvisional;     // it repeats the previous track's image: keep looking for the real one
+        public DateTimeOffset ArtworkWatchAt = DateTimeOffset.MinValue;
+        public int ArtworkWatchIndex;
         public int MetadataRevision;
         public int MetadataRetries;
         public int ArtworkGeneration;
@@ -283,6 +287,10 @@ internal sealed class SmtcMediaService : IDisposable
                 state.ArtworkGuard = prior.ArtworkGuard;
                 state.TrackChangedAt = prior.TrackChangedAt;
                 state.ArtworkGeneration = prior.ArtworkGeneration;
+                state.ArtworkHash = prior.ArtworkHash;
+                state.ArtworkProvisional = prior.ArtworkProvisional;
+                state.ArtworkWatchAt = prior.ArtworkWatchAt;
+                state.ArtworkWatchIndex = prior.ArtworkWatchIndex;
             }
             else
             {
@@ -315,6 +323,12 @@ internal sealed class SmtcMediaService : IDisposable
             ReadStatus(state);
             if (artworkRetryDue && !state.HasArtworkForTrack && !state.ArtworkPending && state.Track?.Title.Length > 0)
                 BeginMetadataRead(state);
+            else if (state.ArtworkProvisional && !state.ArtworkPending && state.ArtworkWatchAt != DateTimeOffset.MinValue && now >= state.ArtworkWatchAt)
+            {
+                // The cover on screen may still be the previous song's: look again.
+                state.ArtworkWatchAt = MediaArtworkGuard.NextWatch(state.TrackChangedAt, ref state.ArtworkWatchIndex) ?? DateTimeOffset.MinValue;
+                BeginMetadataRead(state);
+            }
         }
 
         var tracks = new List<MediaTrack>();
@@ -356,6 +370,8 @@ internal sealed class SmtcMediaService : IDisposable
         DateTimeOffset? due = null;
         due = Earliest(due, decision.RecheckAt);
         due = Earliest(due, _handover.NextExpiry);
+        foreach (var state in _routes.Values)
+            if (state.ArtworkProvisional && state.ArtworkWatchAt != DateTimeOffset.MinValue) due = Earliest(due, state.ArtworkWatchAt);
         if (_artworkRetryAt != default) due = Earliest(due, _artworkRetryAt);
         ScheduleRecheck(due);
     }
@@ -484,9 +500,14 @@ internal sealed class SmtcMediaService : IDisposable
                     state.Artwork = null;
                     state.HasArtworkForTrack = false;
                     state.ArtworkPending = false;
+                    state.ArtworkProvisional = false;
+                    state.ArtworkHash = null;
+                    state.ArtworkWatchAt = DateTimeOffset.MinValue;
+                    state.ArtworkWatchIndex = 0;
                 }
             }
-            if (props.Thumbnail is { } thumbnail && !state.HasArtworkForTrack && !state.ArtworkPending)
+            // A provisional cover keeps being re-read: the player may swap in the real one at any time.
+            if (props.Thumbnail is { } thumbnail && (!state.HasArtworkForTrack || state.ArtworkProvisional) && !state.ArtworkPending)
                 BeginArtworkRead(state, thumbnail);
             Schedule();
         }
@@ -538,7 +559,16 @@ internal sealed class SmtcMediaService : IDisposable
             ulong hash = BitConverter.ToUInt64(SHA256.HashData(bytes), 0);
             var now = DateTimeOffset.UtcNow;
             if (_disposed || generation != state.ArtworkGeneration || !IsLive(state)) return;
-            if (state.ArtworkGuard.Evaluate(hash, state.AppId, state.Album, now) == MediaArtworkDecision.RetryLater)
+            if (state.HasArtworkForTrack && hash == state.ArtworkHash)
+            {
+                // Still the image already on screen: no decode, no swap, no flicker.
+                state.ArtworkPending = false;
+                if (state.ArtworkProvisional && state.ArtworkWatchAt == DateTimeOffset.MinValue)
+                    state.ArtworkProvisional = false;   // the settle window is over and nothing changed
+                return;
+            }
+            var decision = state.ArtworkGuard.Evaluate(hash, state.AppId, state.Album, now);
+            if (decision == MediaArtworkDecision.RetryLater)
             {
                 state.ArtworkPending = false;
                 if (!state.ArtworkRetried)
@@ -554,8 +584,26 @@ internal sealed class SmtcMediaService : IDisposable
             if (_disposed || generation != state.ArtworkGeneration || !IsLive(state)) return;
             state.Artwork = bitmap;
             state.HasArtworkForTrack = bitmap is not null;
+            state.ArtworkHash = bitmap is null ? (ulong?)null : hash;
             state.ArtworkPending = false;
             state.ArtworkGuard.Accepted(hash, state.AppId, state.Album);
+            // While a track change is settling, any image may still be replaced by the track's real
+            // cover (Kugou reports a transitional one first, then swaps it a few hundred ms later).
+            bool wasProvisional = state.ArtworkProvisional;
+            bool keepLooking = bitmap is not null
+                && (decision == MediaArtworkDecision.AcceptProvisional || now - state.TrackChangedAt < MediaArtworkGuard.Settle);
+            state.ArtworkWatchIndex = 0;
+            DateTimeOffset? nextWatch = null;
+            while (keepLooking)
+            {
+                var candidate = MediaArtworkGuard.NextWatch(state.TrackChangedAt, ref state.ArtworkWatchIndex);
+                if (candidate is null) break;
+                if (candidate > now) { nextWatch = candidate; break; }
+            }
+            state.ArtworkProvisional = nextWatch is not null;
+            state.ArtworkWatchAt = nextWatch ?? DateTimeOffset.MinValue;
+            if (state.ArtworkProvisional) Log.Info($"MusicIsland: provisional cover (may still be replaced) app='{state.AppId}'");
+            else if (wasProvisional) Log.Info($"MusicIsland: cover settled app='{state.AppId}'");
             Post(Schedule);
         }
         catch (Exception ex)

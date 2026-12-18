@@ -129,7 +129,7 @@ public class MediaStabilityTests
     }
 
     [Fact]
-    public void Repeated_artwork_is_accepted_for_same_album_only_after_the_hold_and_for_empty_album()
+    public void Repeated_artwork_is_held_during_the_hold_and_only_ever_a_stand_in_after_it()
     {
         var guard = new MediaArtworkGuard();
         guard.NewTrack(T0);
@@ -138,7 +138,7 @@ public class MediaStabilityTests
 
         guard.NewTrack(T0.AddSeconds(1));
         Assert.Equal(MediaArtworkDecision.RetryLater, guard.Evaluate(7, "player", "album A", T0.AddSeconds(1).AddMilliseconds(500)));
-        Assert.Equal(MediaArtworkDecision.Accept, guard.Evaluate(7, "player", "album A", T0.AddSeconds(1) + MediaArtworkGuard.Hold));
+        Assert.Equal(MediaArtworkDecision.AcceptProvisional, guard.Evaluate(7, "player", "album A", T0.AddSeconds(1) + MediaArtworkGuard.Hold));
 
         guard.NewTrack(T0.AddSeconds(2));
         Assert.Equal(MediaArtworkDecision.RetryLater, guard.Evaluate(7, "player", "album B", T0.AddSeconds(2) + MediaArtworkGuard.Hold + TimeSpan.FromMilliseconds(100)));
@@ -147,6 +147,42 @@ public class MediaStabilityTests
         guard.Accepted(9, "cloudmusic.exe", "");
         guard.NewTrack(T0.AddSeconds(3));
         Assert.Equal(MediaArtworkDecision.RetryLater, guard.Evaluate(9, "cloudmusic.exe", "", T0.AddSeconds(3).AddMilliseconds(500)));
-        Assert.Equal(MediaArtworkDecision.Accept, guard.Evaluate(9, "cloudmusic.exe", "", T0.AddSeconds(3) + MediaArtworkGuard.Hold));
+        Assert.Equal(MediaArtworkDecision.AcceptProvisional, guard.Evaluate(9, "cloudmusic.exe", "", T0.AddSeconds(3) + MediaArtworkGuard.Hold));
+    }
+
+    [Fact]
+    public void Repeated_artwork_after_the_hold_is_a_stand_in_and_a_new_image_is_final()
+    {
+        var guard = new MediaArtworkGuard();
+        guard.NewTrack(T0);
+        Assert.Equal(MediaArtworkDecision.Accept, guard.Evaluate(7, "kugou", "", T0));
+        guard.Accepted(7, "kugou", "");
+
+        // 酷狗切歌时先换歌名、后换封面：过了宽限期还在报上一首的图，只能先当替身，不能当成这一首的定稿。
+        guard.NewTrack(T0.AddSeconds(10));
+        Assert.Equal(MediaArtworkDecision.AcceptProvisional, guard.Evaluate(7, "kugou", "", T0.AddSeconds(10) + MediaArtworkGuard.Hold));
+        Assert.Equal(MediaArtworkDecision.AcceptProvisional, guard.Evaluate(7, "kugou", "", T0.AddSeconds(10) + MediaArtworkGuard.Hold + TimeSpan.FromSeconds(4)));
+        // 真封面一到就是最终封面。
+        Assert.Equal(MediaArtworkDecision.Accept, guard.Evaluate(8, "kugou", "", T0.AddSeconds(10) + MediaArtworkGuard.Hold + TimeSpan.FromSeconds(4)));
+    }
+
+    [Fact]
+    public void A_stand_in_cover_is_rechecked_a_bounded_number_of_times()
+    {
+        var watch = MediaArtworkGuard.Watch;
+        Assert.InRange(watch.Length, 3, 6);
+        Assert.True(MediaArtworkGuard.Settle > MediaArtworkGuard.Hold, "暂定窗口要盖过宽限期，否则替身一显示就被当成定稿");
+        for (int i = 0; i < watch.Length; i++)
+        {
+            Assert.True(watch[i] > TimeSpan.Zero);
+            Assert.True(watch[i] <= TimeSpan.FromSeconds(15), "复查窗口要有上限，不能整首歌都在重读封面");
+            if (i > 0) Assert.True(watch[i] > watch[i - 1]);
+        }
+        Assert.True(watch[0] < TimeSpan.FromSeconds(1), "第一次复查要够早，才能接住播放器两步换封面时第二张图");
+
+        int index = 0;
+        foreach (var offset in watch) Assert.Equal(T0 + offset, MediaArtworkGuard.NextWatch(T0, ref index));
+        Assert.Null(MediaArtworkGuard.NextWatch(T0, ref index));
+        Assert.Null(MediaArtworkGuard.NextWatch(T0, ref index));
     }
 }
