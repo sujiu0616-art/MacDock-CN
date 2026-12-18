@@ -23,8 +23,8 @@ namespace MacDock.UI;
 /// a layered window can be clipped to a rounded outline by WPF, so the plate's corners are antialiased.
 /// The previous version was cut to a window region (<c>SetWindowRgn</c>), whose edges are hard —
 /// under the Dock's 1px rim you could see the stair-steps, which is what made the glass edge look rough.
-/// Nothing is lost by going layered: the plate paints its own blurred crop of the wallpaper
-/// (its own blurred crop of the wallpaper), so it never needed the OS backdrop.
+/// Nothing is lost by going layered: the plate never needed the OS backdrop. It is a plain translucent
+/// tint (no blur) — whatever is behind it shows through unchanged.
 ///
 /// 窗口矩形 = 玻璃板矩形 **外扩阴影带宽**；板在窗口内的位置由 <see cref="SetPlate"/> 决定。
 /// 外扩量随 Dock 贴的屏幕边变化（顶部 Dock 上沿不外扩，否则阴影会漏到板上面）。
@@ -244,11 +244,11 @@ internal sealed class BackdropWindow : Window
         // 真透明：只留一层很淡的 tint，背后是壁纸、窗口还是视频都能透出来（不模糊）。
         // 最大化时也保持这样 —— macOS 的 Zoom 状态下 Dock 那条本来就是壁纸，
         // Dock 只是个悬浮胶囊，不会把整条屏幕底部填实。
-        _tint.Background = new SolidColorBrush(GlassStyle.Surface(dark));
+        _tint.Background = new SolidColorBrush(GlassStyle.DockSurface(dark));
         // 描边两种主题都用**白色**：它表达的是"玻璃边缘的反光"，跟主题无关。
         // 早先浅色主题用的是 22% 黑，可浅色 tint 只是一层半透明白 —— 叠在深色壁纸上板子仍然是深灰，
         // 黑描边直接消失（用户截图反馈的"浅色模式不行"）。玻璃越亮，白线就越需要更高的 alpha。
-        _rim.Stroke = new SolidColorBrush(GlassStyle.Rim(dark));
+        _rim.Stroke = new SolidColorBrush(GlassStyle.DockRim(dark));
         for (int i = 0; i < _shadows.Length; i++) _shadows[i].Stroke = new SolidColorBrush(GlassStyle.Shadow(dark, i));
         // 颜色变了要重画一遍描边/阴影（几何没变，_lastPlate 缓存会拦下重排，这里清掉它）
         _lastPlate = new RECT(-1, -1, -1, -1);

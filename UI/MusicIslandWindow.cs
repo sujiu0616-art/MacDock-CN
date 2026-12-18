@@ -1053,7 +1053,7 @@ internal sealed class MusicIslandWindow : Window
         _hoverIn.Stop(); _hoverOut.Stop(); _linger.Stop(); _layoutDeadline.Stop(); _progressTick.Stop(); _pointerWatch.Stop();
     }
 
-    /// <summary>Draws the same glass recipe as BackdropWindow in the island's own render tree.</summary>
+    /// <summary>Draws the island's glass in the island's own render tree: the Dock recipe (tint, shadow bands, rim) with the island's own fill and rim colours.</summary>
     sealed class GlassPlateVisual : FrameworkElement
     {
         Rect _plate;
@@ -1066,8 +1066,8 @@ internal sealed class MusicIslandWindow : Window
 
         public void SetTheme(bool dark)
         {
-            _tint = Frozen(GlassStyle.Surface(dark));
-            var rim = new Pen(Frozen(GlassStyle.Rim(dark)), 1) { LineJoin = PenLineJoin.Round };
+            _tint = Frozen(GlassStyle.IslandSurface(dark));
+            var rim = new Pen(Frozen(GlassStyle.IslandRim(dark)), 1) { LineJoin = PenLineJoin.Round };
             rim.Freeze();
             _rim = rim;
             var shadows = new Pen[3];
