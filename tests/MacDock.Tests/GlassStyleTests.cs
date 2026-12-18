@@ -50,8 +50,9 @@ public class GlassStyleTests
         Assert.True(Luma(islandLight) > 190 && Luma(islandLight) < 235, "浅色岛应当是冷灰白，不是纯白");
         var dockLight = GlassStyle.DockSurface(false);
         Assert.True(dockLight.B > dockLight.G && dockLight.G > dockLight.R);
-        Assert.True(Luma(dockLight) > 135 && Luma(dockLight) < 180, "浅色 Dock 应当是冷调灰玻璃，不是白板");
-        Assert.True(Luma(islandLight) > Luma(dockLight), "岛比板亮一档（文字面更浅），但不能是两块纯白");
+        Assert.True(Luma(dockLight) > 125 && Luma(dockLight) < 155, "浅色 Dock 应当是透一点的冷灰玻璃，不是白板");
+        Assert.True(Luma(islandLight) > 195 && Luma(islandLight) < 220, "浅色岛保持冷灰，但字要读得清");
+        Assert.True(Luma(islandLight) > Luma(dockLight), "岛比板亮一档（文字面），但不能是两块纯白");
     }
 
     [Fact]
@@ -104,12 +105,14 @@ public class GlassStyleTests
     [Fact]
     public void Light_dock_plate_stays_a_visible_glass_on_both_black_and_white_backdrops()
     {
-        // 浅色 Dock：冷调灰玻璃（不再是白板）——暗壁纸上约 87，亮壁纸上约 184-194，比纯白低 60+ 级，
-        // 压在纯白窗口上也能读出一块板（用户两次反馈“太白了 / 还是太白了”的修正）。
+        // 浅色 Dock：冷灰玻璃，55% 不透明度（45% 透出背景）——暗壁纸上约 75-82，白底上约 190，
+        // 比纯白低 ~65 级；比烟灰亮一档但不回到白板。
         var ink = GlassStyle.DockSurface(false);
-        Assert.InRange(Luma(Composite(ink, 0)), 75, 110);
-        Assert.InRange(Luma(Composite(ink, 255)), 175, 205);
-        Assert.True(255 - Luma(Composite(ink, 255)) >= 45, "压在纯白窗口上也要读得出是一块板");
+        Assert.InRange(Luma(Composite(ink, 0)), 65, 90);
+        Assert.InRange(Luma(Composite(ink, 255)), 180, 200);
+        Assert.True(255 - Luma(Composite(ink, 255)) >= 55, "压在纯白窗口上也要读得出是一块板");
+        // 仍要透光：半透明墨水必须真的给背景留出可观比例（alpha ≤ 60%）。
+        Assert.True(ink.A <= 0x9A, $"浅色板的透光率不够：alpha=0x{ink.A:X2}");
     }
 
     [Fact]

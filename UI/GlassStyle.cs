@@ -13,11 +13,12 @@ namespace MacDock.UI;
 /// wallpapers). In this app the user asked for the dark Dock and the music island to read as one material
 /// (2026-12-18), so the dark Dock sits in the Dynamic Island's near-black family — only a small step
 /// lighter than the island, separated from a near-black wallpaper by its glass layers rather than by a
-/// grey fill. The light mode was later toned down twice from near-white (user, 2026-12-18: "太白了" /
-/// "还是太白了"): the Dock is a cool grey glass (#8E96A3 @58%), the island a cool grey-white capsule
-/// (#C4CAD3 @68%). The Launchpad veil is the thickest member: it carries plain 14 DIU labels with no
-/// shadow, so in dark it stays a thicker, lighter cool-dark surface than the near-black Dock and in
-/// light it keeps a cool light grey at 69%.
+/// grey fill. The light mode was later toned down repeatedly from near-white and then nudged back a
+/// little lighter and more transparent (user, 2026-12-18: "太白了" ... "不要这个烟灰色，再稍微白一点"):
+/// the Dock is cool grey glass (#828B98 @55%), the island a cool grey capsule (#CCD2DC @68%). The
+/// Launchpad veil is the thickest member: it carries plain 14 DIU labels with no shadow, so in dark it
+/// stays a thicker, lighter cool-dark surface than the near-black Dock and in light it keeps a cool
+/// light grey.
 /// A flat tint alone reads as plastic (user, 2026-12-18: "这还有玻璃的质感吗"), so each painted glass
 /// surface stacks the same five layers: a vertical body gradient (brighter top, darker bottom), a white
 /// top sheen fading out by mid-height, a faint bottom inner shade, a 1px inner bevel highlight just
@@ -38,11 +39,11 @@ internal static class GlassStyle
     // island now share the same near-black glass family (user, 2026-12-18: the lifted slate Dock clashed
     // with the island's black); only the Dock is a touch more transparent.
     const byte DockDarkAlpha = 0xAD;       // 68%
-    const byte DockLightAlpha = 0x94;      // 58%
+    const byte DockLightAlpha = 0x8C;      // 55%
     const byte IslandDarkAlpha = 0xB6;     // 71%
     const byte IslandLightAlpha = 0xAD;    // 68%
     const byte LaunchpadDarkAlpha = 0xC0;  // 75%
-    const byte LaunchpadLightAlpha = 0xB0; // 69%
+    const byte LaunchpadLightAlpha = 0xAD; // 68%
 
     // Base fills (the mid tone of each body gradient; also what the single-colour callers/tests look at).
     // Dark Dock: near-black glass #12131A at 68%, the island's family one small step lighter (the island
@@ -50,29 +51,27 @@ internal static class GlassStyle
     // ~58 over a mid-bright (140) backdrop, ~95 over pure white — only ~3-4 luma above the island on
     // dark backdrops, so the two read as one material, while the five glass layers (not a grey fill)
     // keep the plate legible against the wallpaper. The plate carries icons, not text.
-    // Light Dock: cool grey glass #8E96A3 at 58%. Composite luminance: ~87 over black, ~145 over mid
-    // grey, ~194 over pure white — a grey glass plate that stays clearly below white on bright desktops
-    // (the user said the earlier lighter values were still "太白", 2026-12-18).
+    // Light Dock: cool grey glass #828B98 at 55% — a 45% backdrop transmission, "稍微白一点" than the
+    // darker smoke pass: ~75 over black, ~82 over a near-black (15) backdrop, ~190 over pure white.
     public static Color DockSurface(bool dark) => dark
         ? Color.FromArgb(DockDarkAlpha, 0x12, 0x13, 0x1A)
-        : Color.FromArgb(DockLightAlpha, 0x8E, 0x96, 0xA3);
+        : Color.FromArgb(DockLightAlpha, 0x82, 0x8B, 0x98);
 
     // The island carries text, so in the dark it keeps the near-black ink of Apple's Dynamic Island and
-    // in the light a cool grey-white capsule (not pure white — same "too white" correction). Worst-case
-    // primary-text contrast over any flat backdrop: light: ink on 68% #C4CAD3 over black ≈ 4.8:1;
-    // dark: white on 71% ink over white ≈ 7.7:1.
+    // in the light a cool grey capsule that keeps dark text legible.
+    // Worst-case primary-text contrast over any flat backdrop: light: ink on 68% #CCD2DC over black ≈
+    // 5.1:1; dark: white on 71% ink over white ≈ 7.7:1.
     public static Color IslandSurface(bool dark) => dark
         ? Color.FromArgb(IslandDarkAlpha, 0x0D, 0x0E, 0x12)
-        : Color.FromArgb(IslandLightAlpha, 0xC4, 0xCA, 0xD3);
+        : Color.FromArgb(IslandLightAlpha, 0xCC, 0xD2, 0xDC);
 
     // The Launchpad veil covers the whole work area over a frozen blurred copy of the screen (ScreenFrost),
     // so it is a dimmer over real content, not a sheet. Dark is a thicker, lighter cool-dark surface so
     // plain white 14 DIU labels stay readable even over a blurred white window (≈ 6.0:1). Light is a cool
-    // light grey #D4D8E1 at 69% (dark ink ≈ 5.6:1 over pure black), toned down from near-white for the
-    // same reason as the light glass.
+    // light grey #D2D7E0 at 68% (dark ink ≈ 5.4:1 over pure black).
     public static Color LaunchpadVeil(bool dark) => dark
         ? Color.FromArgb(LaunchpadDarkAlpha, 0x2E, 0x30, 0x38)
-        : Color.FromArgb(LaunchpadLightAlpha, 0xD4, 0xD8, 0xE1);
+        : Color.FromArgb(LaunchpadLightAlpha, 0xD2, 0xD7, 0xE0);
 
     // Rim colours (top edge of the outer rim pen; the pen fades from RimTop at the top to RimBottom at the
     // bottom). Dark Dock rim is a white highlight; the light Dock carries a brighter top rim so the
@@ -104,17 +103,17 @@ internal static class GlassStyle
             InnerRimBottom: Color.FromArgb(0x0A, 0xFF, 0xFF, 0xFF),
             RimTop: Color.FromArgb(0x72, 0xFF, 0xFF, 0xFF),
             RimBottom: Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF))
-        // Cool grey glass: a brighter top (#9EA6B3) falling to (#7D8694), at the same 58% alpha —
-        // clearly grey glass rather than a white sheet.
+        // Cool grey glass: a brighter top (#8D96A3) falling to (#737C8A), at 55% alpha — slightly whiter
+        // than the smoky pass while keeping ~45% of the backdrop showing through.
         : new(
-            Top: Color.FromArgb(DockLightAlpha, 0x9E, 0xA6, 0xB3),
-            Bottom: Color.FromArgb(DockLightAlpha, 0x7D, 0x86, 0x94),
-            Sheen: Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF),
+            Top: Color.FromArgb(DockLightAlpha, 0x8D, 0x96, 0xA3),
+            Bottom: Color.FromArgb(DockLightAlpha, 0x73, 0x7C, 0x8A),
+            Sheen: Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF),
             Shade: Color.FromArgb(0x18, 0x00, 0x00, 0x00),
-            InnerRimTop: Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF),
-            InnerRimBottom: Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF),
-            RimTop: Color.FromArgb(0x7A, 0xFF, 0xFF, 0xFF),
-            RimBottom: Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF));
+            InnerRimTop: Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF),
+            InnerRimBottom: Color.FromArgb(0x0A, 0xFF, 0xFF, 0xFF),
+            RimTop: Color.FromArgb(0x6B, 0xFF, 0xFF, 0xFF),
+            RimBottom: Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
 
     /// <summary>Music island layers: same five-layer glass, thicker and darker (dark) / whiter (light).</summary>
     internal static GlassFace IslandFace(bool dark) => dark
@@ -128,14 +127,14 @@ internal static class GlassStyle
             RimTop: Color.FromArgb(0x6B, 0xFF, 0xFF, 0xFF),
             RimBottom: Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF))
         : new(
-            Top: Color.FromArgb(IslandLightAlpha, 0xD4, 0xD8, 0xE0),
-            Bottom: Color.FromArgb(IslandLightAlpha, 0xB0, 0xB6, 0xC0),
-            Sheen: Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF),
+            Top: Color.FromArgb(IslandLightAlpha, 0xD7, 0xDC, 0xE5),
+            Bottom: Color.FromArgb(IslandLightAlpha, 0xBF, 0xC6, 0xD1),
+            Sheen: Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF),
             Shade: Color.FromArgb(0x18, 0x00, 0x00, 0x00),
-            InnerRimTop: Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF),
-            InnerRimBottom: Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF),
-            RimTop: Color.FromArgb(0x72, 0xFF, 0xFF, 0xFF),
-            RimBottom: Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
+            InnerRimTop: Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF),
+            InnerRimBottom: Color.FromArgb(0x0A, 0xFF, 0xFF, 0xFF),
+            RimTop: Color.FromArgb(0x62, 0xFF, 0xFF, 0xFF),
+            RimBottom: Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
 
     public static Color Shadow(bool dark, int layer)
     {
