@@ -851,6 +851,7 @@ internal sealed class DockWindow : Window
         {
             if (item.IsRunning && item.Bounce.Kind == BounceKind.Launch) item.Bounce.Stop(now);
         }
+        ReapDeadAttentionBounces(now);
 
         RebuildEntries();
         foreach (var view in _views.Values) view.Refresh();
@@ -883,13 +884,34 @@ internal sealed class DockWindow : Window
     /// 同一时刻只允许一个图标在弹跳/呼吸。之前各个入口各调各的 Bounce.Start，
     /// 旧的那个没人停，就会一直挂着 —— 呼吸于是显示在那个过期的图标上（用户看到"漂移到别的图标"）。
     /// </summary>
-    void StartBounce(DockItem item, BounceKind kind)
+    void StartBounce(DockItem item, BounceKind kind, IntPtr sourceWindow = default, uint sourcePid = 0)
     {
         foreach (var other in _pinned.Concat(_running))
         {
             if (!ReferenceEquals(other, item) && other.Bounce.IsActive) other.Bounce.Stop(Now);
         }
-        item.Bounce.Start(kind, Now);
+        item.Bounce.Start(kind, Now, sourceWindow, sourcePid);
+    }
+
+    /// <summary>Attention 的来源窗口还在不在：进程被任务栏“结束任务”后句柄失效（或被别的进程复用），不能干等 600s 兜底。</summary>
+    static bool AttentionWindowAlive(Bouncer bounce)
+    {
+        if (bounce.AttentionWindow == IntPtr.Zero) return true;
+        if (!IsWindow(bounce.AttentionWindow)) return false;
+        if (bounce.AttentionPid == 0) return true;
+        GetWindowThreadProcessId(bounce.AttentionWindow, out uint pid);
+        return pid == bounce.AttentionPid;
+    }
+
+    /// <summary>应用进程已消失（窗口被销毁 / 用任务栏“结束任务”杀掉）时收掉它的通知呼吸。</summary>
+    void ReapDeadAttentionBounces(double now)
+    {
+        foreach (var item in _pinned.Concat(_running))
+        {
+            if (item.Bounce.Kind != BounceKind.Attention || AttentionWindowAlive(item.Bounce)) continue;
+            Log.Info($"Bounce: attention stopped, {item.Name} 的窗口/进程已消失");
+            item.Bounce.Stop(now);
+        }
     }
     void OnAttentionRequested(TrackedWindow window)
     {
@@ -925,7 +947,8 @@ internal sealed class DockWindow : Window
             _attentionLogAt = Environment.TickCount64;
             Log.Info($"Bounce: attention start, {owner.Name} (title={window.Title})");
         }
-        StartBounce(owner, BounceKind.Attention);
+        GetWindowThreadProcessId(window.Handle, out uint sourcePid);
+        StartBounce(owner, BounceKind.Attention, window.Handle, sourcePid);
         EnsureAnimating();
     }
 
@@ -1101,6 +1124,7 @@ internal sealed class DockWindow : Window
         double now = Now;
         double dt = Math.Clamp(now - _lastTick, 0, 0.05);
         _lastTick = now;
+        ReapDeadAttentionBounces(now);
 
         double magnifyTarget = _hovered && _hide < 0.02 && !_menuOpen && !_dragging ? 1 : 0;
         _magnify = Approach(_magnify, magnifyTarget, dt, magnifyTarget > _magnify ? 0.045 : 0.075);

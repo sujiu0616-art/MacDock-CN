@@ -20,18 +20,28 @@ internal sealed class Bouncer
 
     public BounceKind Kind { get; private set; }
     public bool IsActive => Kind != BounceKind.None;
+    /// <summary>发起 Attention 的窗口与进程（进程被任务栏“结束任务”后窗口句柄失效，据此立刻收掉呼吸）。</summary>
+    public IntPtr AttentionWindow { get; private set; }
+    public uint AttentionPid { get; private set; }
 
-    public void Start(BounceKind kind, double now)
+    public void Start(BounceKind kind, double now, IntPtr sourceWindow = default, uint sourcePid = 0)
     {
         if (kind == BounceKind.None) return;
         if (Kind == kind)
         {
             _stopping = false;
+            if (kind == BounceKind.Attention && sourceWindow != IntPtr.Zero)
+            {
+                AttentionWindow = sourceWindow;
+                AttentionPid = sourcePid;
+            }
             return;
         }
         Kind = kind;
         _start = now;
         _stopping = false;
+        AttentionWindow = kind == BounceKind.Attention ? sourceWindow : IntPtr.Zero;
+        AttentionPid = kind == BounceKind.Attention ? sourcePid : 0;
     }
 
     public void Stop(double now)
@@ -42,6 +52,8 @@ internal sealed class Bouncer
         // 弹跳本来就是"点一下就有反馈"的短动画，直接收掉没有副作用。
         Kind = BounceKind.None;
         _stopping = false;
+        AttentionWindow = IntPtr.Zero;
+        AttentionPid = 0;
     }
 
     /// <summary>Current lift, as a fraction of the icon size.</summary>
