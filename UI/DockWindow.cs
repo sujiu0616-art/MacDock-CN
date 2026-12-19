@@ -2712,11 +2712,15 @@ internal sealed class DockWindow : Window
     /// <summary>
     /// 指针在岛胶囊/展开卡片上（或正在拖进度条）时 Dock 保持不收起；只在顶部自动隐藏 Dock 且 Dock 已经在屏上时生效。
     /// 岛退场途中也接受（_shown 仍在）：指针追上滑走的胶囊时可以把 Dock/岛一起拉回来。
+    /// 判断“在屏上”用实际可见高度而不是 `_hide < 0.99`：弹簧收尾时 _hide 0.86–0.99 这段视觉上
+    /// Dock 早就只剩顶边一条了，继续接受按住会让指针一靠近岛就把 Dock 反拉出来（用户 2026-12-20：
+    /// “视觉上等他收回再接近灵动岛就会再次触发”）。阈值与 UpdateHitZone 的隐藏薄条一致。
     /// </summary>
     bool IslandHoldsDockNow()
     {
         if (Edge != DockEdge.Top || !_config.Settings.AutoHide) return false;
-        if (_hide >= 0.99) return false;
+        double slide = _hide * (_m.EdgeGap + _m.PlateThickness + 6);
+        if (_m.EdgeGap + _m.PlateThickness - slide <= 2) return false;
         var island = _musicIsland;
         if (island is null || !island.IsShown) return false;
         return island.IsPointerOverOrInteracting(12);

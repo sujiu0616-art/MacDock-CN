@@ -32,6 +32,10 @@ internal sealed class MusicIslandWindow : Window
     const double StageWidth = 460, StageHeight = 250, TopMargin = 7;
     const double CompactWidth = 236, CompactHeight = 36, CompactRadius = CompactHeight / 2;
     const double ExpandedWidth = 388, ExpandedRadius = 30;
+    // 封面永远按展开后最大边长 56 布局，展开/收起/小圆退场只改 ScaleTransform 与 Clip 比例，
+    // 不再每帧改 Width/Height（逐帧改尺寸会让 WPF 布局取整和图片重采样把封面抖成 1px 台阶；
+    // Dock 图标早就改成固定边长 + ScaleTransform 了，见 DockItemView.SetIconBase）。
+    const double CoverBaseSize = 56;
     // Vertical yielding: while the primary top Dock is revealed, the island stays horizontally
     // centred and slides directly below the Dock plate (never sideways to a Dock end).
     public const double CompactPillHeight = CompactHeight;
@@ -76,6 +80,9 @@ internal sealed class MusicIslandWindow : Window
     readonly Border _morphCoverFrame;
     readonly Image _morphCover;
     readonly TextBlock _morphPlaceholder;
+    readonly ScaleTransform _morphCoverScale = new(1, 1);
+    double _coverClipRatio = 0.225;
+    BitmapScalingMode _coverScaling = BitmapScalingMode.HighQuality;
     readonly EqualizerVisual _morphBars;
     readonly ScaleTransform _morphBarsScale = new(1, 1);
     readonly MinimalRingVisual _minimalRing;
@@ -287,8 +294,13 @@ internal sealed class MusicIslandWindow : Window
         _contentLayer.Children.Add(_expandedView);
 
         // Shared album art and equalizer always sit above the clipped text views. One instance each.
-        _morphCoverFrame = BuildCoverFrame(26, out _morphCover, out _morphPlaceholder);
+        _morphCoverFrame = BuildCoverFrame(CoverBaseSize, out _morphCover, out _morphPlaceholder);
         _morphCoverFrame.IsHitTestVisible = false;
+        _morphCoverFrame.RenderTransformOrigin = new Point(0, 0);
+        _morphCoverFrame.RenderTransform = _morphCoverScale;
+        // 位置也允许亚像素：否则 1px 的布局取整会在展开时和缩放抖动叠在一起。
+        _morphCoverFrame.UseLayoutRounding = false;
+        _morphCoverFrame.SnapsToDevicePixels = false;
         Canvas.SetLeft(_morphCoverFrame, 119); Canvas.SetTop(_morphCoverFrame, 12);
         _stage.Children.Add(_morphCoverFrame);
         _morphBars = new EqualizerVisual(height: 16, barWidth: 2.4, gap: 2.0)
@@ -410,6 +422,23 @@ internal sealed class MusicIslandWindow : Window
     {
         FontFamily = Typo.Ui, FontSize = 10.5, HorizontalAlignment = align, Text = "",
     };
+
+    /// <summary>封面动画缩放时用线性采样（HighQuality=Fant 在逐帧缩放时既慢又会闪），停下再切回高质量。</summary>
+    void SetCoverScaling(bool animated)
+    {
+        var mode = animated ? BitmapScalingMode.Linear : BitmapScalingMode.HighQuality;
+        if (mode == _coverScaling) return;
+        _coverScaling = mode;
+        RenderOptions.SetBitmapScalingMode(_morphCover, mode);
+    }
+
+    void SetCoverClipRatio(double ratio)
+    {
+        ratio = Math.Clamp(ratio, 0.0, 0.5);
+        if (Math.Abs(ratio - _coverClipRatio) < 0.0005) return;
+        _coverClipRatio = ratio;
+        _morphCoverFrame.Clip = Squircle.Create(new Rect(0, 0, CoverBaseSize, CoverBaseSize), CoverBaseSize * ratio);
+    }
 
     static Border BuildCoverFrame(double size, out Image image, out TextBlock placeholder)
     {
@@ -841,9 +870,9 @@ internal sealed class MusicIslandWindow : Window
             Canvas.SetLeft(_morphCoverFrame, plate.X + (width - coverSize) / 2);
             Canvas.SetTop(_morphCoverFrame, plate.Y + (height - coverSize) / 2);
         }
-        _morphCoverFrame.Width = size;
-        _morphCoverFrame.Height = size;
-        _morphCoverFrame.Clip = Squircle.Create(new Rect(0, 0, size, size), size * (0.225 + 0.275 * morph));
+        _morphCoverScale.ScaleX = _morphCoverScale.ScaleY = size / CoverBaseSize;
+        SetCoverClipRatio(0.225 + 0.275 * morph);
+        SetCoverScaling(true);
         // 声浪不在内容裁剪层里：必须在胶囊开始收窄前就淡完，否则会留在缩小中的胶囊右侧（“残留”）。
         // 它也不在 ApplyMinimalFrame 的其它几何里：从展开卡片直接进入覆盖退场时，必须把它摆回
         // 紧凑胶囊的槽位并重置缩放，否则 Follow 阶段会以展开坐标/1.25 倍挂在胶囊右边。
@@ -942,10 +971,9 @@ internal sealed class MusicIslandWindow : Window
         double coverSizeSafe = Math.Max(0.01, coverSize);
         Canvas.SetLeft(_morphCoverFrame, coverLeft);
         Canvas.SetTop(_morphCoverFrame, coverTop);
-        _morphCoverFrame.Width = coverSizeSafe;
-        _morphCoverFrame.Height = coverSizeSafe;
-        double coverRatio = 0.225 + 0.275 * minimalness;
-        _morphCoverFrame.Clip = Squircle.Create(new Rect(0, 0, coverSizeSafe, coverSizeSafe), coverSizeSafe * coverRatio);
+        _morphCoverScale.ScaleX = _morphCoverScale.ScaleY = coverSizeSafe / CoverBaseSize;
+        SetCoverClipRatio(0.225 + 0.275 * minimalness);
+        SetCoverScaling(!_width.IsSettled || _minimalReturning);
         Canvas.SetLeft(_morphBars, 316.4 + 64.6 * progress);
         Canvas.SetTop(_morphBars, 17 + 18 * progress - yShift);
         double barsScale = 1 + 0.25 * progress;
@@ -1043,8 +1071,10 @@ internal sealed class MusicIslandWindow : Window
         if (Math.Abs(_expandedTargetHeight - height) < 0.01) return;
         _expandedTargetHeight = height;
         _expandedView.Height = height - 20;
-        // 覆盖 Minimal 退场/返回期间宽度也在动，但那不是“展开中”，不能把高度目标写成展开高度。
-        if (_expanded || (!MinimalActive && !_minimalReturning && !_width.IsSettled))
+        // 只有真正展开着的时候才接受展开高度；收起过程中（_expanded 已是 false、宽度弹簧还在收）
+        // 若曲目时间轴状态变化，绝不能把高度目标写回展开高度，否则宽度收到胶囊、高度又弹回展开高度，
+        // 动画停下后岛就卡在“展开了一半”（用户 2026-12-20）。
+        if (_expanded)
         {
             // Only the expanded height changes; keep width/radius where they are, settle height alone.
             _height.Target = height;
