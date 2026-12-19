@@ -124,6 +124,9 @@ internal static partial class NativeMethods
     public static extern bool IsIconic(IntPtr hwnd);
 
     [DllImport("user32.dll")]
+    public static extern bool IsZoomed(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
     public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
 
     [DllImport("user32.dll")]

@@ -36,11 +36,13 @@ internal sealed class MusicIslandWindow : Window
     // centred and slides directly below the Dock plate (never sideways to a Dock end).
     public const double CompactPillHeight = CompactHeight;
     public const double YieldGapDiu = 5.4;   // tightened 40% from 9 DIU
-    const int HoverCollapseMs = 300;
+    // 展开停留保护：原 300ms 加 0.15s = 450ms，指针离开展开卡片后保持展开再自动收起（用户 2026-12-20 指定）。
+    const int HoverCollapseMs = 450;
     // 2026-12-19 用户：“把灵动岛触发方式都改成点击，收起自动，和在无窗口桌面的时候对齐。”
     // 所有情形统一成桌面常驻 Dock 下的规则：**只有点击胶囊才展开**（悬停/停留多久都不展开），
-    // 展开后指针离开胶囊或卡片满 HoverCollapseMs 自动收起（_hoverOut / _pointerWatch）；
-    // 让位移动途中点在移动中的胶囊上也算（_pendingExpand，回家或允许在常驻 Dock 下方展开时生效）。
+    // 展开后指针离开胶囊或卡片满 HoverCollapseMs 自动收起（_hoverOut / _pointerWatch）。
+    // 2026-12-20 补充：滑出/收回/让位运动途中点击完全忽略，只有稳定停在最终位置（CanClickCapsule）才接受点击；
+    // 所在屏有最大化/压在岛上的贴靠窗口时随顶部 Dock 显隐，覆盖解除后从顶部滑回常驻位。
     static readonly TimeSpan PauseLinger = TimeSpan.FromMinutes(2);
     static readonly Color DefaultAccentDark = Color.FromRgb(0xE8, 0xC8, 0x7C);
     static readonly Color DefaultAccentLight = Color.FromRgb(0x9A, 0x6B, 0x16);
@@ -76,6 +78,7 @@ internal sealed class MusicIslandWindow : Window
     readonly TextBlock _morphPlaceholder;
     readonly EqualizerVisual _morphBars;
     readonly ScaleTransform _morphBarsScale = new(1, 1);
+    readonly MinimalRingVisual _minimalRing;
 
     readonly Grid _expandedView;
     readonly StackPanel _textStack;
@@ -94,6 +97,18 @@ internal sealed class MusicIslandWindow : Window
     readonly Spring _radius = new(CompactRadius, 0.02);
     // Same critically damped response as the Dock retract / island close; used only for leaving the screen.
     readonly Spring _exitSpring = new(0, 0.0015);
+    // 覆盖模式的 Minimal 退场：跟随让位 → 胶囊收成带封面/播放进度环的小圆 → 越来越小到顶隐藏。
+    readonly Spring _minimalSinkSpring = new(0, 0.0015);
+    enum MinimalPhase { None, Follow, Morph, Shrink }
+    MinimalPhase _minimalPhase;
+    double _minimalElapsed;
+    // 展开卡片/收起弹簧还没结束时被要求 Minimal：等它按原来的展开→胶囊弹簧收完，再启动 Minimal，
+    // 不能直接 Snap 把卡片瞬间拍成胶囊（用户 2026-12-20：“从展开到胶囊太快了，原本就很好”）。
+    bool _minimalPending;
+    bool _minimalReturning;
+    double _minimalSink;
+    long _minimalStartedAt;
+    bool MinimalActive => _minimalPhase != MinimalPhase.None;
     TimeSpan _lastFrame;
     bool _animating;
     bool _exiting;
@@ -102,14 +117,16 @@ internal sealed class MusicIslandWindow : Window
     // Dock drives this directly from its own _hide spring: 0 = at top, 1 = yielded below the Dock.
     double _dockAmount;
     double _dockYieldCenterYPx;
-    bool _atHome = true;
-    /// <summary>点击了（含让位移动中按下的那一下）：等回到可展开的位置时展开；指针离开胶囊就清掉。</summary>
-    bool _pendingExpand;
-    bool _returnMouseWasDown;
     long _cursorOutsideSince;
     // Desktop with no app windows: Dock is pinned open. Let the island expand below it and keep Dock visible.
     // When a real window appears this goes false: Dock retracts and the island resets upward to compact at home.
     bool _expandBelowDock;
+    // 岛所在屏有最大化/压在岛上的贴靠窗口：随顶部自动隐藏 Dock 显隐（见 IslandScreenState）。
+    bool _screenCovered;
+    // 上次是因为覆盖才收起的：覆盖解除后从顶部滑出来，而不是在常驻位瞬间出现。
+    bool _hiddenByCovered;
+    // 点击必须按下和抬起都落在胶囊上（挡住“在别处按下、抬起时岛滑到光标下”的误触）。
+    bool _pressedOnPill;
 
     IntPtr _hwnd;
     MediaTrack? _track;
@@ -160,9 +177,11 @@ internal sealed class MusicIslandWindow : Window
         _hitArea = new ShapeRectangle { Fill = Frozen(Color.FromArgb(2, 0, 0, 0)) };
         _contentLayer = new Canvas { Width = StageWidth, Height = StageHeight, RenderTransform = _contentShift };
         _stage = new Canvas { Width = StageWidth, Height = StageHeight, ClipToBounds = false };
+        _minimalRing = new MinimalRingVisual { Width = StageWidth, Height = StageHeight, IsHitTestVisible = false };
         _stage.Children.Add(_glass);
         _stage.Children.Add(_hitArea);
         _stage.Children.Add(_contentLayer);
+        _stage.Children.Add(_minimalRing);
 
         // Compact content: fixed size, centred in the stage. During expansion it stays put and fades out.
         // Its cover/bars are invisible layout spacers; the shared morph visuals occupy the same coordinates.
@@ -289,6 +308,8 @@ internal sealed class MusicIslandWindow : Window
         _pointerWatch = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(80) };
         _pointerWatch.Tick += (_, _) =>
         {
+            // 每拍都通知 Dock 复核“指针是否在岛上”，包括退场途中（分层窗口移动时 WPF MouseMove 不可靠）。
+            PointerActivity?.Invoke();
             if (!_shown || _exiting) { _cursorOutsideSince = 0; return; }
             bool over = CursorOverPill(12);
             long now = Environment.TickCount64;
@@ -320,12 +341,20 @@ internal sealed class MusicIslandWindow : Window
         };
         _stage.MouseEnter += OnStageEnter;
         _stage.MouseLeave += OnStageLeave;
+        _stage.MouseMove += (_, _) => PointerActivity?.Invoke();
+        _stage.PreviewMouseLeftButtonDown += (_, _) =>
+        {
+            // 只在岛已经稳定停在当前位置、且按下就落在胶囊上时才记住这次按下；
+            // 滑出/收回/让位运动途中点击完全忽略，不排队、不记 pending。
+            _pressedOnPill = CanClickCapsule() && CursorOverPill(12);
+        };
         _stage.MouseLeftButtonUp += (_, e) =>
         {
-            if (!_shown || _expanded || _exiting || !CursorOverPill(12)) return;
-            // 展开只由点击触发（悬停不展开），和桌面常驻 Dock 时的规则一致；让位移动途中点到的等回家再展开。
-            if (_atHome || _expandBelowDock) SetExpanded(true, animate: true);
-            else _pendingExpand = true;
+            bool pressed = _pressedOnPill;
+            _pressedOnPill = false;
+            if (!pressed) return;
+            if (!CanClickCapsule() || !CursorOverPill(12)) return;
+            SetExpanded(true, animate: true);
             e.Handled = true;
         };
         _progressHit.MouseLeftButtonDown += OnProgressDown;
@@ -435,26 +464,41 @@ internal sealed class MusicIslandWindow : Window
         _accentBrush = Frozen(_accentColor);
         _morphBars.SetColor(_accentColor);
         _progressFill.Background = _accentBrush;
+        _minimalRing.SetAccent(_accentColor);
     }
 
     void OnStageEnter(object sender, MouseEventArgs e)
     {
         // 悬停只负责"别收起"：指针在展开卡片上时取消待收起的计时；展开本身只认点击。
         _hoverOut.Stop();
+        PointerActivity?.Invoke();
     }
 
     void OnStageLeave(object sender, MouseEventArgs e)
     {
-        _pendingExpand = false;
+        _pressedOnPill = false;
+        PointerActivity?.Invoke();
         if (_shown && _expanded && !_seeking) _hoverOut.Start();
     }
 
+    /// <summary>指针在岛窗口上的即时通知（鼠标进入/移动/离开）：Dock 据此立刻校验是否要保持展开。</summary>
+    public Action? PointerActivity { get; set; }
+
+    /// <summary>当前是否接受点击展开：只在岛稳定停在当前位置时（滑出/收回/让位运动途中一律忽略）。</summary>
+    bool CanClickCapsule() => IslandVisibility.CanClickCapsule(
+        shown: _shown,
+        exiting: _exiting || MinimalActive || _minimalReturning,
+        expanded: _expanded,
+        exitSettled: _exitSpring.Target == 0 && _exitSpring.IsSettled,
+        shapeSettled: _width.IsSettled && _height.IsSettled && _radius.IsSettled && Math.Abs(_minimalSink) < 0.001,
+        screenCovered: _screenCovered,
+        dockReveal: _dockAmount);
+
     void SetExpanded(bool expanded, bool animate)
     {
-        if (expanded && (_exiting || !(_atHome || _expandBelowDock))) return;
+        if (expanded && (!CanClickCapsule() || _exiting || MinimalActive || _minimalReturning)) return;
         if (_expanded == expanded) return;
         _expanded = expanded;
-        if (expanded) _pendingExpand = false;
         if (!expanded && _seeking)
         {
             _seeking = false;
@@ -507,52 +551,329 @@ internal sealed class MusicIslandWindow : Window
         if (dt <= 0) return;
         _lastFrame = now;
         _width.Step(dt); _height.Step(dt); _radius.Step(dt); _exitSpring.Step(dt);
+        if (MinimalActive)
+        {
+            _minimalElapsed += dt;
+            if (_minimalElapsed >= IslandMinimal.TotalSeconds) { FinishMinimalExit(); return; }
+            _minimalPhase = _minimalElapsed < IslandMinimal.FollowSeconds ? MinimalPhase.Follow
+                : _minimalElapsed < IslandMinimal.FollowSeconds + IslandMinimal.MorphSeconds ? MinimalPhase.Morph
+                : MinimalPhase.Shrink;
+        }
+        if (_minimalReturning)
+        {
+            _minimalSinkSpring.Step(dt);
+            _minimalSink = Math.Clamp(_minimalSinkSpring.Value, 0, 1);
+            if (_minimalSinkSpring.IsSettled && _width.IsSettled && _height.IsSettled && _radius.IsSettled)
+            {
+                _minimalReturning = false;
+                _minimalSink = 0;
+                _minimalSinkSpring.Snap(0);
+            }
+        }
         ApplyFrame();
+        if (MinimalActive || _minimalReturning) return;
         if (_width.IsSettled && _height.IsSettled && _radius.IsSettled && _exitSpring.IsSettled)
         {
             _width.Snap(_width.Target); _height.Snap(_height.Target); _radius.Snap(_radius.Target);
             _exitSpring.Snap(_exitSpring.Target);
             bool finishedExit = _exiting && _exitSpring.Target == 1;
+            if (_minimalPending)
+            {
+                _minimalPending = false;
+                var at = DateTimeOffset.UtcNow;
+                bool hasTrack = _track is { Title.Length: > 0 };
+                bool linger = _pausedSince is { } paused && at - paused < PauseLinger;
+                bool media = hasTrack && (_track!.State == MediaPlaybackState.Playing || linger);
+                bool show = IslandVisibility.IsVisible(_allowShow, media, _screenCovered, _dockAmount);
+                if (!show && _screenCovered && _shown && !_exiting)
+                {
+                    StartMinimalExit(skipFollow: true);
+                    ApplyFrame();
+                    return;
+                }
+            }
             StopAnimating();
             if (finishedExit) { FinishExit(); return; }
             ApplyFrame();
         }
     }
 
+    /// <summary>
+    /// 覆盖模式下 Dock 开始收回：0.15s 跟随让位 → 0.25s 收成带封面/播放进度环的小圆 →
+    /// 0.35s 按 iOS 返回桌面式加速退出曲线越缩越小、到顶隐藏（合计 0.75s）。
+    /// </summary>
+    void StartMinimalExit(bool skipFollow = false)
+    {
+        if (MinimalActive || _minimalReturning || _exiting || !_shown || _minimalPending) return;
+        // 展开卡片或收起弹簧还在路上：先保持原来的展开→胶囊弹簧走完（0.45s），
+        // 收成胶囊后再开始 Minimal，别在中途 Snap 宽度让卡片瞬移成胶囊。
+        bool compactSettled = _width.IsSettled && _height.IsSettled && _radius.IsSettled
+            && Math.Abs(_width.Value - CompactWidth) < 0.05
+            && Math.Abs(_height.Value - CompactHeight) < 0.05;
+        if (!compactSettled)
+        {
+            _minimalPending = true;
+            if (_expanded) SetExpanded(false, animate: true);
+            else
+            {
+                _width.Target = CompactWidth; _height.Target = CompactHeight; _radius.Target = CompactRadius;
+                _width.Response = 0.45; _height.Response = 0.45; _radius.Response = 0.45;
+                _width.DampingRatio = 1.0; _height.DampingRatio = 1.0; _radius.DampingRatio = 1.0;
+                StartAnimating();
+            }
+            return;
+        }
+        _minimalStartedAt = Environment.TickCount64;
+        _minimalElapsed = skipFollow ? IslandMinimal.FollowSeconds : 0;
+        _minimalPhase = skipFollow ? MinimalPhase.Morph : MinimalPhase.Follow;
+        _minimalReturning = false;
+        _minimalSink = 0;
+        _minimalSinkSpring.Snap(0);
+        _hoverOut.Stop();
+        _pressedOnPill = false;
+        if (_seeking) { _seeking = false; _progressHit.ReleaseMouseCapture(); }
+        _minimalPending = false;
+        if (_expanded) SetExpanded(false, animate: false);
+        _width.Snap(CompactWidth); _height.Snap(CompactHeight); _radius.Snap(CompactRadius);
+        _exitSpring.Snap(0);
+        _progressTick.Stop();
+        Log.Info(skipFollow
+            ? "MusicIsland: minimal exit start after card collapse (0.25 morph + 0.35 shrink)"
+            : "MusicIsland: minimal exit start (0.15 follow + 0.25 morph + 0.35 shrink)");
+        StartAnimating();
+    }
+
+    /// <summary>Dock 又露出来了（或指针压住岛让 Dock 反悔）：从当前几何可打断地长回胶囊。</summary>
+    void CancelMinimalExit()
+    {
+        if (!MinimalActive) return;
+        double elapsed = _minimalElapsed;
+        double width = CompactWidth, height = CompactHeight, radius = CompactRadius, sink = 0;
+        if (elapsed >= IslandMinimal.FollowSeconds)
+        {
+            if (elapsed < IslandMinimal.FollowSeconds + IslandMinimal.MorphSeconds)
+            {
+                double p = Smooth(IslandMinimal.PhaseProgress(elapsed, IslandMinimal.FollowSeconds, IslandMinimal.MorphSeconds));
+                width = CompactWidth + (IslandMinimal.CircleDiameterDiu - CompactWidth) * p;
+                height = CompactHeight;
+                radius = CompactHeight / 2;
+            }
+            else
+            {
+                double q = IslandMinimal.PhaseProgress(elapsed,
+                    IslandMinimal.FollowSeconds + IslandMinimal.MorphSeconds, IslandMinimal.ShrinkSeconds);
+                double e = IslandMinimal.IosHomeExitCurve(q);
+                double remain = 1 - e;
+                width = height = IslandMinimal.CircleDiameterDiu * remain;
+                radius = IslandMinimal.CircleDiameterDiu / 2 * remain;
+                sink = e;
+            }
+        }
+        _minimalPhase = MinimalPhase.None;
+        _minimalElapsed = 0;
+        Log.Info($"MusicIsland: minimal exit reversed after {Environment.TickCount64 - _minimalStartedAt}ms");
+        if (elapsed < IslandMinimal.FollowSeconds + 0.001)
+        {
+            _minimalReturning = false;
+            _minimalSink = 0;
+            _minimalSinkSpring.Snap(0);
+            ApplyFrame();
+            return;
+        }
+        _minimalReturning = true;
+        _minimalSink = sink;
+        _minimalSinkSpring.Snap(sink);
+        _minimalSinkSpring.Target = 0;
+        _minimalSinkSpring.Response = 0.26;
+        _minimalSinkSpring.DampingRatio = 1.0;
+        _width.Snap(width); _height.Snap(height); _radius.Snap(Math.Max(0.05, radius));
+        _width.Target = CompactWidth; _width.Response = 0.28; _width.DampingRatio = 1.0;
+        _height.Target = CompactHeight; _height.Response = 0.28; _height.DampingRatio = 1.0;
+        _radius.Target = CompactRadius; _radius.Response = 0.28; _radius.DampingRatio = 1.0;
+        StartAnimating();
+    }
+
+    void FinishMinimalExit()
+    {
+        double elapsedMs = Environment.TickCount64 - _minimalStartedAt;
+        _minimalPhase = MinimalPhase.None;
+        _minimalElapsed = 0;
+        _minimalPending = false;
+        _minimalReturning = false;
+        _minimalSink = 0;
+        _minimalSinkSpring.Snap(0);
+        _width.Snap(CompactWidth); _height.Snap(CompactHeight); _radius.Snap(CompactRadius);
+        _exitSpring.Snap(0);
+        Log.Info($"MusicIsland: retracted minimal in {elapsedMs:0}ms");
+        if (_screenCovered) _hiddenByCovered = true;
+        _minimalRing.SetRing(default, 0, 0, false, 0);
+        HideAfterExit();
+    }
+
     /// <summary>Animate off the top edge with the same critically damped 0.45s response as the Dock retract.</summary>
     void BeginExit()
     {
         if (_exiting) return;
+        _minimalPending = false;
         _exiting = true;
         _exitStartedAt = Environment.TickCount64;
-        _pointerWatch.Stop();
         _hoverOut.Stop();
+        _pressedOnPill = false;
         if (_seeking) { _seeking = false; _progressHit.ReleaseMouseCapture(); }
         if (_expanded) SetExpanded(false, true);
         _progressTick.Stop();
         _exitSpring.Target = 1;
         _exitSpring.Response = 0.45;
         _exitSpring.DampingRatio = 1.0;
+        // 退场途中仍保留每 80ms 的指针探针：指针追上胶囊时 Dock 可以把岛拉回来（FinishExit 才停）。
         StartAnimating();
     }
 
     void FinishExit()
     {
         Log.Info($"MusicIsland: retracted in {Environment.TickCount64 - _exitStartedAt}ms");
+        HideAfterExit();
+    }
+
+    void HideAfterExit()
+    {
         _exiting = false;
+        _minimalPending = false;
         _exitSpring.Snap(0);
-        _pendingExpand = false;
+        _pressedOnPill = false;
         _shown = false;
         _expanded = false;
         _progressTick.Stop();
+        _pointerWatch.Stop();
         StopAnimating();
         _material.Deactivate();
         Hide();
     }
 
+    const double ExitDistanceDiu = TopMargin + CompactHeight + 16;
+
+    double PlaybackRatio(DateTimeOffset now)
+    {
+        var track = _track;
+        if (track is null || !track.HasTimeline || track.Duration.TotalSeconds <= 0) return 0;
+        TimeSpan position;
+        if (_seeking) position = TimeSpan.FromSeconds(track.Duration.TotalSeconds * _seekFraction);
+        else if (now < _seekPreviewUntil) position = TimeSpan.FromSeconds(track.Duration.TotalSeconds * _seekPreviewFraction);
+        else position = track.PositionAtNow(now);
+        return Math.Clamp(position.TotalSeconds / track.Duration.TotalSeconds, 0, 1);
+    }
+
+    bool HasPlaybackTimeline() => _track is { HasTimeline: true, Duration.TotalSeconds: > 0 };
+
+    /// <summary>One synchronous frame for the covered-mode Minimal exit (follow → pill-to-circle → shrink to top).</summary>
+    void ApplyMinimalFrame()
+    {
+        double t = _minimalElapsed;
+        double width, height, radius, plateTop;
+        double morph = 0, shrinkE = 0;
+        double compactOpacity, ringOpacity, coverSize, ringDiameter;
+        if (t < IslandMinimal.FollowSeconds)
+        {
+            width = CompactWidth; height = CompactHeight; radius = CompactRadius; plateTop = TopMargin;
+            compactOpacity = 1; ringOpacity = 0; coverSize = IslandMinimal.CoverDiameterDiu; ringDiameter = 0;
+        }
+        else if (t < IslandMinimal.FollowSeconds + IslandMinimal.MorphSeconds)
+        {
+            morph = Smooth(IslandMinimal.PhaseProgress(t, IslandMinimal.FollowSeconds, IslandMinimal.MorphSeconds));
+            width = CompactWidth + (IslandMinimal.CircleDiameterDiu - CompactWidth) * morph;
+            height = CompactHeight; radius = CompactRadius; plateTop = TopMargin;
+            compactOpacity = 1 - Smooth(Math.Clamp(morph / 0.35, 0, 1));
+            ringOpacity = Smooth(Math.Clamp((morph - 0.88) / 0.12, 0, 1));
+            coverSize = IslandMinimal.CoverDiameterDiu;
+            ringDiameter = IslandMinimal.CircleDiameterDiu;
+        }
+        else
+        {
+            double q = IslandMinimal.PhaseProgress(t,
+                IslandMinimal.FollowSeconds + IslandMinimal.MorphSeconds, IslandMinimal.ShrinkSeconds);
+            shrinkE = IslandMinimal.IosHomeExitCurve(q);
+            double remain = 1 - shrinkE;
+            double d = IslandMinimal.CircleDiameterDiu * remain;
+            double stretch = IslandMinimal.SuctionStretch(shrinkE);
+            width = d * (1 - IslandMinimal.SuctionStretchX * stretch);
+            height = d * (1 + IslandMinimal.SuctionStretchY * stretch);
+            radius = Math.Min(width, height) / 2;
+            // 被顶边“吸进去”：中心比尺寸更早越过屏幕上沿，圆的上半部分被屏幕边缘裁掉。
+            double centerY = TopMargin + IslandMinimal.CircleDiameterDiu / 2
+                             - IslandMinimal.SuctionPullDistanceDiu * IslandMinimal.SuctionPull(shrinkE);
+            plateTop = centerY - height / 2;
+            morph = 1;
+            compactOpacity = 0;
+            ringOpacity = 1;
+            coverSize = IslandMinimal.CoverDiameterDiu * remain;
+            ringDiameter = Math.Min(width, height);
+        }
+
+        var plate = new Rect((StageWidth - width) / 2, plateTop, width, height);
+        _currentPlate = plate;
+        _currentRadius = radius;
+        double shadowOpacity = shrinkE > 0 ? Math.Clamp((1 - shrinkE - 0.25) / 0.5, 0, 1) : 1;
+        _glass.SetPlate(plate, radius, _shadowEdge, shadowOpacity);
+        _contentLayer.Clip = Squircle.Create(plate, radius);
+        _contentShift.Y = 0;
+        Canvas.SetLeft(_hitArea, plate.Left);
+        Canvas.SetTop(_hitArea, plate.Top);
+        _hitArea.Width = Math.Max(0, width);
+        _hitArea.Height = Math.Max(0, height);
+        _hitArea.IsHitTestVisible = false;
+
+        _compactView.Visibility = compactOpacity > 0.004 ? Visibility.Visible : Visibility.Collapsed;
+        _compactView.Opacity = compactOpacity;
+        _compactView.IsHitTestVisible = false;
+        _expandedView.Visibility = Visibility.Collapsed;
+        _expandedView.Opacity = 0;
+        _expandedView.IsHitTestVisible = false;
+
+        double size = Math.Max(0.01, coverSize);
+        if (t < IslandMinimal.FollowSeconds + IslandMinimal.MorphSeconds)
+        {
+            double centerX = plate.X + width / 2, centerY = plate.Y + height / 2;
+            Canvas.SetLeft(_morphCoverFrame, centerX - 98 * (1 - morph) - coverSize / 2);
+            Canvas.SetTop(_morphCoverFrame, centerY - coverSize / 2);
+        }
+        else
+        {
+            Canvas.SetLeft(_morphCoverFrame, plate.X + (width - coverSize) / 2);
+            Canvas.SetTop(_morphCoverFrame, plate.Y + (height - coverSize) / 2);
+        }
+        _morphCoverFrame.Width = size;
+        _morphCoverFrame.Height = size;
+        _morphCoverFrame.Clip = Squircle.Create(new Rect(0, 0, size, size), size * (0.225 + 0.275 * morph));
+        // 声浪不在内容裁剪层里：必须在胶囊开始收窄前就淡完，否则会留在缩小中的胶囊右侧（“残留”）。
+        // 它也不在 ApplyMinimalFrame 的其它几何里：从展开卡片直接进入覆盖退场时，必须把它摆回
+        // 紧凑胶囊的槽位并重置缩放，否则 Follow 阶段会以展开坐标/1.25 倍挂在胶囊右边。
+        Canvas.SetLeft(_morphBars, 316.4);
+        Canvas.SetTop(_morphBars, 17);
+        _morphBarsScale.ScaleX = _morphBarsScale.ScaleY = 1;
+        double barsOpacity = t < IslandMinimal.FollowSeconds
+            ? 1
+            : t < IslandMinimal.FollowSeconds + IslandMinimal.MorphSeconds
+                ? 1 - Smooth(Math.Clamp(morph / 0.16, 0, 1))
+                : 0;
+        _morphBars.Opacity = barsOpacity;
+        _morphBars.Visibility = barsOpacity > 0.004 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (ringOpacity > 0.001 && ringDiameter > 0.01)
+            _minimalRing.SetRing(new Point(plate.X + width / 2, plate.Y + height / 2), ringDiameter,
+                PlaybackRatio(DateTimeOffset.UtcNow), HasPlaybackTimeline(), ringOpacity);
+        else
+            _minimalRing.SetRing(default, 0, 0, false, 0);
+
+        UpdatePlacement();
+        UpdateGlass();
+        GlassMaterial.NoteOwnChange();
+    }
+
     /// <summary>One synchronous frame: glass shape, content clip, hit area and crossfade from the same spring values.</summary>
     void ApplyFrame()
     {
+        if (MinimalActive) { ApplyMinimalFrame(); return; }
+
         // Normal hover morph values.
         double wNormal = Math.Max(2, _width.Value);
         double hNormal = Math.Max(1, _height.Value);
@@ -563,24 +884,29 @@ internal sealed class MusicIslandWindow : Window
         double w = wNormal, h = hNormal, r = rNormal;
 
         // Leaving the screen (fullscreen/lock/media end): slide the actual glass, clip and shared elements
-        // up through the top edge with the 0.45s critically damped retract spring.
+        // up through the top edge with the 0.45s critically damped retract spring. _minimalSink is only
+        // non-zero while a reversed Minimal exit grows back from a shrunk circle near the top edge.
         double exit = Math.Clamp(_exitSpring.Value, 0, 1);
-        double exitOffset = exit * (TopMargin + h + 16);
+        double exitOffset = exit * ExitDistanceDiu;
+        double yShift = exitOffset + TopMargin * _minimalSink;
         var localPlate = new Rect((StageWidth - w) / 2, TopMargin, w, h);
-        var plate = new Rect(localPlate.X, TopMargin - exitOffset, w, h);
+        var plate = new Rect(localPlate.X, TopMargin - yShift, w, h);
         _currentPlate = plate;
         _currentRadius = r;
-        _glass.SetPlate(plate, r, _shadowEdge);
+        _glass.SetPlate(plate, r, _shadowEdge, 1);
         _contentLayer.Clip = Squircle.Create(localPlate, r);
-        _contentShift.Y = -exitOffset;
+        _contentShift.Y = -yShift;
         Canvas.SetLeft(_hitArea, plate.Left);
         Canvas.SetTop(_hitArea, plate.Top);
         _hitArea.Width = w;
         _hitArea.Height = h;
-        // Always accept pointer input while visible so a hover/click during the upstream return can be
-        // remembered. Expansion itself is still gated by _atHome (or the desktop-pinned exception).
-        _hitArea.IsHitTestVisible = _shown && !_exiting;
+        // 滑出/收回途中保留命中层吞掉点击（是否展开由 CanClickCapsule 门控，运动途中完全忽略）；
+        // 卡片里的按钮/进度条只在展开后接收输入。
+        _hitArea.IsHitTestVisible = _shown && !_exiting && !_minimalReturning;
 
+        double minimalness = _minimalReturning
+            ? Math.Clamp((CompactWidth - w) / (CompactWidth - IslandMinimal.CircleDiameterDiu), 0, 1)
+            : 0;
         double progress = Math.Clamp((wNormal - CompactWidth) / (ExpandedWidth - CompactWidth), 0, 1);
         // Keep content fully opaque while leaving: like the Dock, the whole capsule physically slides
         // through the top edge. Fading during the slide made the first fullscreen retract read as a
@@ -590,29 +916,54 @@ internal sealed class MusicIslandWindow : Window
         // compact copy fades quickly; expanded content enters with scale 0.8 -> 1 (top anchor) + opacity,
         // while the shared album art / equalizer interpolate geometry through the whole spring.
         double compactOpacity = 1 - Smooth(Math.Clamp(progress / 0.32, 0, 1));
-        double enter = Smooth(Math.Clamp((progress - 0.12) / 0.68, 0, 1));
+        if (_minimalReturning) compactOpacity *= 1 - Smooth(minimalness);
+        double enter = _minimalReturning ? 0 : Smooth(Math.Clamp((progress - 0.12) / 0.68, 0, 1));
         _compactView.Visibility = compactOpacity > 0.004 ? Visibility.Visible : Visibility.Collapsed;
         _compactView.Opacity = compactOpacity;
-        _compactView.IsHitTestVisible = _shown && !_exiting && (_atHome || _expandBelowDock) && compactOpacity > 0.35;
+        _compactView.IsHitTestVisible = _shown && !_exiting && !_minimalReturning && compactOpacity > 0.35 && CanClickCapsule();
         _expandedView.Visibility = enter > 0.004 ? Visibility.Visible : Visibility.Collapsed;
         _expandedView.Opacity = enter;
-        _expandedView.IsHitTestVisible = _shown && !_exiting && (_atHome || _expandBelowDock) && enter > 0.65;
+        _expandedView.IsHitTestVisible = _shown && !_exiting && !_minimalReturning && _expanded && enter > 0.65;
         double scale = 0.8 + 0.2 * enter;
         _expandedScale.ScaleX = _expandedScale.ScaleY = scale;
 
         // matchedGeometryEffect equivalent: one cover 119,12,26 -> expanded 52,17,56;
         // one equalizer 316.4,17 -> expanded 381,35 scale1.25. Yielding is purely vertical.
         double coverSize = 26 + 30 * progress;
-        Canvas.SetLeft(_morphCoverFrame, 119 - 67 * progress);
-        Canvas.SetTop(_morphCoverFrame, 12 + 5 * progress - exitOffset);
-        _morphCoverFrame.Width = coverSize;
-        _morphCoverFrame.Height = coverSize;
-        _morphCoverFrame.Clip = Squircle.Create(new Rect(0, 0, coverSize, coverSize), coverSize * 0.225);
+        double coverLeft = 119 - 67 * progress;
+        double coverTop = 12 + 5 * progress - yShift;
+        if (_minimalReturning)
+        {
+            coverSize = IslandMinimal.CoverDiameterDiu * Math.Clamp(h / CompactHeight, 0, 1);
+            double plateCenterX = plate.X + w / 2, plateCenterY = plate.Y + h / 2;
+            coverLeft = plateCenterX - 98 * (1 - minimalness) - coverSize / 2;
+            coverTop = plateCenterY - coverSize / 2;
+        }
+        double coverSizeSafe = Math.Max(0.01, coverSize);
+        Canvas.SetLeft(_morphCoverFrame, coverLeft);
+        Canvas.SetTop(_morphCoverFrame, coverTop);
+        _morphCoverFrame.Width = coverSizeSafe;
+        _morphCoverFrame.Height = coverSizeSafe;
+        double coverRatio = 0.225 + 0.275 * minimalness;
+        _morphCoverFrame.Clip = Squircle.Create(new Rect(0, 0, coverSizeSafe, coverSizeSafe), coverSizeSafe * coverRatio);
         Canvas.SetLeft(_morphBars, 316.4 + 64.6 * progress);
-        Canvas.SetTop(_morphBars, 17 + 18 * progress - exitOffset);
+        Canvas.SetTop(_morphBars, 17 + 18 * progress - yShift);
         double barsScale = 1 + 0.25 * progress;
         _morphBarsScale.ScaleX = _morphBarsScale.ScaleY = barsScale;
-        _morphBars.Opacity = 1;
+        // 从 Minimal 小圆长回胶囊时，等胶囊宽到能完整容纳声浪再淡入，别让声浪先浮在玻璃外面。
+        double barsOpacity = _minimalReturning
+            ? Smooth(Math.Clamp((w - 218) / 18, 0, 1))
+            : 1;
+        _morphBars.Opacity = barsOpacity;
+        _morphBars.Visibility = barsOpacity > 0.004 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_minimalReturning && minimalness > 0.001)
+        {
+            double ringDiameter = Math.Min(w, h);
+            _minimalRing.SetRing(new Point(plate.X + w / 2, plate.Y + h / 2), ringDiameter,
+                PlaybackRatio(DateTimeOffset.UtcNow), HasPlaybackTimeline(), Smooth(minimalness));
+        }
+        else _minimalRing.SetRing(default, 0, 0, false, 0);
 
         // 先挪窗口、再摆玻璃：胶囊的屏幕矩形是按窗口此刻的位置算的，顺序反了副本会慢一帧。
         UpdatePlacement();
@@ -621,11 +972,11 @@ internal sealed class MusicIslandWindow : Window
         GlassMaterial.NoteOwnChange();
     }
 
-    public void Update(MediaTrack? track, BitmapSource? art, bool allowShow, Display display, double topOffsetDiu, DockEdge shadowEdge)
+    public void Update(MediaTrack? track, BitmapSource? art, bool allowShow, Display display, double topOffsetDiu, DockEdge shadowEdge, bool screenCovered)
     {
         if (!Dispatcher.CheckAccess())
         {
-            Dispatcher.BeginInvoke(new Action(() => Update(track, art, allowShow, display, topOffsetDiu, shadowEdge)));
+            Dispatcher.BeginInvoke(new Action(() => Update(track, art, allowShow, display, topOffsetDiu, shadowEdge, screenCovered)));
             return;
         }
         var now = DateTimeOffset.UtcNow;
@@ -634,6 +985,7 @@ internal sealed class MusicIslandWindow : Window
         _display = display;
         _shadowEdge = shadowEdge;
         _topOffsetDiu = Math.Max(0, topOffsetDiu);
+        _screenCovered = screenCovered;
         bool trackChanged = !ReferenceEquals(_track, track);
         bool artChanged = !ReferenceEquals(_art, art);
         if (track is not null)
@@ -691,7 +1043,8 @@ internal sealed class MusicIslandWindow : Window
         if (Math.Abs(_expandedTargetHeight - height) < 0.01) return;
         _expandedTargetHeight = height;
         _expandedView.Height = height - 20;
-        if (_expanded || !_width.IsSettled)
+        // 覆盖 Minimal 退场/返回期间宽度也在动，但那不是“展开中”，不能把高度目标写成展开高度。
+        if (_expanded || (!MinimalActive && !_minimalReturning && !_width.IsSettled))
         {
             // Only the expanded height changes; keep width/radius where they are, settle height alone.
             _height.Target = height;
@@ -744,30 +1097,58 @@ internal sealed class MusicIslandWindow : Window
     {
         bool hasTrack = _track is { Title.Length: > 0 };
         bool linger = _pausedSince is { } paused && now - paused < PauseLinger;
-        bool active = hasTrack && (_track!.State == MediaPlaybackState.Playing || linger);
-        bool show = _allowShow && active;
+        bool media = hasTrack && (_track!.State == MediaPlaybackState.Playing || linger);
+        bool show = IslandVisibility.IsVisible(_allowShow, media, _screenCovered, _dockAmount);
+        // 覆盖挡着、媒体又是活跃的：记成“因覆盖隐藏”，覆盖解除后要滑出来（即使之前从未露过面）。
+        if (!show && _allowShow && media && _screenCovered) _hiddenByCovered = true;
         if (show)
         {
             if (!_shown)
             {
+                // 覆盖解除后的“自己滑出来”：从顶部滑入常驻位（系统关闭动画时直接出现）。
+                bool slideIn = _hiddenByCovered && !_screenCovered && IslandScreenState.AnimationsEnabled();
+                _hiddenByCovered = false;
                 _shown = true;
                 _expanded = false;
-                _pendingExpand = false;
+                _pressedOnPill = false;
                 _seeking = false;
                 _seekPreviewUntil = default;
                 _hoverOut.Stop();
                 StopAnimating();
                 _width.Snap(CompactWidth); _height.Snap(CompactHeight); _radius.Snap(CompactRadius);
+                _minimalPending = false;
+                _minimalReturning = false;
+                _minimalSink = 0;
+                _minimalSinkSpring.Snap(0);
+                if (slideIn)
+                {
+                    _exitSpring.Snap(1);
+                    _exitSpring.Target = 0;
+                    _exitSpring.Response = 0.32;
+                    _exitSpring.DampingRatio = 1.0;
+                }
+                else _exitSpring.Snap(0);
                 ApplyFrame();
                 Show();
                 UpdatePlacement(force: true);
                 UpdateGlass();
                 _cursorOutsideSince = 0;
                 _pointerWatch.Start();
+                if (slideIn) StartAnimating();
             }
             else
             {
-                if (_exiting || _exitSpring.Target > 0 || _exitSpring.Value > 0.001)
+                // 覆盖模式下 Dock 刚开始收回时 dockReveal 仍在 0.12 阈值以上，公式仍判 show=true；
+                // 这时普通媒体刷新（SMTC Changed / SyncMusicIsland）不能把正在进行的 Minimal 退场当成
+                // “重新露出”而 Cancel 掉，否则会出现“缩成圆→又展开→再缩成圆才收起”。
+                // 覆盖模式里真正的打断只由 SetDockYield 检测到 Dock 重新露出（amount 增大）来触发；
+                // 覆盖解除（_screenCovered=false）才在这里取消退场/清掉待退场。
+                if (!_screenCovered)
+                {
+                    _minimalPending = false;
+                    if (MinimalActive) CancelMinimalExit();
+                }
+                if (!MinimalActive && (_exiting || _exitSpring.Target > 0 || _exitSpring.Value > 0.001))
                 {
                     // Re-entering mid-retract: reverse from the current position and velocity, no jump.
                     if (_exiting) Log.Info($"MusicIsland: retract reversed after {Environment.TickCount64 - _exitStartedAt}ms");
@@ -777,18 +1158,25 @@ internal sealed class MusicIslandWindow : Window
                     _exitSpring.DampingRatio = 1.0;
                     StartAnimating();
                 }
+                _hiddenByCovered = false;
                 UpdateTargetLayout(now);
                 UpdateProgress(now);
                 UpdateProgressTimer(now);
             }
         }
-        else if (_shown && !_exiting)
+        else if (_shown && !_exiting && !MinimalActive && !_minimalReturning)
         {
-            // No hard Hide: glide up with the same 0.45s critically damped spring as the Dock.
+            // 因为最大化/贴靠覆盖而收（Dock 还没露出来）：上面已记成“因覆盖隐藏”。
+            // 覆盖模式走 Minimal 退场（缩成带封面/进度环的小圆 → 越来越小到顶隐藏）；
+            // 其余（媒体结束/全屏等）仍用 0.45s 滑出。
             _hoverOut.Stop();
+            _pressedOnPill = false;
             if (_seeking) { _seeking = false; _progressHit.ReleaseMouseCapture(); }
             if (_layoutDeadline.IsEnabled) _layoutDeadline.Stop();
-            BeginExit();
+            if (_screenCovered)
+                StartMinimalExit();
+            else
+                BeginExit();
         }
         UpdateLingerTimer(now, hasTrack, linger);
     }
@@ -894,6 +1282,13 @@ internal sealed class MusicIslandWindow : Window
     /// <summary>True while the pill is actually on screen (not merely constructed).</summary>
     public bool IsShown => _shown && IsVisible;
 
+    /// <summary>
+    /// 指针在胶囊/展开卡片上（或正在拖动进度条）：Dock 据此保持不收起。
+    /// 退场途中（_exiting）也算：指针追上正在滑走的胶囊时 Dock 可以反悔并把它拉回来。
+    /// </summary>
+    public bool IsPointerOverOrInteracting(int marginPx = 12) =>
+        _shown && (_seeking || CursorOverPill(marginPx));
+
     /// <summary>Puts the pill back at the head of the topmost band without activating or moving it.</summary>
     public void EnsureTopmost()
     {
@@ -957,6 +1352,27 @@ internal sealed class MusicIslandWindow : Window
     }
 
     /// <summary>
+    /// 是否有别的**应用**置顶窗口排在岛上面（哪怕现在还没在矩形上重叠）。
+    /// ZCode 这类 WS_EX_TOPMOST 窗口窗口化时不压岛，但一旦最大化就会瞬间盖住岛；必须提前把岛排回它上面，
+    /// 否则最大化那一瞬间会露一帧覆盖。系统外壳（任务栏/开始菜单/输入法）不算。
+    /// </summary>
+    public bool HasOtherTopmostAbove()
+    {
+        if (_hwnd == IntPtr.Zero || !IsShown) return false;
+        uint self = (uint)Environment.ProcessId;
+        for (var h = MacDock.Interop.NativeMethods.GetWindow(_hwnd, GW_HWNDPREV); h != IntPtr.Zero; h = MacDock.Interop.NativeMethods.GetWindow(h, GW_HWNDPREV))
+        {
+            if (!IsWindowVisible(h) || IsIconic(h) || IsCloaked(h)) continue;
+            if (((long)GetWindowLongPtr(h, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) continue;
+            GetWindowThreadProcessId(h, out uint pid);
+            if (pid == self) continue;
+            if (OverlayApps.IsShellHostClass(GetClassName(h))) continue;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Dock is the primary top chrome. amount (0..1) comes from Dock's own reveal spring; while it rises
     /// the island collapses (if expanded) and glides straight DOWN to the given screen-pixel centre Y,
     /// staying horizontally centred under the Dock. When the Dock retracts it glides back up and is a
@@ -970,40 +1386,39 @@ internal sealed class MusicIslandWindow : Window
             return;
         }
         amount = Math.Clamp(amount, 0, 1);
+        bool amountChanged = Math.Abs(amount - _dockAmount) >= 0.00001;
         bool anchorChanged = amount > 0.0001 && Math.Abs(yieldCenterYPx - _dockYieldCenterYPx) > 0.1;
         bool pinnedChanged = allowExpandBelowDock != _expandBelowDock;
-        if (Math.Abs(amount - _dockAmount) < 0.00001 && !anchorChanged && !pinnedChanged) return;
+        if (!amountChanged && !anchorChanged && !pinnedChanged) return;
+        double previousAmount = _dockAmount;
         _dockYieldCenterYPx = yieldCenterYPx;
         _dockAmount = amount;
+        bool wasPinned = _expandBelowDock;
         _expandBelowDock = allowExpandBelowDock;
-        // Unlock the moment Y is back at its original top position (not later when Dock amount reaches 0).
-        double scale = _display.Scale > 0 ? _display.Scale : 1;
-        double normalCenterY = _display.Work.Top + (_topOffsetDiu + TopMargin + CompactHeight / 2) * scale;
-        bool wasAtHome = _atHome;
-        _atHome = amount <= 0 || yieldCenterYPx <= normalCenterY + 0.5;
-        // An ordinary Dock reveal collapses an expanded island. A desktop-pinned Dock is different:
-        // expansion below it is explicitly allowed. When a window appears pinned flips false and the
-        // expanded card resets to compact while Y follows the retracting Dock back home.
-        if (amount > 0.0001 && !_expandBelowDock && _expanded) SetExpanded(false, animate: true);
-        if (_shown && !_exiting)
+        // 普通 Dock 从藏着开始露出时，收掉还在展开的卡片；桌面常驻 Dock 仍允许在它下方展开。
+        if (previousAmount <= 0.001 && amount > 0.001 && !_expandBelowDock && !_screenCovered && _expanded)
+            SetExpanded(false, animate: true);
+        // 桌面常驻 Dock 的锁解除（有窗口出现）时，之前在下方的展开卡片重新收成胶囊。
+        if (wasPinned && !allowExpandBelowDock && _expanded && !_screenCovered)
+            SetExpanded(false, animate: true);
+        if (_screenCovered && _shown)
         {
-            ApplyFrame();
-            // Do not rely on WPF MouseEnter while the layered window itself is being moved every frame.
-            // Poll the real OS cursor and left button: a click on the MOVING pill is remembered (_pendingExpand)
-            // and expands as soon as the island is home (or allowed to expand below a pinned desktop Dock).
-            // 悬停不展开 —— 点击触发的规则和桌面常驻 Dock 时统一。
-            bool over = CursorOverPill(12);
-            bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-            bool pressed = down && !_returnMouseWasDown;
-            _returnMouseWasDown = down;
-            if (!over) _pendingExpand = false;
-            else if (pressed) _pendingExpand = true;
-            if (!_expanded && _pendingExpand && (_atHome || _expandBelowDock))
+            bool retracting = amount < previousAmount - 0.0001;
+            bool revealing = amount > previousAmount + 0.0001;
+            // Dock 一开始收回就启动 Minimal 退场；Dock 又露出来则从当前几何长回胶囊。
+            if (retracting && !_exiting && !MinimalActive && !_minimalReturning) StartMinimalExit();
+            else if (revealing)
             {
-                _pendingExpand = false;
-                SetExpanded(true, animate: true);
+                if (MinimalActive) CancelMinimalExit();
+                else if (_minimalPending) _minimalPending = false;
             }
         }
+        // 最大化覆盖时岛随 Dock 显隐：只在跨越“露出/收起阈值”的那一帧重算可见性。
+        if (_screenCovered &&
+            (previousAmount <= IslandVisibility.CoveredDockReveal) != (amount <= IslandVisibility.CoveredDockReveal))
+            RefreshVisibility(DateTimeOffset.UtcNow);
+        if (_shown && !_exiting)
+            ApplyFrame();
     }
 
     /// <summary>Is the system cursor currently inside the drawn pill (or 8px padding)?</summary>
@@ -1106,10 +1521,13 @@ internal sealed class MusicIslandWindow : Window
             InvalidateVisual();
         }
 
-        public void SetPlate(Rect plate, double radius, DockEdge edge)
+        double _shadowOpacity = 1;
+
+        public void SetPlate(Rect plate, double radius, DockEdge edge, double shadowOpacity = 1)
         {
-            if (_plate == plate && Math.Abs(_radius - radius) < 0.001 && _edge == edge) return;
-            _plate = plate; _radius = radius; _edge = edge;
+            if (_plate == plate && Math.Abs(_radius - radius) < 0.001 && _edge == edge
+                && Math.Abs(_shadowOpacity - shadowOpacity) < 0.001) return;
+            _plate = plate; _radius = radius; _edge = edge; _shadowOpacity = Math.Clamp(shadowOpacity, 0, 1);
             InvalidateVisual();
         }
 
@@ -1117,7 +1535,12 @@ internal sealed class MusicIslandWindow : Window
         {
             if (!_themeSet || _plate.Width <= 0 || _plate.Height <= 0) return;
 
-            GlassStyle.PaintShadows(dc, _plate, _radius, _dark);
+            if (_shadowOpacity > 0.001)
+            {
+                dc.PushOpacity(_shadowOpacity);
+                GlassStyle.PaintShadows(dc, _plate, _radius, _dark);
+                dc.Pop();
+            }
 
             if (_material is { } material && _materialOpacity > 0 && _materialRect.Width > 0 && _materialRect.Height > 0)
             {
@@ -1130,6 +1553,80 @@ internal sealed class MusicIslandWindow : Window
             }
 
             GlassStyle.PaintGlass(dc, _plate, _radius, _dark, island: true, tint: _tint);
+        }
+    }
+
+    /// <summary>
+    /// Minimal 小圆里的播放进度环：底环（封面主色低透明度）始终在；有播放时长时再叠一段主色进度弧。
+    /// 环的尺寸随小圆一起缩放，越缩越细直到消失。
+    /// </summary>
+    sealed class MinimalRingVisual : FrameworkElement
+    {
+        Point _center;
+        double _diameter, _progress, _opacity;
+        bool _hasTimeline;
+        Color _accent = DefaultAccentDark;
+
+        public void SetAccent(Color accent)
+        {
+            if (_accent == accent) return;
+            _accent = accent;
+            InvalidateVisual();
+        }
+
+        public void SetRing(Point center, double diameter, double progress, bool hasTimeline, double opacity)
+        {
+            opacity = Math.Clamp(opacity, 0, 1);
+            if (_center == center && Math.Abs(_diameter - diameter) < 0.01
+                && Math.Abs(_progress - progress) < 0.0005 && _hasTimeline == hasTimeline
+                && Math.Abs(_opacity - opacity) < 0.001) return;
+            _center = center; _diameter = diameter; _progress = Math.Clamp(progress, 0, 1);
+            _hasTimeline = hasTimeline; _opacity = opacity;
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (_opacity <= 0.001 || _diameter <= 0.5) return;
+            double scale = _diameter / IslandMinimal.CircleDiameterDiu;
+            double radius = IslandMinimal.RingRadiusDiu * scale;
+            double stroke = IslandMinimal.RingStrokeDiu * scale;
+            if (radius <= stroke / 2 || stroke <= 0.05) return;
+
+            byte TrackAlpha() => (byte)Math.Round(255 * 0.28 * _opacity);
+            var trackBrush = new SolidColorBrush(Color.FromArgb(TrackAlpha(), _accent.R, _accent.G, _accent.B));
+            trackBrush.Freeze();
+            var trackPen = new Pen(trackBrush, stroke) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            trackPen.Freeze();
+            dc.DrawEllipse(null, trackPen, _center, radius, radius);
+
+            if (!_hasTimeline || _progress <= 0.001) return;
+            byte ArcAlpha() => (byte)Math.Round(255 * _opacity);
+            var arcBrush = new SolidColorBrush(Color.FromArgb(ArcAlpha(), _accent.R, _accent.G, _accent.B));
+            arcBrush.Freeze();
+            var arcPen = new Pen(arcBrush, stroke)
+            {
+                StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round,
+            };
+            arcPen.Freeze();
+            double sweep = _progress * 360;
+            if (sweep >= 359.9)
+            {
+                dc.DrawEllipse(null, arcPen, _center, radius, radius);
+                return;
+            }
+            double a0 = -Math.PI / 2;
+            double a1 = a0 + sweep * Math.PI / 180;
+            var p0 = new Point(_center.X + radius * Math.Cos(a0), _center.Y + radius * Math.Sin(a0));
+            var p1 = new Point(_center.X + radius * Math.Cos(a1), _center.Y + radius * Math.Sin(a1));
+            var geo = new StreamGeometry();
+            using (var ctx = geo.Open())
+            {
+                ctx.BeginFigure(p0, false, false);
+                ctx.ArcTo(p1, new Size(radius, radius), 0, sweep > 180, SweepDirection.Clockwise, true, false);
+            }
+            geo.Freeze();
+            dc.DrawGeometry(null, arcPen, geo);
         }
     }
 

@@ -100,6 +100,11 @@ internal static class KeyLauncher
     /// </summary>
     public static Action? OnWinDown;
 
+    /// <summary>Win+D（显示桌面）：不拦截按键，只通知 DockWindow 把 Dock 和灵动岛放出来。</summary>
+    public static Action? OnShowDesktop;
+
+    static bool KeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+
     public static void Install(int boundKey, bool keyLog)
     {
         _boundKey = boundKey;
@@ -187,6 +192,18 @@ internal static class KeyLauncher
                         {
                             try { OnWinDown?.Invoke(); }
                             catch (Exception ex) { Log.Error(ex, "Handling a Win key press"); }
+                        }), DispatcherPriority.Send);
+                    }
+
+                    // Win+D（不带 Ctrl/Alt/Shift）：返回桌面后 Dock 和灵动岛都要显示出来。
+                    if (info.vkCode == 0x44 && (KeyDown(0x5B) || KeyDown(0x5C))
+                        && !KeyDown(0x11) && !KeyDown(0x12) && !KeyDown(0x10))
+                    {
+                        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+                        dispatcher?.BeginInvoke(new Action(() =>
+                        {
+                            try { OnShowDesktop?.Invoke(); }
+                            catch (Exception ex) { Log.Error(ex, "Handling Win+D"); }
                         }), DispatcherPriority.Send);
                     }
 

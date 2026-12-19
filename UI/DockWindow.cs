@@ -22,12 +22,13 @@ namespace MacDock.UI;
 internal sealed class DockWindow : Window
 {
     const double RevealDelayMs = 150;
-    const double HideDelayMs = 350;
+    // Dock 停留保护：原 350ms + 0.25s + 0.6s - 0.4s - 0.2s = 600ms，指针离开 Dock/岛后保持停留再开始收起（用户 2026-12-20 指定）。
+    const double HideDelayMs = 600;
     // Smooth physical companion to the island's springs. Reveal stays edge-responsive; retract is
-    // critically damped with the same response as the island's close (0.45s), so the Dock eases
-    // out of rest instead of jumping 22% of its travel in the first frame like exponential decay.
+    // critically damped and 0.25s slower than the old 0.45s so it stays in step with the expanded
+    // island card collapsing to compact while the Dock retracts (user 2026-12-20: "dock收起也是慢0.25s").
     const double RevealResponse = 0.22;
-    const double RetractResponse = 0.45;
+    const double RetractResponse = 0.70;
     const double HideEpsilon = 0.0015;
 
     // 不是 readonly：ReloadPinned 会把整份配置换成刚从磁盘读到的那份（add-to-dock 等外部写入后要重读）
@@ -58,6 +59,8 @@ internal sealed class DockWindow : Window
     readonly Stopwatch StartupTiming = Stopwatch.StartNew();   // startup phase timing
     readonly DispatcherTimer _revealTimer;
     readonly DispatcherTimer _hideTimer;
+    // Win+D / 显示桌面后的延迟核对：窗口最小化动画结束后确认确实回到空桌面（没回来就恢复自动收起）。
+    DispatcherTimer? _showDesktopCheck;
 
     const int GameModeHotkeyId = 2;
 
@@ -75,7 +78,12 @@ internal sealed class DockWindow : Window
     MusicIslandWindow? _musicIsland;
     bool _islandGateAllowed = true;
     bool _onDesktop;
-    long _islandTopCheckedAt;
+    bool _islandWasShown;
+    // 岛所在屏的最大化/压在岛上的贴靠覆盖：立即进入、退出需短暂稳定（见 IslandScreenState.CoverageLatch）。
+    // 系统关闭动画时不等待稳定窗口；100ms 在 120ms tick 上约等于“连续两个采样点”。
+    readonly IslandScreenState.CoverageLatch _islandCoverage = new(IslandScreenState.AnimationsEnabled() ? 100 : 0);
+    IntPtr _islandCoverageDisplay;
+    bool _islandHoldsDock;
     Hotkey? _gameModeHotkey;
     DndTray? _dndTray;
     NumberShortcuts? _numberShortcuts;
@@ -124,7 +132,11 @@ internal sealed class DockWindow : Window
     }
 
     ForegroundWatcher? _foregroundWatcher;   // 前台/尺寸变化即时触发全屏检测
+    ZOrderWatcher? _zOrderWatcher;           // 别的置顶窗口被激活/重排时立即把岛顶回最前
     readonly DispatcherTimer _fullscreenCheck = new() { Interval = TimeSpan.FromMilliseconds(120) };   // 120ms：全屏入场要"跟手"，500ms 会明显慢半拍
+    // 岛在屏上时高频（15ms）检查是否有别的置顶窗口（如 ZCode）被激活后压到岛上；
+    // 只做廉价的 z-order 检查，真的被压住才 SetWindowPos，不做盲目的周期性重排。
+    readonly DispatcherTimer _islandTopGuard = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(15) };
     readonly DispatcherTimer _followTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
 
     /// <summary>Win+D / 显示桌面 / 别的程序把我们的窗口藏起来时，用它自己找回来。</summary>
@@ -256,13 +268,14 @@ internal sealed class DockWindow : Window
         _revealTimer.Tick += (_, _) =>
         {
             _revealTimer.Stop();
-            if (_hovered) SetHideRequested(false);
+            if (_hovered) SetHideRequested(false, "revealTimer");
         };
         _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(HideDelayMs) };
         _hideTimer.Tick += (_, _) =>
         {
             _hideTimer.Stop();
-            if (!_hovered && !_menuOpen && _config.Settings.AutoHide) SetHideRequested(true);
+            if (IslandHoldsDockNow()) { HoldDockForIsland(); return; }
+            if (!_hovered && !_menuOpen && _config.Settings.AutoHide) SetHideRequested(true, "hideTimer");
         };
 
         _hideRequested = config.Settings.AutoHide;
@@ -282,6 +295,10 @@ internal sealed class DockWindow : Window
         _fullscreenCheck.Tick += (_, _) => SuppressForNativeTaskbar(NativeTaskbarShown());
         _fullscreenCheck.Tick += (_, _) => EnsureMusicIslandOnTop();
         _fullscreenCheck.Tick += (_, _) => EnsurePlateTopmost();
+        _islandTopGuard.Tick += (_, _) => EnsureMusicIslandOnTop();
+        _fullscreenCheck.Tick += (_, _) => UpdateIslandCoverage();
+        _fullscreenCheck.Tick += (_, _) => WatchIslandHold();
+        _fullscreenCheck.Tick += (_, _) => PlaceDockAboveIsland();
         // 注：曾经有个每 120ms 采样的 EnsureDockOnTop 兜底（被别的 TOPMOST 窗口压住就重排 z 序），
         // 实测副作用更大：收起/展开时采样点落在空白处会误判"被覆盖"，反复 SetWindowPos 打断
         // MouseLeave，导致呼出来收不回去。已删除，别再加回来（2026-11-29 清理）。
@@ -324,7 +341,8 @@ internal sealed class DockWindow : Window
                 if (fgClass is "Progman" or "WorkerW")
                 {
                     if (_fullscreen) { Log.Info("Show desktop detected (tick) - restoring shell"); SetFullscreen(false, immediate: true); }
-                    EnsureShellVisible();
+                    if (!AnyVisibleAppWindow()) ShowDesktopSurface("show-desktop-tick");
+                    else EnsureShellVisible();
                 }
                 else
                 {
@@ -375,7 +393,8 @@ internal sealed class DockWindow : Window
                             Log.Info("Show desktop detected - restoring shell");
                             SetFullscreen(false, immediate: true);
                         }
-                        EnsureShellVisible();
+                        if (!AnyVisibleAppWindow()) ShowDesktopSurface("show-desktop");
+                        else EnsureShellVisible();
                     }
                     else
                     {
@@ -390,6 +409,8 @@ internal sealed class DockWindow : Window
                 EnsureAnimating();
             }), System.Windows.Threading.DispatcherPriority.Input));
         _foregroundWatcher.Start();
+        _zOrderWatcher = new ZOrderWatcher(OnZOrderChanged);
+        _zOrderWatcher.Start();
         // 启动把图标都解完之后做一次紧凑 GC + trim
         Dispatcher.BeginInvoke(new Action(CompactInBackground),
             System.Windows.Threading.DispatcherPriority.ApplicationIdle);
@@ -492,6 +513,7 @@ internal sealed class DockWindow : Window
         // 只管启动台热键（F4）：全屏应用在前台时不响应；Esc 由钩子兜底关启动台
         // 按 Win：第一时间把 Dock 放出来（原生开始菜单由系统自己弹，我们不碰键）
         KeyLauncher.OnWinDown = OnWinKeyDown;
+        KeyLauncher.OnShowDesktop = () => ShowDesktopSurface("win+d");
         KeyLauncher.OnLaunchpadTap = OnLaunchpadKey;
         KeyLauncher.Install(_config.Settings.LaunchpadKey, Environment.GetCommandLineArgs().Contains("--keylog"));
         _tracker = new WindowTracker(_hwnd);
@@ -626,7 +648,10 @@ internal sealed class DockWindow : Window
         }
         _foregroundWatcher?.Dispose();
         _foregroundWatcher = null;
+        _zOrderWatcher?.Dispose();
+        _zOrderWatcher = null;
         _fullscreenCheck.Stop();
+        _islandTopGuard.Stop();
         _trashTimer?.Stop();
         _trashTimer = null;
         _trashWatch?.Dispose();
@@ -696,6 +721,53 @@ internal sealed class DockWindow : Window
     /// Win+D（显示桌面）会去最小化所有顶层窗口；Explorer 重启或别的外壳程序也可能顺手藏掉我们。
     /// 这里是兜底：只要不是我们主动收起来的，就把 Dock 和玻璃板重新显示出来，并重申 topmost。
     /// </summary>
+    /// <summary>
+    /// Win+D / 点击任务栏“显示桌面”：回到空桌面时 Dock 和灵动岛都要显示出来。
+    /// 这里把桌面锁打开并撤销收起请求；450ms 后核对窗口是否真的都最小化了，若没有（例如再按一次 Win+D 还原窗口）恢复自动收起。
+    /// </summary>
+    void ShowDesktopSurface(string reason)
+    {
+        if (_launchpadOpen || _suppressedByNativeTaskbar) return;
+        bool changed = false;
+        if (_fullscreen) { SetFullscreen(false, immediate: true); changed = true; }
+        if (!_lockOpen) { _lockOpen = true; changed = true; }
+        _hideTimer.Stop();
+        _revealTimer.Stop();
+        if (_hideRequested) { SetHideRequested(false, "show-desktop"); changed = true; }
+        EnsureShellVisible();
+        if (!changed) return;
+        Log.Info($"Show desktop ({reason}): surfacing Dock + island");
+        UpdateIslandCoverage();
+        SyncMusicIsland();
+        EnsureAnimating();
+        if (_showDesktopCheck is null)
+        {
+            _showDesktopCheck = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+            _showDesktopCheck.Tick += (_, _) => ReconcileShowDesktop();
+        }
+        if (!_showDesktopCheck.IsEnabled) _showDesktopCheck.Start();
+    }
+
+    void ReconcileShowDesktop()
+    {
+        _showDesktopCheck?.Stop();
+        if (_launchpadOpen || _suppressedByNativeTaskbar) return;
+        _anyWindowAt = 0;
+        bool onDesktop = !AnyVisibleAppWindow();
+        if (onDesktop)
+        {
+            _lockOpen = true;
+            if (_hideRequested) SetHideRequested(false, "show-desktop");
+            EnsureAnimating();
+            return;
+        }
+        // Win+D 再按一次或窗口很快还原：别把 Dock 继续钉在应用窗口上
+        _lockOpen = false;
+        _everHovered = false;
+        if (_config.Settings.AutoHide) SetHideRequested(true, "show-desktop-cancelled");
+        EnsureAnimating();
+    }
+
     void EnsureShellVisible()
     {
         // _fullscreen 时也要跳过：全屏应用在前面时是我们主动收起的，
@@ -1209,6 +1281,16 @@ internal sealed class DockWindow : Window
         if (!onDesktop && !_systemUiOpen) { _lockOpen = false; _everHovered = false; }
         else if (_everHovered && !_hideRequested) _lockOpen = true;
 
+        // 回到桌面（Win+D / 点击显示桌面 / 最后一个窗口最小化或关闭）：Dock 和灵动岛显示出来并保持桌面展开。
+        if (onDesktop && !_wasOnDesktop && _config.Settings.AutoHide && !_launchpadOpen)
+        {
+            _lockOpen = true;
+            _hideTimer.Stop();
+            _revealTimer.Stop();
+            if (_hideRequested) SetHideRequested(false, "desktop-return");
+            Log.Info("Desktop returned: surfacing Dock + island");
+        }
+
         // 在桌面上用系统菜单（桌面右键/开始菜单/托盘）时 Dock 是"被按住"的；菜单关掉后仍应留在桌面上，
         // 不能因为 hold 结束就按普通规则收走（用户：点「刷新」菜单一关 Dock 就收了）。
         // 只在 Dock 本来就在屏上时上锁；已收起的不要因此弹出来。
@@ -1235,9 +1317,14 @@ internal sealed class DockWindow : Window
         // 只在"桌面 → 有应用窗口"的那一次转变上直接请求收起；不要每帧按"指针不在 Dock 上"强制收，
         // 否则鼠标在 Dock 边缘抖动会反复收/放（用户："拓展坞本身会卡"）。
         bool appWindowOpen = !onDesktop;
-        if (appWindowOpen && !_wasOnDesktop && _config.Settings.AutoHide && !_hovered && !_systemUiOpen)
-            SetHideRequested(true);
+        // 只在“桌面 → 有应用窗口”的那一次转变上请求收起；原来写成 !_wasOnDesktop 会在窗口开着时
+        // 每帧重新请求收起：指针离开岛/卡片后不等 _hideTimer 停留保护就立刻开始收起。
+        if (appWindowOpen && _wasOnDesktop && _config.Settings.AutoHide && !_hovered && !_systemUiOpen)
+            SetHideRequested(true, "window-open");
         _wasOnDesktop = onDesktop;
+
+        // 渲染帧里再兜一道：只要指针压着岛，正在进行的收起请求当场撤销（不等 80/120ms 探针）。
+        if (_hideRequested && IslandHoldsDockNow()) HoldDockForIsland();
 
         // 该不该收：通知/启动的呼吸优先于普通窗口（"有应用窗口就收"不能盖过通知）；
         // 其余情况按自动隐藏请求（指针离开 Dock 后 350ms 才会置位，边缘抖动有缓冲）。
@@ -1278,6 +1365,10 @@ internal sealed class DockWindow : Window
         // Shared top-edge stage: drive the island's downward yield from the same _hide spring that
         // moves the Dock, plus a short critically damped extra offset when a real hover label appears.
         UpdateMusicIslandDockYield();
+        // 岛刚露出来（例如覆盖模式 Dock 露出时）立即复核一次置顶，不等 120ms tick，别被置顶窗口压住。
+        bool islandShownNow = _musicIsland is { IsShown: true };
+        if (islandShownNow && !_islandWasShown) EnsureMusicIslandOnTop();
+        _islandWasShown = islandShownNow;
 
         // 用容差而不是精确相等：_hide / _magnify 是 Approach 指数逼近出来的浮点值，
         // 差个 1e-9 就永远判不相等，渲染循环会 60fps 空转（实测空闲 CPU 1.8%）。
@@ -1478,7 +1569,18 @@ internal sealed class DockWindow : Window
 
     void UpdateHitZone()
     {
-        if (_hide > 0.99)
+        double top = _m.EdgeGap + _plateThickness;
+        if (_hovered || _magnify > 0.001)
+        {
+            double tallest = _layout.Sizes.Length > 0 ? _layout.Sizes.Max() : _m.IconSize;
+            // 只比板沿多留 4 DIU：岛让位后紧贴在板/图标下方 5.4 DIU，命中区不能探进岛顶把点击吞掉。
+            top = Math.Max(top, _m.EdgeGap + _m.Pad + tallest + 4);
+        }
+        // 命中区跟着收起滑移收缩：Dock 快收完时如果仍按整块高度算，透明命中区会伸到灵动岛
+        // 所在的位置，指针在岛上移动就可能误触发 hover → Dock 滑出又秒滑回去。
+        double slide = _hide * (_m.EdgeGap + _m.PlateThickness + 6);
+        double visibleTop = top - slide;
+        if (visibleTop <= 2)
         {
             // Hidden: a thin strip on the screen edge brings the dock back.
             // 只盖住玻璃板那一段（RestPlateStart..RestPlateEnd），左右两侧的空白不触发 ——
@@ -1488,13 +1590,7 @@ internal sealed class DockWindow : Window
         }
         else
         {
-            double top = _m.EdgeGap + _plateThickness;
-            if (_hovered || _magnify > 0.001)
-            {
-                double tallest = _layout.Sizes.Length > 0 ? _layout.Sizes.Max() : _m.IconSize;
-                top = Math.Max(top, _m.EdgeGap + _m.Pad + tallest + 6);
-            }
-            _zone = (_layout.PlateStart, _layout.PlateEnd, 0, top);
+            _zone = (_layout.PlateStart, _layout.PlateEnd, 0, visibleTop);
         }
 
         var r = ToWindow(_zone.U0, _zone.V0, _zone.U1 - _zone.U0, _zone.V1 - _zone.V0);
@@ -2552,17 +2648,108 @@ internal sealed class DockWindow : Window
             amount = Math.Clamp(1 - _hide, 0, 1);
             double scale = _scale > 0 ? _scale : 1;
             // Fixed clearance below the Dock's body only: glass plate + magnified icons.
-            double slide = _hide * (_m.EdgeGap + _m.PlateThickness + 6);
-            double iconBase = _m.EdgeGap + _m.Pad - slide;
-            double plateBottom = _m.EdgeGap + _m.PlateThickness - slide;
-            double iconBottom = iconBase + _m.MaxSize;
-            double visualBottom = Math.Max(plateBottom, iconBottom);
-            yieldCenterY = _windowPx.Top + (visualBottom + MusicIslandWindow.YieldGapDiu + MusicIslandWindow.CompactPillHeight / 2) * scale;
+            double bodyBottom0 = Math.Max(_m.EdgeGap + _m.PlateThickness, _m.EdgeGap + _m.Pad + _m.MaxSize);
+            double slideFactor = _m.EdgeGap + _m.PlateThickness + 6;
+            double visualBottom = bodyBottom0 - _hide * slideFactor;
+            double topDiu = visualBottom + MusicIslandWindow.YieldGapDiu;
+            yieldCenterY = _windowPx.Top + (topDiu + MusicIslandWindow.CompactPillHeight / 2) * scale;
         }
         // Only a desktop with no app windows has the Dock pinned open; then expansion below it is allowed.
-        // The instant a window appears _lockOpen resets and pinned flips false: Dock retracts, island resets home.
+        // The instant a window appears _lockOpen resets and pinned flips false: Dock retracts home and island resets home.
         bool pinnedDesktop = _onDesktop && _lockOpen;
         island.SetDockYield(amount, yieldCenterY, pinnedDesktop);
+    }
+
+    /// <summary>
+    /// 岛与 Dock 共用顶边时，岛在顶部常驻位的上偏移（DIU）：顶部 Dock 常显时岛在 Dock 主体下方，
+    /// 否则就是 0。覆盖判定里的岛矩形和 SyncMusicIsland 传给岛的位置必须用同一个值。
+    /// </summary>
+    double IslandTopOffset(Display display)
+    {
+        if (Edge != DockEdge.Top || _config.Settings.AutoHide) return 0;
+        double scale = display.Scale > 0 ? display.Scale : _scale;
+        if (scale <= 0) scale = 1;
+        double bodyBottom = Math.Max(_m.EdgeGap + _m.PlateThickness, _m.EdgeGap + _m.Pad + _m.MaxSize);
+        return Math.Max(0, (_windowPx.Top - display.Work.Top) / scale + bodyBottom + MusicIslandWindow.YieldGapDiu);
+    }
+
+    /// <summary>
+    /// 每 120ms 查一次岛所在屏：任意最大化应用窗口，或贴着上沿压在岛常驻矩形上的贴靠窗口 → 岛随 Dock 显隐。
+    /// 最大化立即生效；最后一个消失后要连续稳定两个采样点（约 120–240ms）才解除，避免窗口还原动画中闪动。
+    /// </summary>
+    void UpdateIslandCoverage(bool forceSync = false)
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        var display = CurrentDisplay();
+        if (display.Handle != _islandCoverageDisplay)
+        {
+            _islandCoverageDisplay = display.Handle;
+            _islandCoverage.Reset();
+            forceSync = true;
+        }
+        var home = MusicIslandWindow.CompactScreenRect(display, IslandTopOffset(display));
+        bool detected = IslandScreenState.HasCoveringWindow(display, home, (uint)Environment.ProcessId, out IntPtr culprit);
+        bool changed = _islandCoverage.Observe(detected, Environment.TickCount64);
+        if (!changed && !forceSync) return;
+        if (changed && _smtc is not null)
+        {
+            if (_islandCoverage.Covered)
+            {
+                string who = culprit != IntPtr.Zero ? $" hwnd={culprit} title='{GetWindowTitle(culprit)}'" : "";
+                Log.Info($"MusicIsland: screen covered by maximized/snapped window -> follow Dock{who}");
+            }
+            else Log.Info("MusicIsland: screen coverage cleared -> resident");
+        }
+        SyncMusicIsland();
+    }
+
+    /// <summary>
+    /// 指针在岛胶囊/展开卡片上（或正在拖进度条）时 Dock 保持不收起；只在顶部自动隐藏 Dock 且 Dock 已经在屏上时生效。
+    /// 岛退场途中也接受（_shown 仍在）：指针追上滑走的胶囊时可以把 Dock/岛一起拉回来。
+    /// </summary>
+    bool IslandHoldsDockNow()
+    {
+        if (Edge != DockEdge.Top || !_config.Settings.AutoHide) return false;
+        if (_hide >= 0.99) return false;
+        var island = _musicIsland;
+        if (island is null || !island.IsShown) return false;
+        return island.IsPointerOverOrInteracting(12);
+    }
+
+    string IslandHoldProbeText()
+    {
+        bool hasCursor = GetCursorPos(out var pt);
+        string cursor = hasCursor ? $"{pt.X},{pt.Y}" : "?";
+        var pill = _musicIsland?.ScreenPillRectPx() ?? default;
+        return $"cursor={cursor} pill={pill.Left},{pill.Top},{pill.Right},{pill.Bottom}";
+    }
+
+    /// <summary>指针压在岛上：停掉收起计时并反悔已经发出的收起请求。</summary>
+    void HoldDockForIsland()
+    {
+        if (!_islandHoldsDock)
+        {
+            _islandHoldsDock = true;
+            Log.Info($"MusicIsland: pointer over island - Dock held (t={Environment.TickCount64} hide={_hide:0.000}, req={_hideRequested}, {IslandHoldProbeText()})");
+        }
+        _hideTimer.Stop();
+        _revealTimer.Stop();
+        if (_hideRequested && _config.Settings.AutoHide) SetHideRequested(false, "island-hold");
+    }
+
+    void WatchIslandHold()
+    {
+        bool hold = IslandHoldsDockNow();
+        if (hold)
+        {
+            HoldDockForIsland();
+        }
+        else if (_islandHoldsDock)
+        {
+            _islandHoldsDock = false;
+            Log.Info($"MusicIsland: pointer left island - Dock may hide (t={Environment.TickCount64} hide={_hide:0.000}, req={_hideRequested}, {IslandHoldProbeText()})");
+            if (!_hovered && !_menuOpen && !_dragging && _config.Settings.AutoHide) _hideTimer.Start();
+        }
     }
 
     /// <summary>Screenshot/recording/GameBar overlays: hide the pill so it never becomes part of the capture.</summary>
@@ -2586,21 +2773,39 @@ internal sealed class DockWindow : Window
     /// Only raise when another topmost window actually overlaps the pill. A blind heartbeat SetWindowPos
     /// is what previously disturbed Dock hover; here the island is a separate tool window, and this check
     /// keeps it at the head of the topmost band without fighting normal (non-topmost) apps.
+    /// 不节流：别的置顶窗口（例如 ZCode）被激活时随时可能压到岛上，每 120ms tick + 前台事件都会查一次，
+    /// 只有真的被压住才 SetWindowPos。之前 700ms 节流会让窗口在最长 0.7s 内盖住灵动岛。
     /// </summary>
+    /// <summary>z 序变化钩子（同一轮消息处理里回调）：仅当岛在屏时才做一次廉价覆盖检查并立即顶回。</summary>
+    void OnZOrderChanged()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(OnZOrderChanged), DispatcherPriority.Input);
+            return;
+        }
+        if (_musicIsland is not { IsShown: true }) return;
+        EnsureMusicIslandOnTop();
+    }
+
     void EnsureMusicIslandOnTop(bool force = false)
     {
         var island = _musicIsland;
-        if (island is null || !island.IsShown) return;
-        long now = Environment.TickCount64;
-        if (!force && now - _islandTopCheckedAt < 700) return;
-        _islandTopCheckedAt = now;
+        if (island is null || !island.IsShown)
+        {
+            _islandTopGuard.Stop();
+            return;
+        }
+        if (!_islandTopGuard.IsEnabled) _islandTopGuard.Start();
         // LostTopmost：被外部的 HWND_NOTOPMOST 降成普通窗口后，岛落到应用窗口后面，
         // 而 IsCoveredByOtherTopmost 只看"上面压着的置顶窗口"，永远发现不了这种情形。
+        // HasOtherTopmostAbove：别的应用置顶窗口即使此刻不重叠，只要排在岛上面就先预先把岛顶回去，
+        // 避免它最大化/放大的一瞬间盖住岛。
         bool lost = island.LostTopmost;
-        if (force || lost || island.IsCoveredByOtherTopmost())
+        if (force || lost || island.HasOtherTopmostAbove())
         {
             island.EnsureTopmost();
-            if (!force) Log.Info(lost ? "MusicIsland: topmost restored" : "MusicIsland: raised above covering topmost window");
+            if (!force) Log.Info(lost ? "MusicIsland: topmost restored" : "MusicIsland: raised above other topmost window");
             PlaceDockAboveIsland();
         }
     }
@@ -2672,26 +2877,21 @@ internal sealed class DockWindow : Window
             }
         }
         var display = CurrentDisplay();
-        double topOffset = 0;
-        if (Edge == DockEdge.Top && !_config.Settings.AutoHide)
-        {
-            // A top Dock that is always visible still has a tall transparent window for labels/bounce.
-            // Place the island below the real plate/icon body, never below that invisible window bottom.
-            double scale = display.Scale > 0 ? display.Scale : _scale;
-            if (scale <= 0) scale = 1;
-            double bodyBottom = Math.Max(_m.EdgeGap + _m.PlateThickness, _m.EdgeGap + _m.Pad + _m.MaxSize);
-            topOffset = Math.Max(0, (_windowPx.Top - display.Work.Top) / scale + bodyBottom + MusicIslandWindow.YieldGapDiu);
-        }
+        double topOffset = IslandTopOffset(display);
+        // 只有顶部自动隐藏 Dock 才存在“随 Dock 显隐”的舞台；Dock 在别的边或常显时保持岛常驻的现有行为。
+        bool screenCovered = _islandCoverage.Covered && Edge == DockEdge.Top && _config.Settings.AutoHide;
         var track = _smtc.Current;
         var art = _smtc.Artwork;
         if (_musicIsland is null)
         {
             if (!allow || track is null || string.IsNullOrWhiteSpace(track.Title)) return;
             _musicIsland = new MusicIslandWindow(_smtc);
+            // 鼠标进入/移动岛窗口时立即复核保持，不等 120ms 心跳。
+            _musicIsland.PointerActivity = WatchIslandHold;
             Log.Info("MusicIsland: window created");
         }
         var shadowEdge = Edge == DockEdge.Top ? DockEdge.Top : DockEdge.Bottom;
-        _musicIsland.Update(track, art, allow, display, topOffset, shadowEdge);
+        _musicIsland.Update(track, art, allow, display, topOffset, shadowEdge, screenCovered);
         // If the Dock is already resting visible when media appears, attach immediately instead of waiting
         // for another Dock animation frame.
         UpdateMusicIslandDockYield();
@@ -2718,7 +2918,7 @@ internal sealed class DockWindow : Window
             _numberShortcuts = null;
         }
 
-        SetHideRequested(settings.AutoHide);
+        SetHideRequested(settings.AutoHide, "settings");
         // 设置里刚改的两项（勿扰本身、自动勿扰）要立刻按新状态收掉正在呼吸的通知。
         if (NotifySuppressed) StopAttentionBounces("settings");
         // 勾选/取消勿扰算手动操作：状态真变了就弹一条；拖滑块的其它设置不会走到这里。
@@ -2727,6 +2927,9 @@ internal sealed class DockWindow : Window
         UpdateFrame();
         EnsureAnimating();
         ReconcileMusicIsland();
+        // Edge / AutoHide 可能刚改过：重算覆盖并让 SyncMusicIsland 按新的耦合方式应用。
+        _islandCoverage.Reset();
+        UpdateIslandCoverage(forceSync: true);
     }
 
     /// <summary>
@@ -2848,8 +3051,10 @@ internal sealed class DockWindow : Window
     {
         if (_hovered == hovered) return;
         _hovered = hovered;
+        Log.Info($"Dock hover {(hovered ? "enter" : "leave")} (t={Environment.TickCount64} hide={_hide:0.000}, req={_hideRequested}, holdNow={IslandHoldsDockNow()}, {IslandHoldProbeText()})");
         if (hovered)
         {
+            _islandHoldsDock = false;
             _hideTimer.Stop();
             if (_hideRequested) _revealTimer.Start();
             // The bin icon is about to be looked at: make sure it is right (cheap, off the UI thread).
@@ -2867,15 +3072,18 @@ internal sealed class DockWindow : Window
         {
             _revealTimer.Stop();
             _hoverIndex = -1;
-            if (_config.Settings.AutoHide) _hideTimer.Start();
+            // 指针离开 Dock 可能正跨过 5.4 DIU 缝隙落向岛：当场查一次，别先起收起计时。
+            if (IslandHoldsDockNow()) HoldDockForIsland();
+            else if (_config.Settings.AutoHide) _hideTimer.Start();
         }
         EnsureAnimating();
     }
 
-    void SetHideRequested(bool hide)
+    void SetHideRequested(bool hide, string reason = "")
     {
         if (_hideRequested == hide) return;
         _hideRequested = hide;
+        Log.Info($"Dock hideReq={hide} ({reason}) t={Environment.TickCount64} hide={_hide:0.000} hovered={_hovered} hold={_islandHoldsDock} {IslandHoldProbeText()}");
         EnsureAnimating();
     }
 
@@ -2975,6 +3183,7 @@ internal sealed class DockWindow : Window
         // 只管启动台热键（F4）：全屏应用在前台时不响应；Esc 由钩子兜底关启动台
         // 按 Win：第一时间把 Dock 放出来（原生开始菜单由系统自己弹，我们不碰键）
         KeyLauncher.OnWinDown = OnWinKeyDown;
+        KeyLauncher.OnShowDesktop = () => ShowDesktopSurface("win+d");
         KeyLauncher.OnLaunchpadTap = OnLaunchpadKey;
         // 锁屏/睡眠回来正是系统摘钩的时候：重建而不是"看着还活着就跳过"
         KeyLauncher.Reinstall(_config.Settings.LaunchpadKey, Environment.GetCommandLineArgs().Contains("--keylog"));
