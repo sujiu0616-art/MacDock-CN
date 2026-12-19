@@ -13,14 +13,13 @@ namespace MacDock.UI;
 /// 墨水层（五层玻璃画在一个分层窗口里）叠在副本上面。这一层只管"多厚"：
 /// 墨水层的不透明度直接按"背后有多亮"自适应（<see cref="TintLevel"/>）——
 /// Apple Liquid Glass 的 Regular 变体就是这样：模糊、亮度、tint 量随背后内容连续调整，色相不翻转。
-///  - 深色：背后越亮墨水越厚（Dock 36% → 92%，岛 44% → 94%）。深色壁纸上就是用户定稿的近黑；
+///  - 深色：背后越亮墨水越厚（Dock 28% → 86%，岛 36% → 88%）。深色壁纸上就是用户定稿的近黑；
 ///    压在白窗口上时墨水加厚，板始终是近黑，白窗口只透上来一层柔光。起始档比 12-18 的 68%/71% 薄很多
-///    （用户："再透一点""更清透一点""还是偏糊偏灰"）——亮内容能从玻璃里透出来。
-///  - 浅色：背后越亮墨水也越厚（Dock 30% → 50%，岛 50% → 52%）。深色壁纸上还是定稿的冷灰烟色玻璃；
-///    压在白窗口上时板不再跟着一起变白。12-19 用户说"浅色模式灰色太重""更清透一点""还是偏糊偏灰"，
-///    Dock 整体调薄（55% → 30%，满档 72% → 50%），岛从 68%/80% 降到 50%/52% 且色调提亮到近白
-///    （用户："浅色模式灵动岛颜色有点过于深了，再透一丢丢" → "再透一点" → "颜色再少一点" → "着色再少一点"）：
-///    板主要靠模糊、折射带、描边和阴影立住，不再靠一层灰。
+///    （用户："再透一点""更清透一点""还是偏糊偏灰""深色模式的着色也浅一点"）——亮内容能从玻璃里透出来。
+///  - 浅色：背后越亮墨水也越厚（Dock 30% → 50%，岛 50% → 52%），都是清透的近白冷调玻璃。
+///    12-19 用户一路要求"更清透""不要这么灰知道吗""学学apple"：Dock 从冷灰 #828B98 提亮到近白 #DCE1E9
+///    （墨水量 55% → 30%），岛从 68%/80% 降到 50%/52%（#F5F7FA），文档/壁纸的亮色透得出来、不再被灰底压住；
+///    轮廓靠模糊、折射带、描边和柔和阴影立住（浅色投影峰值只有 5.5%，宽而淡）。
 ///
 /// 平涂没有玻璃质感（用户 2026-12-18："这还有玻璃的质感吗"），所以墨水层叠层：纵向体渐变（上亮下暗）、
 /// 顶部淡出的白色高光、底部内阴影，最外沿的描边改成**和图标同一套环形标尺/画法**（<see cref="Core.RimStroke"/>，
@@ -31,18 +30,22 @@ namespace MacDock.UI;
 /// </summary>
 internal static class GlassStyle
 {
-    public const double ShadowBand = 7;
-    // Wide/light outer band, medium middle, narrow/dark inner band: a soft falloff without BlurEffect.
-    public static readonly double[] ShadowBands = [ShadowBand, ShadowBand * 0.62, ShadowBand * 0.3];
-    public static readonly double[] ShadowAlphas = [0.32, 0.55, 1.0];
+    /// <summary>柔和投影的到达距离（DIU）：板沿向外渐隐到 0；窗口四边按 ShadowExtent + ShadowDrop 留边。</summary>
+    public const double ShadowExtent = 10;
+    /// <summary>投影向下偏移（DIU，光从上方来）——和 macOS 一样主要压在板下方，两侧很淡。</summary>
+    public const double ShadowDrop = 1.4;
+    /// <summary>渐变步数：每步一条同心 squircle 细描边（宽 ShadowExtent/ShadowSteps），相邻 alpha 只差几级，看不出台阶。</summary>
+    public const int ShadowSteps = 16;
+    const double ShadowPeakDark = 0.36, ShadowPeakLight = 0.055;
+    static readonly Pen[]?[] ShadowSets = new Pen[]?[2];
 
     /// <summary>自适应档位数：0 = 背后很暗（近黑壁纸），<see cref="TintSteps"/> = 背后是纯白。</summary>
     public const int TintSteps = 12;
 
     // 墨水层（体渐变）的不透明度：档位 0 → 档位 TintSteps。深浅两套都是背后越亮越厚，但厚法不同：
     // 深色是为了保住近黑与可读性，浅色是为了和白窗口拉得开。
-    const double DockDarkAlpha = 0.36, DockDarkMaxAlpha = 0.92;
-    const double IslandDarkAlpha = 0.44, IslandDarkMaxAlpha = 0.94;
+    const double DockDarkAlpha = 0.28, DockDarkMaxAlpha = 0.86;
+    const double IslandDarkAlpha = 0.36, IslandDarkMaxAlpha = 0.88;
     const double DockLightAlpha = 0.30, DockLightMaxAlpha = 0.50;
     const double IslandLightAlpha = 0.50, IslandLightMaxAlpha = 0.52;
 
@@ -71,12 +74,12 @@ internal static class GlassStyle
     }
 
     // Base fills (the mid tone of each body gradient; also what the single-colour callers/tests look at).
-    // Dark Dock: near-black glass #12131A at 36% — composite luminance ~7 over pure black, ~22 over the user's
-    // near-black wallpaper (luma 24), ~170 over pure white; only ~2-3 luma above the island on dark backdrops, so
-    // the two read as one material. Over a white window the ink thickens (92%) and the plate stays at ~38.
-    // Light Dock: cool grey glass #828B98 at 30% — a 70% backdrop transmission: ~41 over black, ~58 over that
-    // wallpaper, ~220 over pure white; over a white window the ink thickens (50%) to ~196 so the plate stays
-    // separate from the white around it.
+    // Dark Dock: near-black glass #12131A at 28% — composite luminance ~5 over pure black, ~23 over the user's
+    // near-black wallpaper (luma 24), ~189 over pure white; only ~2 luma above the island on dark backdrops, so
+    // the two read as one material. Over a white window the ink thickens (86%) and the plate stays at ~53.
+    // Light Dock (2026-12-19 “浅色模式不要这么灰知道吗 / 学学apple”): clear near-white glass #DCE1E9 at 30% — a
+    // cool white tint that lifts bright backdrops instead of greying them (~67 over black, ~84 over that wallpaper,
+    // ~246 over pure white); the outline comes from the rim, refraction band and soft shadow, not from grey ink.
     public static Color DockSurface(bool dark, int tint = 0) =>
         WithAlpha(DockMid(dark), BodyAlpha(dark, island: false, tint));
 
@@ -112,9 +115,9 @@ internal static class GlassStyle
         return Color.FromArgb(alpha, 0xFF, 0xFF, 0xFF);
     }
 
-    // 玻璃的描边比图标再细一档（用户“太粗了”）：线宽按短边 max(0.55, 0.005×短边) DIU
-    // （Dock 板厚 49 DIU → 0.55 DIU ≈ 0.8px 发丝线）；只有这一圈，不再叠加内沿白倒角带（那是一条均匀亮带，会把渐变吃掉）。
-    const double GlassRimRatio = 0.005, GlassRimMin = 0.55;
+    // 玻璃的描边比图标细一档（用户“太粗了”→“那个描边线 粗一丢丢”）：线宽按短边 max(0.70, 0.006×短边) DIU
+    // （Dock 板厚 49 DIU → 0.70 DIU ≈ 1px @150%）；只有这一圈，不再叠加内沿白倒角带（那是一条均匀亮带，会把渐变吃掉）。
+    const double GlassRimRatio = 0.006, GlassRimMin = 0.70;
 
     public static Color DockRim(bool dark) => RimInk(dark, 225);
 
@@ -133,7 +136,7 @@ internal static class GlassStyle
     static Color WithAlpha(Color c, byte alpha) => Color.FromArgb(alpha, c.R, c.G, c.B);
 
     // Body colours (opaque; the alpha comes from BodyAlpha per tint level).
-    static Color DockMid(bool dark) => dark ? Rgb(0x12, 0x13, 0x1A) : Rgb(0x82, 0x8B, 0x98);
+    static Color DockMid(bool dark) => dark ? Rgb(0x12, 0x13, 0x1A) : Rgb(0xDC, 0xE1, 0xE9);
     static Color IslandMid(bool dark) => dark ? Rgb(0x0D, 0x0E, 0x12) : Rgb(0xF5, 0xF7, 0xFA);
 
     /// <summary>Dock plate layers at tint level 0.</summary>
@@ -167,7 +170,7 @@ internal static class GlassStyle
         }
         // Dark Dock: near-black glass in the island's family: top catches a little light (#181A21), bottom
         // sinks (#0B0C10); sheen kept close to the island's so the two feel unified.
-        // Light Dock: cool grey glass, a brighter top (#8D96A3) falling to (#737C8A).
+        // Light Dock: clear near-white glass, brighter top (#E8ECF2) falling to (#CFD5DF).
         return dark
             ? new(
                 Top: Color.FromArgb(alpha, 0x18, 0x1A, 0x21),
@@ -175,17 +178,57 @@ internal static class GlassStyle
                 Sheen: Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF),
                 Shade: Color.FromArgb(0x1C, 0x00, 0x00, 0x00))
             : new(
-                Top: Color.FromArgb(alpha, 0x8D, 0x96, 0xA3),
-                Bottom: Color.FromArgb(alpha, 0x73, 0x7C, 0x8A),
+                Top: Color.FromArgb(alpha, 0xE8, 0xEC, 0xF2),
+                Bottom: Color.FromArgb(alpha, 0xCF, 0xD5, 0xDF),
                 Sheen: Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF),
                 Shade: Color.FromArgb(0x18, 0x00, 0x00, 0x00));
     }
 
-    public static Color Shadow(bool dark, int layer)
+    /// <summary>
+    /// 柔和投影：像 macOS 那样是整块板的模糊投影，略向下偏、向四周渐隐，没有硬边。
+    /// 2026-12-19 之前用的是三条等 alpha 的粗描边（7 / 4.34 / 2.1 DIU）硬叠出来的，深色壁纸上看不见；
+    /// 浅色玻璃变透、壁纸又亮之后，用户截图里露出三层同心弧线。现在改成 16 条同心细描边，alpha 按
+    /// (1 − 距离/到达距离)² 从板沿向外单调降到 0，深色 36% 深、浅色 12% 淡。
+    /// </summary>
+    public static void PaintShadows(DrawingContext dc, Rect plate, double radius, bool dark)
     {
-        double baseAlpha = dark ? 0x4A : 0x18;
-        int alpha = (int)Math.Round(baseAlpha * ShadowAlphas[layer]);
-        return Color.FromArgb((byte)Math.Clamp(alpha, 0, 255), 0, 0, 0);
+        var pens = ShadowSet(dark);
+        var c = new Rect(plate.X, plate.Y + ShadowDrop, plate.Width, plate.Height);
+        double step = ShadowExtent / ShadowSteps;
+        for (int k = 0; k < ShadowSteps; k++)
+        {
+            if (ShadowAlpha(dark, k) == 0) continue;
+            double d = (k + 0.5) * step;
+            var layer = new Rect(c.X - d, c.Y - d, c.Width + d * 2, c.Height + d * 2);
+            dc.DrawGeometry(null, pens[k], Squircle.Create(layer, Math.Max(0, radius + d)));
+        }
+    }
+
+    /// <summary>第 <paramref name="step"/> 条投影描边的 alpha（0 = 最靠板沿，向外递减）。</summary>
+    internal static byte ShadowAlpha(bool dark, int step)
+    {
+        double t = (step + 0.5) / ShadowSteps;
+        double peak = dark ? ShadowPeakDark : ShadowPeakLight;
+        return (byte)Math.Round(255 * peak * (1 - t) * (1 - t));
+    }
+
+    static Pen[] ShadowSet(bool dark)
+    {
+        int idx = dark ? 1 : 0;
+        var set = ShadowSets[idx];
+        if (set is not null) return set;
+        double step = ShadowExtent / ShadowSteps;
+        set = new Pen[ShadowSteps];
+        for (int k = 0; k < ShadowSteps; k++)
+        {
+            var brush = new SolidColorBrush(Color.FromArgb(ShadowAlpha(dark, k), 0, 0, 0));
+            brush.Freeze();
+            var pen = new Pen(brush, step) { LineJoin = PenLineJoin.Round };
+            pen.Freeze();
+            set[k] = pen;
+        }
+        ShadowSets[idx] = set;
+        return set;
     }
 
     static readonly GlassBrushSet?[] DockDarkSets = new GlassBrushSet?[TintSteps + 1];

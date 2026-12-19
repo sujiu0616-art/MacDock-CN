@@ -1142,7 +1142,6 @@ internal sealed class MusicIslandWindow : Window
         WriteableBitmap? _material;
         Rect _materialRect;
         double _materialOpacity;
-        Pen[] _shadows = [new Pen(Brushes.Black, 1), new Pen(Brushes.Black, 1), new Pen(Brushes.Black, 1)];
 
         public GlassPlateVisual()
         {
@@ -1161,14 +1160,6 @@ internal sealed class MusicIslandWindow : Window
         public void SetTheme(bool dark)
         {
             _dark = dark;
-            var shadows = new Pen[3];
-            for (int i = 0; i < 3; i++)
-            {
-                var pen = new Pen(Frozen(GlassStyle.Shadow(dark, i)), GlassStyle.ShadowBands[i]) { LineJoin = PenLineJoin.Round };
-                pen.Freeze();
-                shadows[i] = pen;
-            }
-            _shadows = shadows;
             _themeSet = true;
             InvalidateVisual();
         }
@@ -1192,21 +1183,7 @@ internal sealed class MusicIslandWindow : Window
         {
             if (!_themeSet || _plate.Width <= 0 || _plate.Height <= 0) return;
 
-            for (int i = 0; i < 3; i++)
-            {
-                double band = GlassStyle.ShadowBands[i];
-                double growUp = _edge is DockEdge.Bottom or DockEdge.Top ? 0 : band;
-                double growDown = _edge == DockEdge.Top ? band * 0.35 : band;
-                double growLeft = _edge == DockEdge.Right ? 0 : band;
-                double growRight = _edge == DockEdge.Left ? 0 : band;
-                double grow = Math.Min(Math.Min(growLeft, growRight), Math.Min(growUp, growDown));
-                double half = band / 2;
-                var rect = new Rect(
-                    _plate.X - growLeft + half, _plate.Y - growUp + half,
-                    Math.Max(0, _plate.Width + growLeft + growRight - band),
-                    Math.Max(0, _plate.Height + growUp + growDown - band));
-                dc.DrawGeometry(null, _shadows[i], Squircle.Create(rect, Math.Max(0, _radius + grow - half)));
-            }
+            GlassStyle.PaintShadows(dc, _plate, _radius, _dark);
 
             if (_material is { } material && _materialOpacity > 0 && _materialRect.Width > 0 && _materialRect.Height > 0)
             {

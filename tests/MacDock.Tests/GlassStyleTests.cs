@@ -50,13 +50,13 @@ public class GlassStyleTests
         Assert.True(islandDark.B > islandDark.G && islandDark.G > islandDark.R);
         Assert.True(Luma(dockDark) > Luma(islandDark));
         Assert.True(dockDark.A < islandDark.A, "Dock 玻璃应当比灵动岛更透，让模糊透出来");
-        // 浅色：岛是冷调灰白胶囊，Dock 是更灰的冷调浅灰玻璃；都不是纯白（"浅色模式太白了"的修正）。
+        // 浅色：岛和板都是冷调近白玻璃（透明底靠描边/阴影立轮廓），不再是中灰板。
         var islandLight = GlassStyle.IslandSurface(false);
         Assert.True(islandLight.B > islandLight.G && islandLight.G > islandLight.R);
         Assert.True(Luma(islandLight) > 190 && Luma(islandLight) < 252, "浅色岛应当是冷灰白，不是纯白");
         var dockLight = GlassStyle.DockSurface(false);
         Assert.True(dockLight.B > dockLight.G && dockLight.G > dockLight.R);
-        Assert.True(Luma(dockLight) > 125 && Luma(dockLight) < 155, "浅色 Dock 应当是透一点的冷灰玻璃，不是白板");
+        Assert.True(Luma(dockLight) > 205 && Luma(dockLight) < 235, "浅色 Dock 应当是清透的近白冷调玻璃，不要灰板");
         Assert.True(Luma(islandLight) > 200 && Luma(islandLight) < 252, "浅色岛保持冷灰白，但字要读得清");
         Assert.True(Luma(islandLight) > Luma(dockLight), "岛比板亮一档（文字面），但不能是两块纯白");
     }
@@ -64,12 +64,12 @@ public class GlassStyleTests
     [Fact]
     public void Ink_over_the_blur_reproduces_the_approved_tones_on_a_near_black_wallpaper()
     {
-        // 用户在深色壁纸上一轮一轮定下来的亮度：深色 Dock ~22、岛 ~20；浅色 12-19 按用户“灰色太重”“更清透一点”“还是偏糊偏灰”
-        // 从 55% 一路调薄到 30%，落在这张壁纸上约 58；浅色岛 50%（近白 #F5F7FA）约 136。
+        // 用户在深色壁纸上一轮一轮定下来的亮度：深色 Dock ~22、岛 ~20；浅色 12-19 按用户“灰色太重”“更清透”“不要这么灰”
+        // Dock 从 55% 调薄到 30% 并把色调从冷灰 #828B98 提亮到近白 #DCE1E9，落在这张壁纸上约 84；浅色岛 50%（#F5F7FA）约 136。
         // 模糊底座不改平均亮度，换成"底座 + 墨水"之后，在那张壁纸（luma 24）上必须落回同一档。
         Assert.InRange(Luma(Composite(GlassStyle.DockSurface(true), Wallpaper)), 18, 24);
         Assert.InRange(Luma(Composite(GlassStyle.IslandSurface(true), Wallpaper)), 13, 21);
-        Assert.InRange(Luma(Composite(GlassStyle.DockSurface(false), Wallpaper)), 54, 62);
+        Assert.InRange(Luma(Composite(GlassStyle.DockSurface(false), Wallpaper)), 78, 88);
         Assert.InRange(Luma(Composite(GlassStyle.IslandSurface(false), Wallpaper)), 130, 140);
     }
 
@@ -78,12 +78,13 @@ public class GlassStyleTests
     {
         // 用户 2026-12-18：深色下 Dock 和灵动岛反差太大、不统一。Dock 回到岛同一档近黑玻璃，
         // 只比岛略亮 3–4 级；区分靠五层玻璃高光/渐变和外沿，不再靠一块灰底色。
-        // 12-19 起始档按用户“再透一点”“更清透一点”“还是偏糊偏灰”调薄到 36%（岛 44%）：近黑壁纸上亮度几乎不变，亮内容透出来的更多。
+        // 12-19 起始档按用户“再透一点”“更清透一点”“还是偏糊偏灰”调薄，之后“深色模式的着色也浅一点”再降一档到 28%（岛 36%）：
+        // 近黑壁纸上亮度几乎不变，亮内容透出来的更多。
         var ink = GlassStyle.DockSurface(true);
         var island = GlassStyle.IslandSurface(true);
-        Assert.InRange(Luma(Composite(ink, 0)), 5, 20);
+        Assert.InRange(Luma(Composite(ink, 0)), 4, 20);
         Assert.InRange(Luma(Composite(ink, 20)), 16, 25);
-        Assert.InRange(Luma(Composite(ink, 255)), 164, 176);
+        Assert.InRange(Luma(Composite(ink, 255)), 183, 195);
         double gapDark = Luma(Composite(ink, 20)) - Luma(Composite(island, 20));
         Assert.InRange(gapDark, 1, 8);
         Assert.True(Luma(Composite(ink, 255)) - Luma(Composite(ink, 0)) >= 65,
@@ -91,7 +92,7 @@ public class GlassStyleTests
         // 背后是白窗口时墨水加厚到满档：两边都还是近黑，Dock 不比岛亮太多。
         var inkBright = GlassStyle.DockSurface(true, GlassStyle.TintSteps);
         var islandBright = GlassStyle.IslandSurface(true, GlassStyle.TintSteps);
-        Assert.InRange(Luma(Composite(inkBright, 255)), 30, 46);
+        Assert.InRange(Luma(Composite(inkBright, 255)), 46, 58);
         Assert.True(Luma(Composite(inkBright, 255)) - Luma(Composite(islandBright, 255)) <= 15,
             "亮背景上也不能和灵动岛拉开太大反差");
     }
@@ -126,20 +127,18 @@ public class GlassStyleTests
     }
 
     [Fact]
-    public void Light_dock_plate_stays_a_visible_glass_on_both_black_and_white_backdrops()
+    public void Light_dock_is_clear_glass_not_a_grey_plate()
     {
-        // 浅色 Dock：冷灰玻璃，30% 不透明度（70% 透出背景）——暗壁纸上约 58，纯白底上约 220。
-        // 12-19 用户："浅色模式灰色太重"→ 46% → "更清透一点"→ 38% → "还是偏糊偏灰"→ 30%；真正的白窗口上自适应会加厚到 50%，
-        // 板比周围的白低 55 级以上，轮廓靠模糊、折射带、描边和阴影立住，不靠一层厚灰。
+        // 浅色 Dock（2026-12-19 “浅色模式不要这么灰知道吗 / 学学apple”）：清透近白 #DCE1E9@30%（70% 透出背景）。
+        // 暗背景上明显提亮（纯黑上约 67、近黑壁纸上约 84），纯白底上接近白（约 246）不再把亮背景压灰；
+        // 白窗口上自适应加厚到 50% 也只有约 240 —— 轮廓靠模糊、折射带、描边和柔和阴影，不靠一层灰。
         var ink = GlassStyle.DockSurface(false);
-        Assert.InRange(Luma(Composite(ink, 0)), 38, 45);
-        Assert.InRange(Luma(Composite(ink, 255)), 214, 226);
-        Assert.True(255 - Luma(Composite(ink, 255)) >= 30, "即使没来得及加厚，压在纯白上也还要读得出是一块板");
+        Assert.InRange(Luma(Composite(ink, 0)), 62, 72);
+        Assert.InRange(Luma(Composite(ink, 255)), 240, 250);
         // 仍要透光：半透明墨水必须真的给背景留出可观比例（alpha ≤ 60%）。
         Assert.True(ink.A <= 0x9A, $"浅色板的透光率不够：alpha=0x{ink.A:X2}");
-        // 压在白窗口上（自适应满档）墨水加厚：板比周围的白低 50 级以上，不会糊成一块白。
         double overWhite = Luma(Composite(GlassStyle.DockSurface(false, GlassStyle.TintSteps), 255));
-        Assert.InRange(overWhite, 190, 203);
+        Assert.InRange(overWhite, 232, 246);
     }
 
     [Fact]
@@ -270,6 +269,28 @@ public class GlassStyleTests
         double overWhite = RelativeLuminance(Composite(GlassStyle.LaunchpadVeil(true), 255));
         double contrast = 1.05 / (overWhite + 0.05);
         Assert.True(contrast >= 4.5, $"白字对比度只有 {contrast:F1}:1");
+    }
+
+    [Fact]
+    public void Glass_drop_shadow_is_a_smooth_falloff_with_no_banding()
+    {
+        // 2026-12-19 用户：浅色玻璃 + 亮壁纸下，旧的三层硬边阴影带露成同心弧线。现在改成 16 步同心细描边，
+        // alpha 从板沿向外单调递减到 0，相邻步只差几级（看不出台阶），深色比浅色重，整体偏向下。
+        foreach (bool dark in new[] { true, false })
+        {
+            int prev = GlassStyle.ShadowAlpha(dark, 0);
+            for (int k = 1; k < GlassStyle.ShadowSteps; k++)
+            {
+                int a = GlassStyle.ShadowAlpha(dark, k);
+                Assert.True(a <= prev, "阴影 alpha 应当向外单调递减");
+                Assert.True(prev - a <= (dark ? 12 : 4), $"{k}: 相邻步 alpha 跳变过大 {prev}->{a}");
+                prev = a;
+            }
+            Assert.Equal(0, prev);
+        }
+        Assert.InRange(GlassStyle.ShadowAlpha(true, 0), 80, 95);
+        Assert.InRange(GlassStyle.ShadowAlpha(false, 0), 10, 17);
+        Assert.True(GlassStyle.ShadowExtent >= 8 && GlassStyle.ShadowDrop > 0);
     }
 
     [Fact]
