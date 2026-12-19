@@ -33,6 +33,14 @@ internal static class Icons
         string key = Key(target, style, size, dark);
         if (Cache.TryGetValue(key, out var cached)) return cached;
 
+        // 内置默认图标库优先：这 25 个 Windows/Microsoft 系统应用用随程序分发的预渲染图标，
+        // 不依赖本机 shell 取图，默认外观固定。显式改成别的样式时 IconLibrary.For 返回 null，照旧现算。
+        if (IconLibrary.For(target, hint, style, dark) is { } builtIn)
+        {
+            Cache[key] = builtIn;
+            return builtIn;
+        }
+
         if (IconCache.Load(key) is { } fromDisk)
         {
             Cache[key] = fromDisk;

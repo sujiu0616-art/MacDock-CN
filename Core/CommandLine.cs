@@ -61,6 +61,9 @@ internal static class CommandLine
             case "--icon-preview":
                 // 调图标观感用：把原图和加工后的图标渲染成 PNG，不用开外壳（见 Core/IconPreview.cs）
                 return IconPreview.Run(args.Skip(1).ToList());
+            case "--export-icon-library":
+                // 调 IconArt / 默认图标样式后重新导出内置图标库（见 Core/IconLibrary.cs）
+                return IconLibrary.Export(args.ElementAtOrDefault(1) ?? Path.Combine(Path.GetTempPath(), "MacDock-icon-library")) == 0 ? 0 : 1;
             case "--pin-new-file":
                 return PinNewFile();
             case "--version":

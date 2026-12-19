@@ -36,6 +36,12 @@
     <None Update="MacDockNewFile.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- 内置默认图标库：25 个 Windows/Microsoft 系统应用，按当前配置样式预渲染的浅/深色 256px PNG（见 Core/IconLibrary.cs）。 -->
+  <ItemGroup>
+    <None Remove="Icons\**" />
+    <EmbeddedResource Include="Icons\*.png" />
+  </ItemGroup>
+
   <!-- The tests, the installer and the artwork live in this folder too, but are not part of the app. -->
   <ItemGroup>
     <Compile Remove="tests/**;installer/**;art/**;tools/**;docs/**" />
