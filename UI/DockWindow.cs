@@ -1277,8 +1277,10 @@ internal sealed class DockWindow : Window
         // 锁定条件必须带 _everHovered：启动时 SlideInAtStartup 会把 _hideRequested 置成
         // false（要播滑入动画），只看它的话一开机就把 Dock 锁成常驻、再也不收起。
         if (_hovered) _everHovered = true;
-        // 系统菜单在屏期间即使有窗口露出来，也不要清掉桌面锁（菜单本身/刷新抖动可能被算成窗口）
-        if (!onDesktop && !_systemUiOpen) { _lockOpen = false; _everHovered = false; }
+        // 应用窗口一出现就清桌面锁：即使托盘/开始菜单还挂着（从托盘启动应用时，窗口出现后
+        // 托盘浮层可能还会停留一会儿），Dock 也应立即收起，不能等托盘关闭（用户 2026-12-20：
+        // “能收回是能 但是是等系统托盘最小化之后”）。
+        if (!onDesktop) { _lockOpen = false; _everHovered = false; }
         else if (_everHovered && !_hideRequested) _lockOpen = true;
 
         // 回到桌面（Win+D / 点击显示桌面 / 最后一个窗口最小化或关闭）：Dock 和灵动岛显示出来并保持桌面展开。
@@ -1312,14 +1314,17 @@ internal sealed class DockWindow : Window
         }
 
         // 口径（用户 2026-11-30）：任何应用窗口一打开，Dock 立即收起；鼠标还停在 Dock 上时先不动，
-        // 否则会从光标底下抽走。例外只有任务栏托盘 / Win 键菜单 / 桌面空白处右键，由 _systemUiOpen 按住。
+        // 否则会从光标底下抽走。任务栏托盘 / Win 键菜单 / 桌面空白处右键只在**桌面上**按住 Dock；
+        // 托盘里启动应用后窗口一出现就照常收起，不等托盘浮层关闭。
         // 自己的右键菜单/拖拽期间也不能收：指针在菜单上（不在 Dock 里）时会被误判成"鼠标离开了"。
         // 只在"桌面 → 有应用窗口"的那一次转变上直接请求收起；不要每帧按"指针不在 Dock 上"强制收，
         // 否则鼠标在 Dock 边缘抖动会反复收/放（用户："拓展坞本身会卡"）。
         bool appWindowOpen = !onDesktop;
         // 只在“桌面 → 有应用窗口”的那一次转变上请求收起；原来写成 !_wasOnDesktop 会在窗口开着时
         // 每帧重新请求收起：指针离开岛/卡片后不等 _hideTimer 停留保护就立刻开始收起。
-        if (appWindowOpen && _wasOnDesktop && _config.Settings.AutoHide && !_hovered && !_systemUiOpen)
+        // 不要求 !_systemUiOpen：从任务栏托盘/开始菜单启动应用时，窗口出现那一刻系统菜单还挂着，
+        // 如果跳过这次转变，等菜单 400ms 后关掉时 _wasOnDesktop 已经变成 false，就再也没人请求收起。
+        if (appWindowOpen && _wasOnDesktop && _config.Settings.AutoHide && !_hovered)
             SetHideRequested(true, "window-open");
         _wasOnDesktop = onDesktop;
 
@@ -1327,14 +1332,15 @@ internal sealed class DockWindow : Window
         if (_hideRequested && IslandHoldsDockNow()) HoldDockForIsland();
 
         // 该不该收：通知/启动的呼吸优先于普通窗口（"有应用窗口就收"不能盖过通知）；
-        // 其余情况按自动隐藏请求（指针离开 Dock 后 350ms 才会置位，边缘抖动有缓冲）。
+        // 其余情况按自动隐藏请求（指针离开 Dock 后 HideDelayMs 停留保护才会置位，边缘抖动有缓冲）。
         bool wantHide = !bouncing && !_menuOpen && !_dragging && _hideRequested;
         double hideTarget = 0;
         if (wantHide && !_lockOpen)
         {
-            // 系统 UI（托盘/开始菜单/桌面右键菜单）在屏时按住：已经在屏上就别收；
+            // 系统 UI（托盘/开始菜单/桌面右键菜单）只在桌面上按住 Dock：已经在屏上就别收；
             // 已经收了一半以上的就让它收完，别为了让例外成立又把它弹出来（那也是一次"闪动"）。
-            hideTarget = _systemUiOpen ? (_hide >= 0.5 ? 1 : 0) : 1;
+            // 有应用窗口时（例如刚从托盘启动）不再被系统 UI 拖住，立即收起。
+            hideTarget = (_systemUiOpen && onDesktop) ? (_hide >= 0.5 ? 1 : 0) : 1;
         }
         // Exponential Approach used to jump from rest straight to maximum velocity: it retracted
         // ~22% of the travel in the first frame and felt abrupt next to the island's 0.45s spring.
@@ -3483,8 +3489,9 @@ internal sealed class DockWindow : Window
             _systemUiOpen = true;
             // 就在这一刻把桌面锁上：不能等下一帧 OnRendering。等一帧的话，菜单关得比帧快时
             // 锁还没上、Dock 已经按普通规则收走了（用户：点「刷新」就收）。
-            // 只在 Dock 基本在屏时上锁；已收起的别因为开了个菜单又弹出来。
-            if (_hide < 0.5 && !_launchpadOpen) _lockOpen = true;
+            // 只在桌面上、Dock 基本在屏时上锁；已收起的别因为开了个菜单又弹出来，
+            // 有应用窗口时托盘/菜单也不按住 Dock（从托盘启动应用要立即收起）。
+            if (_hide < 0.5 && !_launchpadOpen && _onDesktop) _lockOpen = true;
             Log.Info($"Dock hold on (system menu/tray, hide={_hide:0.00}, lock={_lockOpen}, hideReq={_hideRequested})");
             SyncMusicIsland();   // the island never sits on top of system shell menus/tray panels
             EnsureAnimating();
