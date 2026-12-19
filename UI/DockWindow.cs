@@ -2577,7 +2577,32 @@ internal sealed class DockWindow : Window
         {
             island.EnsureTopmost();
             if (!force) Log.Info(lost ? "MusicIsland: topmost restored" : "MusicIsland: raised above covering topmost window");
+            PlaceDockAboveIsland();
         }
+    }
+
+    /// <summary>
+    /// 顶边正中是 Dock 隐藏时的呼出条（0..2 DIU）。灵动岛分层窗口整块（460×250）盖在那一段，
+    /// 连胶囊上方投影像素 alpha>0 也会挡住分层窗口的鼠标穿透，鼠标推到岛上方顶边时事件被岛接走、Dock 呼不出来。
+    /// 让主窗口排在岛窗口上面：隐藏时主窗口只有触发条那点像素（alpha=2），其余透明处照常透给岛（点击胶囊不受影响）；
+    /// 岛本体在 y≥7 DIU、Dock 露出时岛又整体让位到板下方，两者不会互相遮挡。
+    /// </summary>
+    void PlaceDockAboveIsland()
+    {
+        var island = _musicIsland;
+        if (island is null || !island.IsShown || _hwnd == IntPtr.Zero) return;
+        IntPtr islandHwnd = new WindowInteropHelper(island).Handle;
+        if (islandHwnd == IntPtr.Zero) return;
+        // 目标次序：主窗口 > 岛 > 背板（岛仍在背板上面，让位到 Dock 板下方时压住背板阴影）。
+        // SetWindowPos 的 hWndInsertAfter 是“排在它下面”的意思：island 插在 _hwnd 正下方。
+        if (MacDock.Interop.NativeMethods.GetWindow(islandHwnd, GW_HWNDPREV) == _hwnd) return;
+        bool dockAbove = false;
+        for (var h = MacDock.Interop.NativeMethods.GetWindow(islandHwnd, GW_HWNDPREV); h != IntPtr.Zero; h = MacDock.Interop.NativeMethods.GetWindow(h, GW_HWNDPREV))
+            if (h == _hwnd) { dockAbove = true; break; }
+        // 岛被 EnsureTopmost 抬到主窗口上面时，先把主窗口提到置顶带最前（背板作为被拥有窗口跟到它下面）。
+        if (!dockAbove)
+            SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(islandHwnd, _hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 
     /// <summary>
@@ -2647,6 +2672,7 @@ internal sealed class DockWindow : Window
         // for another Dock animation frame.
         UpdateMusicIslandDockYield();
         if (allow) EnsureMusicIslandOnTop();
+        PlaceDockAboveIsland();
     }
 
     /// <summary>Puts the settings into effect and saves them (called by the settings window after every change).</summary>
