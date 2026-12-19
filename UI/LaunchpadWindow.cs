@@ -761,6 +761,8 @@ internal sealed class LaunchpadWindow : Window
             PinnedEntries.Pin([entry.Shortcut]);
             FocusSearch();
         });
+        // 手动加入启动台的条目可以移除（开始菜单扫描出来的不提供，免得删了快捷方式才知道）
+        if (entry.IsCustom) menu.Add("从启动台移除", () => RemoveFromLaunchpad(entry));
         // 打包应用没有磁盘上的文件可选中，这一条对它没有意义
         if (!entry.IsShellItem) menu.Add(Loc.T("Show in File Explorer"), () => LaunchpadModel.Reveal(entry));
 
@@ -784,6 +786,14 @@ internal sealed class LaunchpadWindow : Window
         var target = Environment.ExpandEnvironmentVariables(entry.Target ?? entry.Shortcut);
         return System.IO.File.Exists(target)
                || entry.Shortcut.Contains("Microsoft.WindowsTerminal", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>移除手动加入启动台的一条（只删配置里的手动条目，不碰开始菜单、不碰 Dock 固定项）。</summary>
+    void RemoveFromLaunchpad(LaunchpadEntry entry)
+    {
+        if (!LaunchpadPins.Unpin(entry.Shortcut)) return;
+        _all.RemoveAll(e => e.IsCustom && LaunchpadPins.SameEntry(e, entry.Shortcut));
+        ApplyFilter();
     }
 
     /// <summary>改图标：先落配置，再把启动台自己的这一格重画（不重画的话菜单关掉后图标纹丝不动）。</summary>

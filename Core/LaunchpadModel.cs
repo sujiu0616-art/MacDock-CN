@@ -9,15 +9,19 @@ namespace MacDock.Core;
 /// </summary>
 internal sealed class LaunchpadEntry
 {
-    public LaunchpadEntry(string name, string shortcut, string? target = null)
+    public LaunchpadEntry(string name, string shortcut, string? target = null, bool custom = false)
     {
         Name = name;
         Shortcut = shortcut;
         Target = target;
+        IsCustom = custom;
         Lowered = name.ToLowerInvariant();
         Letters = KeepLetters(Lowered);
         Initials = PinyinIndex.Initials(name);
     }
+
+    /// <summary>用户从 Explorer 右键「添加到启动台」手动加入的条目（可在启动台里右键移除）。</summary>
+    public bool IsCustom { get; }
 
     /// <summary>图标下面显示的名字（快捷方式去掉 .lnk 的文件名，开始菜单也是这么显示的）。</summary>
     public string Name { get; }
@@ -212,7 +216,7 @@ internal static class LaunchpadModel
                 if (!StillInstalled(row.Shortcut)) continue;   // 卸载掉的程序不留
                 list.Add(new LaunchpadEntry(row.Name, row.Shortcut, row.Target));
             }
-            return list.Count > 0 ? list : null;
+            return list.Count > 0 ? LaunchpadPins.Merge(list) : null;
         }
         catch (Exception ex)
         {
@@ -228,14 +232,15 @@ internal static class LaunchpadModel
     static bool StillInstalled(string shortcut) =>
         shortcut.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
         || shortcut.StartsWith("::", StringComparison.Ordinal)
-        || System.IO.File.Exists(shortcut);
+        || System.IO.File.Exists(shortcut)
+        || System.IO.Directory.Exists(shortcut);
 
-    /// <summary>把扫描结果写回缓存（后台线程调用）。</summary>
+    /// <summary>把扫描结果写回缓存（后台线程调用）。手动加入启动台的条目存在配置里，不写进缓存。</summary>
     public static void SaveCache(IReadOnlyList<LaunchpadEntry> entries)
     {
         try
         {
-            var rows = entries.Select(e => new CachedEntry(e.Name, e.Shortcut, e.Target)).ToList();
+            var rows = entries.Where(e => !e.IsCustom).Select(e => new CachedEntry(e.Name, e.Shortcut, e.Target)).ToList();
             var json = System.Text.Json.JsonSerializer.Serialize(rows);
             System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(CachePath)!);
             System.IO.File.WriteAllText(CachePath, json);
@@ -329,12 +334,14 @@ internal static class LaunchpadModel
 
         var entries = byTarget.Values.ToList();
         entries.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
-        Log.Info($"Launchpad: {entries.Count} apps kept of {considered} shortcuts " +
+        var mergedEntries = LaunchpadPins.Merge(entries);
+        Log.Info($"Launchpad: {mergedEntries.Count} apps kept of {considered} shortcuts " +
                  $"(distro {skippedDistro}, noise {skippedNoise}, not-an-app {skippedNotApp}, " +
                   $"system {skippedSystem}, hidden {skippedHidden}, merged {merged}, " +
                   $"packaged {packaged} added / {skippedPackaged} skipped, " +
-                  $"registered {registered} added / {skippedRegistered} skipped)");
-        return entries;
+                  $"registered {registered} added / {skippedRegistered} skipped, " +
+                  $"pinned {mergedEntries.Count - entries.Count})");
+        return mergedEntries;
     }
 
     static readonly System.Text.RegularExpressions.Regex RegisteredNoise = new(

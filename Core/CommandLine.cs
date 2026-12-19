@@ -45,6 +45,8 @@ internal static class CommandLine
                 return 0;
             case "--add-to-dock":
                 return AddToDock(args.Skip(1));
+            case "--add-to-launchpad":
+                return AddToLaunchpad(args.Skip(1));
             case "--set-autostart":
                 return SetAutostart(args.ElementAtOrDefault(1));
             case "--selftest":
@@ -120,6 +122,20 @@ internal static class CommandLine
         if (added == 0) return 0;   // 已经在里面：不算失败，只是没事可做
 
         Print($"added {added} item(s) to the dock");
+        return 0;
+    }
+
+    /// <summary>
+    /// Explorer 右键「添加到启动台」：把文件/快捷方式加入启动台（写配置并广播重载）。
+    /// 启动台里已经有的（开始菜单扫描出来的、打包应用、或之前手动加过的）直接跳过，不重复添加。
+    /// </summary>
+    public static int AddToLaunchpad(IEnumerable<string> paths)
+    {
+        int added = LaunchpadPins.Pin(paths, out int existing);
+        if (added == -2) return 2;   // 没有有效目标
+        if (added < 0) return 3;     // 配置保存失败：磁盘上的旧配置不动
+        if (added > 0) Print($"added {added} item(s) to the launchpad");
+        else if (existing > 0) Print("already in the launchpad");
         return 0;
     }
 

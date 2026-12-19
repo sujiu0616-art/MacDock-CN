@@ -141,6 +141,12 @@ internal sealed class DockConfig
     /// <summary>Folders shown as stacks, between the running apps and the Recycle Bin.</summary>
     public List<DockItemConfig> Folders { get; set; } = [];
 
+    /// <summary>
+    /// 用户手动加入启动台的条目（Explorer 右键「添加到启动台」）。启动台默认扫开始菜单；
+    /// 这里只存开始菜单扫描结果里没有的额外条目（或之前手动加过的），展示时与扫描结果按应用身份去重合并。
+    /// </summary>
+    public List<DockItemConfig> LaunchpadItems { get; set; } = [];
+
     /// <summary>这条应用的设置（没有就是 null）。判据和固定项一致：目标字符串或应用身份相同。</summary>
     public AppOverride? AppOverrideFor(string target) =>
         AppOverrides.FirstOrDefault(o => SameTarget(o.Target, target));
@@ -204,6 +210,7 @@ internal sealed class DockConfig
                     loaded.Items ??= [];
                     loaded.Folders ??= [];
                     loaded.AppOverrides ??= [];
+                    loaded.LaunchpadItems ??= [];
                     loaded.Settings.Clamp();
                     if (loaded.Migrate()) loaded.Save();
                     return loaded;
@@ -230,7 +237,7 @@ internal sealed class DockConfig
         return true;
     }
 
-    public void Save()
+    public bool Save()
     {
         try
         {
@@ -238,10 +245,12 @@ internal sealed class DockConfig
             var tmp = FilePath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOptions));
             File.Move(tmp, FilePath, overwrite: true);
+            return true;
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Saving the configuration");
+            return false;
         }
     }
 }

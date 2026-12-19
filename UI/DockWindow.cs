@@ -175,6 +175,8 @@ internal sealed class DockWindow : Window
     bool _systemUiOpen;
     /// <summary>上一帧的"桌面上没有应用窗口"状态：只在桌面→有窗口的那次转变上立即请求收起。</summary>
     bool _wasOnDesktop = true;
+    /// <summary>上次检查固定项目标是否还在的时间（卸载后隐藏残留图标，2 秒节流）。</summary>
+    long _pinnedCheckAt;
     bool _gameInFront;      // 前台是配置里标成"游戏"的那个 exe（窗口化也算，见 RefreshForegroundGame）
     bool _gameCandidate;        // 去抖期间的候选状态：稳定 1 秒才写进 _gameInFront
     bool _gameStateKnown;       // 启动时第一次判定直接生效，不走去抖
@@ -259,6 +261,8 @@ internal sealed class DockWindow : Window
         foreach (var itemConfig in config.Items)
             _pinned.Add(new DockItem(itemConfig, config.AppOverrideFor(itemConfig.Target)));
         foreach (var folderConfig in config.Folders) _folders.Add(new DockItem(folderConfig));
+        // 启动时目标已经不在的固定项直接以 Presence=0 起步，别先闪一下图标再收起。
+        UpdatePinnedAvailability(immediate: true);
         // 回收站左侧那条线是"文件夹分隔符"：有文件夹时才该出现。
         // 原来是写死 Presence = 1，哪怕一个文件夹都没有，回收站左边也永远挂着一根白线。
         RebuildEntries();
@@ -299,6 +303,7 @@ internal sealed class DockWindow : Window
         _fullscreenCheck.Tick += (_, _) => UpdateIslandCoverage();
         _fullscreenCheck.Tick += (_, _) => WatchIslandHold();
         _fullscreenCheck.Tick += (_, _) => PlaceDockAboveIsland();
+        _fullscreenCheck.Tick += (_, _) => UpdatePinnedAvailability();
         // 注：曾经有个每 120ms 采样的 EnsureDockOnTop 兜底（被别的 TOPMOST 窗口压住就重排 z 序），
         // 实测副作用更大：收起/展开时采样点落在空白处会误判"被覆盖"，反复 SetWindowPos 打断
         // MouseLeave，导致呼出来收不回去。已删除，别再加回来（2026-11-29 清理）。
@@ -881,6 +886,7 @@ internal sealed class DockWindow : Window
             _running.Clear();
             foreach (var itemConfig in config.Items)
                 _pinned.Add(new DockItem(itemConfig, config.AppOverrideFor(itemConfig.Target)));
+            UpdatePinnedAvailability(immediate: true);
             SyncWindows();
             // 关键：不重建视图的话，改完图标样式（SetIconStyle / PickIcon）界面上什么都看不到 ——
             // 旧视图还指着旧 DockItem 的旧 ImageSource（用户："没有实际效果"）。
@@ -895,6 +901,54 @@ internal sealed class DockWindow : Window
             Log.Error(ex, "Reloading the dock from config");
         }
     }
+    /// <summary>
+    /// 固定项 / 文件夹的目标已经不在了（软件卸载、快捷方式变成死链、打包应用卸掉）就把它从布局里隐藏
+    /// （Presence / TargetPresence 归零，带滑出动画）；目标回来时恢复显示并重解图标。配置条目保留，
+    /// 所以外接盘暂时离线不会丢固定项，软件重装后图标也会自己回来。
+    /// 与启动台手动条目的 <see cref="TargetProbe.Exists"/> 共用同一套判据；2 秒节流，拖拽中跳过。
+    /// </summary>
+    void UpdatePinnedAvailability(bool immediate = false)
+    {
+        if (!immediate)
+        {
+            if (_dragging) return;
+            long clock = Environment.TickCount64;
+            if (clock - _pinnedCheckAt < 2000) return;
+            _pinnedCheckAt = clock;
+        }
+        bool changed = false;
+        foreach (var item in _pinned.Concat(_folders))
+        {
+            if (item.IsGhost || item.IsStart || item.IsTrash) continue;
+            bool present = item.IsRunning || TargetProbe.Exists(item.Target);
+            double want = present ? 1 : 0;
+            bool stateChanged = Math.Abs(item.TargetPresence - want) > 0.001;
+            bool presenceChanged = immediate && Math.Abs(item.Presence - want) > 0.001;
+            if (!stateChanged && !presenceChanged) continue;
+            item.TargetPresence = want;
+            if (immediate) item.Presence = want;
+            if (stateChanged)
+            {
+                if (want == 0)
+                {
+                    if (item.Bounce.IsActive) item.Bounce.Stop(Now);
+                    Log.Info($"Dock: target gone - hiding '{item.Name}' ({item.Target})");
+                }
+                else
+                {
+                    item.ReloadIcon();
+                    Log.Info($"Dock: target back - showing '{item.Name}' ({item.Target})");
+                }
+            }
+            changed = true;
+        }
+        if (changed && !immediate)
+        {
+            _backdrop?.ResetPlateWidth();
+            EnsureAnimating();
+        }
+    }
+
     /// <summary>Hands every open window to the dock item of its app, creating items for unpinned apps.</summary>
     void SyncWindows()
     {
@@ -924,6 +978,7 @@ internal sealed class DockWindow : Window
             if (item.IsRunning && item.Bounce.Kind == BounceKind.Launch) item.Bounce.Stop(now);
         }
         ReapDeadAttentionBounces(now);
+        UpdatePinnedAvailability();
 
         RebuildEntries();
         foreach (var view in _views.Values) view.Refresh();
