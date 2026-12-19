@@ -6,24 +6,28 @@ namespace MacDock.UI;
 
 /// <summary>
 /// Single source of truth for the Dock plate, the music island and the Launchpad veil: one glass family,
-/// tuned against real macOS Tahoe ("Liquid Glass") screenshots.
-/// Measured Tahoe references: its dark Dock is a smoky translucent glass landing at about
-/// 0.57 x backdrop + 26 in luminance (backdrop luma 14 → 34, 65 → 65, 140 → ~105); its light Dock is a
-/// cool translucent grey/off-white, not pure white (measured plates stay well below white even over bright
-/// wallpapers). In this app the user asked for the dark Dock and the music island to read as one material
-/// (2026-12-18), so the dark Dock sits in the Dynamic Island's near-black family — only a small step
-/// lighter than the island, separated from a near-black wallpaper by its glass layers rather than by a
-/// grey fill. The light mode was later toned down repeatedly from near-white and then nudged back a
-/// little lighter and more transparent (user, 2026-12-18: "太白了" ... "不要这个烟灰色，再稍微白一点"):
-/// the Dock is cool grey glass (#828B98 @55%), the island a cool grey capsule (#CCD2DC @68%). The
-/// Launchpad veil is the thickest member: it carries plain 14 DIU labels with no shadow, so in dark it
-/// stays a thicker, lighter cool-dark surface than the near-black Dock and in light it keeps a cool
-/// light grey.
-/// A flat tint alone reads as plastic (user, 2026-12-18: "这还有玻璃的质感吗"), so each painted glass
-/// surface stacks the same five layers: a vertical body gradient (brighter top, darker bottom), a white
-/// top sheen fading out by mid-height, a faint bottom inner shade, a 1px inner bevel highlight just
-/// inside the edge, and an outer rim that is brighter on top than at the bottom. All layers are frozen
-/// brushes/pens built once per theme.
+/// tuned against real macOS Tahoe ("Liquid Glass") screenshots and the user's own rounds of feedback.
+///
+/// 玻璃只有一层（2026-12-19 用户定案："只保留这一层，动态的也换成这个"）：<see cref="GlassMaterial"/> 按帧交出一张
+/// "玻璃底下那一块"的液态玻璃副本（<see cref="LiquidGlass"/>：很轻的模糊 + 边缘折射；背后在动时跟着重截），
+/// 墨水层（五层玻璃画在一个分层窗口里）叠在副本上面。这一层只管"多厚"：
+/// 墨水层的不透明度直接按"背后有多亮"自适应（<see cref="TintLevel"/>）——
+/// Apple Liquid Glass 的 Regular 变体就是这样：模糊、亮度、tint 量随背后内容连续调整，色相不翻转。
+///  - 深色：背后越亮墨水越厚（Dock 36% → 92%，岛 44% → 94%）。深色壁纸上就是用户定稿的近黑；
+///    压在白窗口上时墨水加厚，板始终是近黑，白窗口只透上来一层柔光。起始档比 12-18 的 68%/71% 薄很多
+///    （用户："再透一点""更清透一点""还是偏糊偏灰"）——亮内容能从玻璃里透出来。
+///  - 浅色：背后越亮墨水也越厚（Dock 30% → 50%，岛 50% → 52%）。深色壁纸上还是定稿的冷灰烟色玻璃；
+///    压在白窗口上时板不再跟着一起变白。12-19 用户说"浅色模式灰色太重""更清透一点""还是偏糊偏灰"，
+///    Dock 整体调薄（55% → 30%，满档 72% → 50%），岛从 68%/80% 降到 50%/52% 且色调提亮到近白
+///    （用户："浅色模式灵动岛颜色有点过于深了，再透一丢丢" → "再透一点" → "颜色再少一点" → "着色再少一点"）：
+///    板主要靠模糊、折射带、描边和阴影立住，不再靠一层灰。
+///
+/// 平涂没有玻璃质感（用户 2026-12-18："这还有玻璃的质感吗"），所以墨水层叠层：纵向体渐变（上亮下暗）、
+/// 顶部淡出的白色高光、底部内阴影，最外沿的描边改成**和图标同一套环形标尺/画法**（<see cref="Core.RimStroke"/>，
+/// 2026-12-19 用户“灵动岛和 Dock 的描边参考最新的图标描边算法统一一下”）：沿 squircle 周长连续渐变
+/// （左上最亮、左下最暗，按板的宽高比归一化，长边也走完整段渐变）；玻璃统一用对比更强的半透明白 key line
+/// （深色 7%–44%、浅色 0%–40%），线宽比图标细、无倒角带；Dock 与灵动岛不再各配一组。
+/// 所有 brush/pen 按主题 × 自适应档位冻结缓存，每档只建一次。
 /// </summary>
 internal static class GlassStyle
 {
@@ -31,110 +35,151 @@ internal static class GlassStyle
     // Wide/light outer band, medium middle, narrow/dark inner band: a soft falloff without BlurEffect.
     public static readonly double[] ShadowBands = [ShadowBand, ShadowBand * 0.62, ShadowBand * 0.3];
     public static readonly double[] ShadowAlphas = [0.32, 0.55, 1.0];
-    public const double RimInset = 0.5;
-    const double InnerRimInset = 1.25;
 
-    // Per-surface alphas: the Dock is the most transparent, the island keeps enough body to carry text,
-    // and the Launchpad veil keeps labels legible over the blurred screen. In dark mode the Dock and the
-    // island now share the same near-black glass family (user, 2026-12-18: the lifted slate Dock clashed
-    // with the island's black); only the Dock is a touch more transparent.
-    const byte DockDarkAlpha = 0xAD;       // 68%
-    const byte DockLightAlpha = 0x8C;      // 55%
-    const byte IslandDarkAlpha = 0xB6;     // 71%
-    const byte IslandLightAlpha = 0xAD;    // 68%
-    const byte LaunchpadDarkAlpha = 0xC0;  // 75%
-    const byte LaunchpadLightAlpha = 0xAD; // 68%
+    /// <summary>自适应档位数：0 = 背后很暗（近黑壁纸），<see cref="TintSteps"/> = 背后是纯白。</summary>
+    public const int TintSteps = 12;
+
+    // 墨水层（体渐变）的不透明度：档位 0 → 档位 TintSteps。深浅两套都是背后越亮越厚，但厚法不同：
+    // 深色是为了保住近黑与可读性，浅色是为了和白窗口拉得开。
+    const double DockDarkAlpha = 0.36, DockDarkMaxAlpha = 0.92;
+    const double IslandDarkAlpha = 0.44, IslandDarkMaxAlpha = 0.94;
+    const double DockLightAlpha = 0.30, DockLightMaxAlpha = 0.50;
+    const double IslandLightAlpha = 0.50, IslandLightMaxAlpha = 0.52;
+
+    /// <summary>
+    /// 背后的亮度（0–1，见 <see cref="BackdropLuma"/>）→ 自适应档位。档位 0 对应背后 ≤ 36（近黑壁纸），
+    /// 满档对应背后 ≥ 219（白窗口）。
+    /// </summary>
+    public static int TintLevel(double backdropLuma) =>
+        (int)Math.Round(Math.Clamp((backdropLuma - 0.14) / (0.86 - 0.14), 0, 1) * TintSteps);
+
+    /// <summary>截屏采到的背后平均色（0–255）的加权亮度（0–1）。模糊底座不改平均亮度，这就是墨水底下的亮度。</summary>
+    public static double BackdropLuma(double r, double g, double b) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+
+    /// <summary>某块玻璃在某个自适应档位下的体渐变不透明度。</summary>
+    public static byte BodyAlpha(bool dark, bool island, int tint = 0)
+    {
+        double t = Math.Clamp(tint, 0, TintSteps) / (double)TintSteps;
+        var (from, to) = (dark, island) switch
+        {
+            (true, false) => (DockDarkAlpha, DockDarkMaxAlpha),
+            (true, true) => (IslandDarkAlpha, IslandDarkMaxAlpha),
+            (false, false) => (DockLightAlpha, DockLightMaxAlpha),
+            _ => (IslandLightAlpha, IslandLightMaxAlpha),
+        };
+        return (byte)Math.Round((from + (to - from) * t) * 255);
+    }
 
     // Base fills (the mid tone of each body gradient; also what the single-colour callers/tests look at).
-    // Dark Dock: near-black glass #12131A at 68%, the island's family one small step lighter (the island
-    // ink is #0D0E12): composite luminance ~13 over pure black, ~20 over a near-black (20) backdrop,
-    // ~58 over a mid-bright (140) backdrop, ~95 over pure white — only ~3-4 luma above the island on
-    // dark backdrops, so the two read as one material, while the five glass layers (not a grey fill)
-    // keep the plate legible against the wallpaper. The plate carries icons, not text.
-    // Light Dock: cool grey glass #828B98 at 55% — a 45% backdrop transmission, "稍微白一点" than the
-    // darker smoke pass: ~75 over black, ~82 over a near-black (15) backdrop, ~190 over pure white.
-    public static Color DockSurface(bool dark) => dark
-        ? Color.FromArgb(DockDarkAlpha, 0x12, 0x13, 0x1A)
-        : Color.FromArgb(DockLightAlpha, 0x82, 0x8B, 0x98);
+    // Dark Dock: near-black glass #12131A at 36% — composite luminance ~7 over pure black, ~22 over the user's
+    // near-black wallpaper (luma 24), ~170 over pure white; only ~2-3 luma above the island on dark backdrops, so
+    // the two read as one material. Over a white window the ink thickens (92%) and the plate stays at ~38.
+    // Light Dock: cool grey glass #828B98 at 30% — a 70% backdrop transmission: ~41 over black, ~58 over that
+    // wallpaper, ~220 over pure white; over a white window the ink thickens (50%) to ~196 so the plate stays
+    // separate from the white around it.
+    public static Color DockSurface(bool dark, int tint = 0) =>
+        WithAlpha(DockMid(dark), BodyAlpha(dark, island: false, tint));
 
     // The island carries text, so in the dark it keeps the near-black ink of Apple's Dynamic Island and
     // in the light a cool grey capsule that keeps dark text legible.
-    // Worst-case primary-text contrast over any flat backdrop: light: ink on 68% #CCD2DC over black ≈
-    // 5.1:1; dark: white on 71% ink over white ≈ 7.7:1.
-    public static Color IslandSurface(bool dark) => dark
-        ? Color.FromArgb(IslandDarkAlpha, 0x0D, 0x0E, 0x12)
-        : Color.FromArgb(IslandLightAlpha, 0xCC, 0xD2, 0xDC);
+    // Worst-case primary-text contrast over any flat backdrop: light: ink (#101114) on 50% #F5F7FA over black ≈
+    // 4.55:1; dark: white on 94% ink over white ≈ 17:1.
+    public static Color IslandSurface(bool dark, int tint = 0) =>
+        WithAlpha(IslandMid(dark), BodyAlpha(dark, island: true, tint));
 
     // The Launchpad veil covers the whole work area over a frozen blurred copy of the screen (ScreenFrost),
-    // so it is a dimmer over real content, not a sheet. Dark is a thicker, lighter cool-dark surface so
-    // plain white 14 DIU labels stay readable even over a blurred white window (≈ 6.0:1). Light is a cool
-    // light grey #D2D7E0 at 68% (dark ink ≈ 5.4:1 over pure black).
+    // so it is a dimmer over real content, not a sheet, and keeps its flat tints. Dark is a thicker, lighter
+    // cool-dark surface so plain white 14 DIU labels stay readable even over a blurred white window (≈ 6.0:1).
+    // Light is a cool light grey #D2D7E0 at 68% (dark ink ≈ 5.4:1 over pure black).
     public static Color LaunchpadVeil(bool dark) => dark
-        ? Color.FromArgb(LaunchpadDarkAlpha, 0x2E, 0x30, 0x38)
-        : Color.FromArgb(LaunchpadLightAlpha, 0xD2, 0xD7, 0xE0);
+        ? Color.FromArgb(0xC0, 0x2E, 0x30, 0x38)
+        : Color.FromArgb(0xAD, 0xD2, 0xD7, 0xE0);
 
-    // Rim colours (top edge of the outer rim pen; the pen fades from RimTop at the top to RimBottom at the
-    // bottom). Dark Dock rim is a white highlight; the light Dock carries a brighter top rim so the
-    // highlight still reads on the cool grey plate, while the island's rim is subtler.
-    public static Color DockRim(bool dark) => DockFace(dark).RimTop;
+    // 玻璃描边（2026-12-19 起）和 Dock 图标共用 Core/RimStroke 的同一套实测环形标尺与画法，Dock 和灵动岛、深浅两套
+    // 都只按主题取色（不再各配一组）。但取色和图标的两套不同：图标的灰环是给不透明白板勾边的（208–237），
+    // 放在透明玻璃上是一条实心亮线、看不出渐变；图标的弱 key line 在玻璃上又太淡。玻璃是半透明/深色底，
+    // 所以统一用**更强对比的半透明白 key line**：左上最亮 → 左下几乎隐没（用户 2026-12-19 看了截图："观感是实线
+    // 没任何渐变的感觉"）。RimInk 按周长角度取色（0°=右，90°=下，180°=左，270°=上）；DockRim / IslandRim 取最亮处（左上）。
+    public const byte GlassKeyDarkLo = 0x12, GlassKeyDarkHi = 0x70;   // 7% → 44% 白（深色玻璃）
+    public const byte GlassKeyLightLo = 0x00, GlassKeyLightHi = 0x66; // 0% → 40% 白（浅色玻璃）
 
-    public static Color IslandRim(bool dark) => IslandFace(dark).RimTop;
+    public static Color RimInk(bool dark, double angle)
+    {
+        double t = RimStroke.RimNorm(angle);
+        byte alpha = dark
+            ? (byte)Math.Round(GlassKeyDarkLo + (GlassKeyDarkHi - GlassKeyDarkLo) * t)
+            : (byte)Math.Round(GlassKeyLightLo + (GlassKeyLightHi - GlassKeyLightLo) * t);
+        return Color.FromArgb(alpha, 0xFF, 0xFF, 0xFF);
+    }
+
+    // 玻璃的描边比图标再细一档（用户“太粗了”）：线宽按短边 max(0.55, 0.005×短边) DIU
+    // （Dock 板厚 49 DIU → 0.55 DIU ≈ 0.8px 发丝线）；只有这一圈，不再叠加内沿白倒角带（那是一条均匀亮带，会把渐变吃掉）。
+    const double GlassRimRatio = 0.005, GlassRimMin = 0.55;
+
+    public static Color DockRim(bool dark) => RimInk(dark, 225);
+
+    public static Color IslandRim(bool dark) => RimInk(dark, 225);
 
     /// <summary>
-    /// The five-layer recipe of one glass face. <see cref="Top"/>/<see cref="Bottom"/> are the vertical
-    /// body gradient; <see cref="Sheen"/> (white, top) and <see cref="Shade"/> (black, bottom) are overlays
-    /// that fall off toward the middle; the inner pair is the 1px bevel just inside the edge; the outer
-    /// pair is the 1px glass rim.
+    /// One glass face: <see cref="Top"/>/<see cref="Bottom"/> are the vertical body gradient;
+    /// <see cref="Sheen"/> (white, top) and <see cref="Shade"/> (black, bottom) are overlays that fall off toward
+    /// the middle; the rim comes from <see cref="RimInk"/> (shared with the icons).
     /// </summary>
     internal readonly record struct GlassFace(
-        Color Top, Color Bottom, Color Sheen, Color Shade,
-        Color InnerRimTop, Color InnerRimBottom, Color RimTop, Color RimBottom);
+        Color Top, Color Bottom, Color Sheen, Color Shade);
 
-    /// <summary>Dock plate layers.</summary>
-    internal static GlassFace DockFace(bool dark) => dark
-        // Near-black glass in the island's family: top catches a little light (#181A21), bottom sinks
-        // (#0B0C10), same 68% body alpha; sheen/rim kept close to the island's so the two feel unified.
-        ? new(
-            Top: Color.FromArgb(DockDarkAlpha, 0x18, 0x1A, 0x21),
-            Bottom: Color.FromArgb(DockDarkAlpha, 0x0B, 0x0C, 0x10),
-            Sheen: Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF),
-            Shade: Color.FromArgb(0x1C, 0x00, 0x00, 0x00),
-            InnerRimTop: Color.FromArgb(0x4D, 0xFF, 0xFF, 0xFF),
-            InnerRimBottom: Color.FromArgb(0x0A, 0xFF, 0xFF, 0xFF),
-            RimTop: Color.FromArgb(0x72, 0xFF, 0xFF, 0xFF),
-            RimBottom: Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF))
-        // Cool grey glass: a brighter top (#8D96A3) falling to (#737C8A), at 55% alpha — slightly whiter
-        // than the smoky pass while keeping ~45% of the backdrop showing through.
-        : new(
-            Top: Color.FromArgb(DockLightAlpha, 0x8D, 0x96, 0xA3),
-            Bottom: Color.FromArgb(DockLightAlpha, 0x73, 0x7C, 0x8A),
-            Sheen: Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF),
-            Shade: Color.FromArgb(0x18, 0x00, 0x00, 0x00),
-            InnerRimTop: Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF),
-            InnerRimBottom: Color.FromArgb(0x0A, 0xFF, 0xFF, 0xFF),
-            RimTop: Color.FromArgb(0x6B, 0xFF, 0xFF, 0xFF),
-            RimBottom: Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
+    static Color Rgb(int r, int g, int b) => Color.FromRgb((byte)r, (byte)g, (byte)b);
 
-    /// <summary>Music island layers: same five-layer glass, thicker and darker (dark) / whiter (light).</summary>
-    internal static GlassFace IslandFace(bool dark) => dark
-        ? new(
-            Top: Color.FromArgb(IslandDarkAlpha, 0x17, 0x18, 0x1E),
-            Bottom: Color.FromArgb(IslandDarkAlpha, 0x07, 0x08, 0x0B),
-            Sheen: Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF),
-            Shade: Color.FromArgb(0x30, 0x00, 0x00, 0x00),
-            InnerRimTop: Color.FromArgb(0x4D, 0xFF, 0xFF, 0xFF),
-            InnerRimBottom: Color.FromArgb(0x0A, 0xFF, 0xFF, 0xFF),
-            RimTop: Color.FromArgb(0x6B, 0xFF, 0xFF, 0xFF),
-            RimBottom: Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF))
-        : new(
-            Top: Color.FromArgb(IslandLightAlpha, 0xD7, 0xDC, 0xE5),
-            Bottom: Color.FromArgb(IslandLightAlpha, 0xBF, 0xC6, 0xD1),
-            Sheen: Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF),
-            Shade: Color.FromArgb(0x18, 0x00, 0x00, 0x00),
-            InnerRimTop: Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF),
-            InnerRimBottom: Color.FromArgb(0x0A, 0xFF, 0xFF, 0xFF),
-            RimTop: Color.FromArgb(0x62, 0xFF, 0xFF, 0xFF),
-            RimBottom: Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
+    static Color WithAlpha(Color c, byte alpha) => Color.FromArgb(alpha, c.R, c.G, c.B);
+
+    // Body colours (opaque; the alpha comes from BodyAlpha per tint level).
+    static Color DockMid(bool dark) => dark ? Rgb(0x12, 0x13, 0x1A) : Rgb(0x82, 0x8B, 0x98);
+    static Color IslandMid(bool dark) => dark ? Rgb(0x0D, 0x0E, 0x12) : Rgb(0xF5, 0xF7, 0xFA);
+
+    /// <summary>Dock plate layers at tint level 0.</summary>
+    internal static GlassFace DockFace(bool dark) => Face(dark, island: false, tint: 0);
+
+    /// <summary>Music island layers at tint level 0.</summary>
+    internal static GlassFace IslandFace(bool dark) => Face(dark, island: true, tint: 0);
+
+    /// <summary>
+    /// One glass face at an adaptive tint level: the body gradient takes the level's alpha, the sheen and
+    /// shade are fixed per theme.
+    /// </summary>
+    internal static GlassFace Face(bool dark, bool island, int tint)
+    {
+        byte alpha = BodyAlpha(dark, island, tint);
+        if (island)
+        {
+            // Dark: Dynamic Island black, top catching a little light (#17181E), bottom sunk (#07080B).
+            // Light: near-white capsule, brighter top (#FAFBFD) falling to (#E7EAF0).
+            return dark
+                ? new(
+                    Top: Color.FromArgb(alpha, 0x17, 0x18, 0x1E),
+                    Bottom: Color.FromArgb(alpha, 0x07, 0x08, 0x0B),
+                    Sheen: Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF),
+                    Shade: Color.FromArgb(0x30, 0x00, 0x00, 0x00))
+                : new(
+                    Top: Color.FromArgb(alpha, 0xFA, 0xFB, 0xFD),
+                    Bottom: Color.FromArgb(alpha, 0xE7, 0xEA, 0xF0),
+                    Sheen: Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF),
+                    Shade: Color.FromArgb(0x18, 0x00, 0x00, 0x00));
+        }
+        // Dark Dock: near-black glass in the island's family: top catches a little light (#181A21), bottom
+        // sinks (#0B0C10); sheen kept close to the island's so the two feel unified.
+        // Light Dock: cool grey glass, a brighter top (#8D96A3) falling to (#737C8A).
+        return dark
+            ? new(
+                Top: Color.FromArgb(alpha, 0x18, 0x1A, 0x21),
+                Bottom: Color.FromArgb(alpha, 0x0B, 0x0C, 0x10),
+                Sheen: Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF),
+                Shade: Color.FromArgb(0x1C, 0x00, 0x00, 0x00))
+            : new(
+                Top: Color.FromArgb(alpha, 0x8D, 0x96, 0xA3),
+                Bottom: Color.FromArgb(alpha, 0x73, 0x7C, 0x8A),
+                Sheen: Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF),
+                Shade: Color.FromArgb(0x18, 0x00, 0x00, 0x00));
+    }
 
     public static Color Shadow(bool dark, int layer)
     {
@@ -143,19 +188,25 @@ internal static class GlassStyle
         return Color.FromArgb((byte)Math.Clamp(alpha, 0, 255), 0, 0, 0);
     }
 
-    static readonly GlassBrushSet DockDarkSet = new(DockFace(true), DockSurface(true));
-    static readonly GlassBrushSet DockLightSet = new(DockFace(false), DockSurface(false));
-    static readonly GlassBrushSet IslandDarkSet = new(IslandFace(true), IslandSurface(true));
-    static readonly GlassBrushSet IslandLightSet = new(IslandFace(false), IslandSurface(false));
+    static readonly GlassBrushSet?[] DockDarkSets = new GlassBrushSet?[TintSteps + 1];
+    static readonly GlassBrushSet?[] DockLightSets = new GlassBrushSet?[TintSteps + 1];
+    static readonly GlassBrushSet?[] IslandDarkSets = new GlassBrushSet?[TintSteps + 1];
+    static readonly GlassBrushSet?[] IslandLightSets = new GlassBrushSet?[TintSteps + 1];
 
-    /// <summary>Draw one glass surface (body gradient, sheen, bottom shade, inner bevel, outer rim) in the given plate rectangle.</summary>
-    public static void PaintGlass(DrawingContext dc, Rect plate, double radius, bool dark, bool island, bool rim = true)
+    static GlassBrushSet Set(bool dark, bool island, int tint)
     {
-        var set = island
-            ? (dark ? IslandDarkSet : IslandLightSet)
-            : (dark ? DockDarkSet : DockLightSet);
-        set.Paint(dc, plate, radius, rim);
+        var sets = island ? (dark ? IslandDarkSets : IslandLightSets) : (dark ? DockDarkSets : DockLightSets);
+        int level = Math.Clamp(tint, 0, TintSteps);
+        return sets[level] ??= new GlassBrushSet(Face(dark, island, level),
+            island ? IslandSurface(dark, level) : DockSurface(dark, level), dark);
     }
+
+    /// <summary>
+    /// Draw one glass surface (body gradient, sheen, bottom shade, inner bevel, outer rim) in the given
+    /// plate rectangle; <paramref name="tint"/> is the adaptive level (see <see cref="TintLevel"/>).
+    /// </summary>
+    public static void PaintGlass(DrawingContext dc, Rect plate, double radius, bool dark, bool island, bool rim = true, int tint = 0) =>
+        Set(dark, island, tint).Paint(dc, plate, radius, rim);
 
     static Brush Frozen(Brush brush) { brush.Freeze(); return brush; }
 
@@ -180,18 +231,15 @@ internal static class GlassStyle
     sealed class GlassBrushSet
     {
         readonly Brush _body, _sheen, _shade;
-        readonly Pen _innerRim, _outerRim;
+        readonly bool _dark;
 
-        public GlassBrushSet(GlassFace face, Color baseMid)
+        public GlassBrushSet(GlassFace face, Color baseMid, bool dark)
         {
+            _dark = dark;
             var stops = new GradientStopCollection { new(face.Top, 0), new(baseMid, 0.5), new(face.Bottom, 1) };
             _body = Frozen(new LinearGradientBrush(stops, new Point(0, 0), new Point(0, 1)));
             _sheen = FadeOut(face.Sheen, 0.46);
             _shade = FadeIn(face.Shade, 0.52);
-            _innerRim = new Pen(Vertical(face.InnerRimTop, face.InnerRimBottom), 1) { LineJoin = PenLineJoin.Round };
-            _innerRim.Freeze();
-            _outerRim = new Pen(Vertical(face.RimTop, face.RimBottom), 1) { LineJoin = PenLineJoin.Round };
-            _outerRim.Freeze();
         }
 
         public void Paint(DrawingContext dc, Rect plate, double radius, bool rim)
@@ -202,13 +250,15 @@ internal static class GlassStyle
             dc.DrawGeometry(_shade, null, body);
             if (!rim) return;
 
-            var innerRect = new Rect(plate.X + InnerRimInset, plate.Y + InnerRimInset,
-                Math.Max(0, plate.Width - InnerRimInset * 2), Math.Max(0, plate.Height - InnerRimInset * 2));
-            dc.DrawGeometry(null, _innerRim, Squircle.Create(innerRect, Math.Max(0, radius - InnerRimInset)));
-
-            var rimRect = new Rect(plate.X + RimInset, plate.Y + RimInset,
-                Math.Max(0, plate.Width - RimInset * 2), Math.Max(0, plate.Height - RimInset * 2));
-            dc.DrawGeometry(null, _outerRim, Squircle.Create(rimRect, Math.Max(0, radius - RimInset)));
+            // 描边和图标同一套算法（Core/RimStroke 的环形标尺 + 按宽高比归一化的角度），但玻璃只用一圈细的
+            // 半透明白 key line（左上最亮 → 左下隐没），比图标细，也没有内沿倒角带。
+            double side = Math.Min(plate.Width, plate.Height);
+            double rimWidth = Math.Max(GlassRimMin, side * GlassRimRatio);
+            double half = rimWidth / 2;
+            var rimRect = new Rect(plate.X + half, plate.Y + half,
+                Math.Max(0, plate.Width - rimWidth), Math.Max(0, plate.Height - rimWidth));
+            RimStroke.StrokeGradientRing(dc, Squircle.Create(rimRect, Math.Max(0, radius - half)), rimRect, rimWidth,
+                angle => RimInk(_dark, angle), tolerance: 0.15, maxStep: 3.0);
         }
     }
 }

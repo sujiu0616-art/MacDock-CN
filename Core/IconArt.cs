@@ -93,46 +93,8 @@ internal static class IconArt
     // 描边逻辑按 Apple Liquid Glass 图标的路子：边缘是玻璃高光 + 底板自身的明暗，不是给每个图标
     // 另画一圈跟主题反色的“贴纸线”。同一套实测标尺（左上最亮、左下最暗）归一化到 0..1 后：
     //   白底/浅色板（同 Apple Music 白图标的实测）：外沿是一圈中性灰细线 + 内沿白倒角；
-    //       浅色 208–237，深色换亮一档 224–250；
-    //   深色/彩色/fill 板：外沿是一圈半透明白色玻璃高光（像光擦过玻璃边，左上最亮、左下最弱），
-    //       浅色模式弱一些（alpha 4%–23%），深色模式强一些（alpha 14%–32%，从深色 Dock 上浮起来）；
-    //       不叠黑色暗影线（浅色下给彩色图标描黑边像贴纸，用户 2026-12-18 指出“描边逻辑不对”）。
-    const byte LightKeyRimLo = 0x08;   // 3% white at the darkest (bottom-left)
-    const byte LightKeyRimHi = 0x33;   // 20% white at the brightest (top-left)
-    const byte DarkKeyRimLo = 0x22;    // 13% white at the darkest
-    const byte DarkKeyRimHi = 0x4D;    // 30% white at the brightest
-    const byte DarkWhiteRimLo = 0xE0;  // 224 at the darkest
-    const byte DarkWhiteRimHi = 0xFA;  // 250 at the brightest
-
-    // 白色玻璃板的边缘处理。实测 Apple Music 官方 1024px 图标：外沿是一圈极细的
-    // 中性灰描边；描边内侧还有一圈提亮的内沿高光（底部从 #ECECEC 回升到 #F5F5F5 左右）。
-    // 只有底色渐变、没有这两层时，白板落到浅色透明白玻璃上会融成一片。
-    //
-    // 描边本身不是一色到底，也不是简单的上浅下深：它沿 squircle 周长连续渐变（环形/圆锥渐变）。
-    // 以屏幕坐标角度取样（0°=右，90°=下，180°=左，270°=上，顺时针增大）：
-    //   左上圆角最亮约 #EC (236)；顶部向右渐暗到 #E4 (228)；右上圆角继续压到 #DD (221)；
-    //   右边中段 #DE～#DF (222～224)；右下圆角回到 #DF (223) 再到底部右端 #DC (220)；
-    //   底部向左一路压暗，左下圆角中央最深约 #D0 (208)，再沿左边回升 #D8→#E7 (216→231)。
-    // 下面每条是（角度°, 最终灰度 0–255），取自官方图的描边实测，中间线性插值。
-    static readonly (double Angle, double Shade)[] WhiteRimInk =
-    {
-        (0, 222.3), (10, 222.8), (17.4, 223), (28, 224), (40, 223.6), (52, 223), (62, 222.3),
-        (72.6, 220.2), (82.8, 217.3), (90, 216), (98.8, 213.2), (107.3, 211),
-        (116, 208), (122, 207.6), (130, 208), (140, 209.2), (152, 212.5), (156, 215.5), (160, 219.2),
-        (162.6, 221), (170, 223.5), (178, 226), (186, 228.3), (197.3, 231),
-        (205, 234), (212, 235.8), (220, 236.4), (225, 236.7), (232, 236.2), (242, 235.4), (252.7, 235),
-        (256, 233.7), (262, 232.7), (270, 232.2), (275, 230.3), (287.4, 228),
-        (295, 226.3), (305, 224.8), (315, 224.3), (325, 223.8), (332, 222.2), (342.7, 221), (350, 221.5),
-        (360, 222.3),
-    };
-    /// <summary>实测标尺的两端：白板描边直接用它，key line 把它归一化后映射到自己的区间。</summary>
-    static readonly double WhiteRimLo = WhiteRimInk.Min(s => s.Shade);
-    static readonly double WhiteRimHi = WhiteRimInk.Max(s => s.Shade);
-    const byte WhiteBevelAlpha = 0x80;
-    // 描边再收细一档（用户 2026-12-18 连续两次“描边再细一点”）：128px 画布约 1px 发丝线（原 1.8px），
-    // 内沿倒角同步收窄到 ~1.3px；小尺寸最小宽度也压到 0.85px / 0.75px。
-    const double WhiteRimRatio = 0.008;
-    const double WhiteBevelRatio = 0.010;
+    //   深色/彩色/fill 板：外沿是一圈半透明白色玻璃高光（像光擦过玻璃边），不叠黑色暗影线。
+    // 标尺、线宽比例与环形渐变画法都在 Core/RimStroke 里，玻璃板/灵动岛的描边也共用它（2026-12-19 统一）。
 
     /// <summary>无畏契约图标自带的深黑底（实测 #0F1923）。底板用它，切掉红框后看不出接缝。</summary>
     static readonly Color ValorantBlack = Color.FromRgb(0x0F, 0x19, 0x23);
@@ -401,123 +363,36 @@ internal static class IconArt
     static void DrawKeyLine(DrawingContext dc, Rect plate, bool dark)
     {
         double side = Math.Min(plate.Width, plate.Height);
-        double rim = Math.Max(0.85, side * WhiteRimRatio);
+        double rim = RimStroke.RimWidth(side);
         double half = rim / 2;
         var rimRect = new Rect(plate.X + half, plate.Y + half,
             Math.Max(0, plate.Width - rim), Math.Max(0, plate.Height - rim));
-        StrokeGradientRim(dc, IconShape(rimRect, Math.Max(0, side - rim)), rimRect, rim, angle => KeyLineInk(angle, dark));
+        RimStroke.StrokeGradientRim(dc, IconShape(rimRect, Math.Max(0, side - rim)), rimRect, rim, angle => RimStroke.KeyLineInk(angle, dark));
     }
 
     /// <summary>
     /// 白色玻璃板的两层边缘：靠里一圈半透明白做内沿高光（顶部本来就是纯白，看不出来；
     /// 侧面和底部会把浅灰底提亮成 Apple Music 图标那种玻璃倒角），最外沿再压一圈
     /// 极细的环形渐变描边。线宽按画布边长走，128px 预览和 76px Dock 解码尺寸下都是约 1px 的成品观感。
-    /// 外描边浅色模式用实测的中性灰，深色模式换更亮的冷灰（见 <see cref="WhiteShade"/>）。
+    /// 外描边浅色模式用实测的中性灰，深色模式换更亮的冷灰（见 <see cref="RimStroke.WhiteShade"/>）。
     /// </summary>
     static void DrawWhitePlateRim(DrawingContext dc, Rect plate, bool dark)
     {
         double side = Math.Min(plate.Width, plate.Height);
-        double rim = Math.Max(0.85, side * WhiteRimRatio);
-        double bevel = Math.Max(0.75, side * WhiteBevelRatio);
+        double rim = RimStroke.RimWidth(side);
+        double bevel = RimStroke.BevelWidth(side);
 
         // 先画靠里的高光带，占据 [rim, rim + bevel]；再用外沿描边盖住 [0, rim]。
         double hi = rim + bevel / 2;
         var hiRect = new Rect(plate.X + hi, plate.Y + hi,
             Math.Max(0, plate.Width - hi * 2), Math.Max(0, plate.Height - hi * 2));
-        var bevelPen = new Pen(new SolidColorBrush(Color.FromArgb(WhiteBevelAlpha, 0xFF, 0xFF, 0xFF)), bevel);
+        var bevelPen = new Pen(new SolidColorBrush(Color.FromArgb(RimStroke.WhiteBevelAlpha, 0xFF, 0xFF, 0xFF)), bevel);
         dc.DrawGeometry(null, bevelPen, IconShape(hiRect, Math.Max(0, side - rim - bevel)));
 
         double half = rim / 2;
         var rimRect = new Rect(plate.X + half, plate.Y + half,
             Math.Max(0, plate.Width - rim), Math.Max(0, plate.Height - rim));
-        StrokeGradientRim(dc, IconShape(rimRect, Math.Max(0, side - rim)), rimRect, rim, angle => WhiteShade(angle, dark));
-    }
-
-    /// <summary>实测标尺归一化：0 = 左下最暗、1 = 左上最亮，环形单调。</summary>
-    static double RimNorm(double angle) =>
-        Math.Clamp((RimShade(angle) - WhiteRimLo) / (WhiteRimHi - WhiteRimLo), 0, 1);
-
-    /// <summary>白板描边的取色：浅色模式用实测的中性灰（208–237），深色模式换更亮的冷灰（224–250）。</summary>
-    static Color WhiteShade(double angle, bool dark)
-    {
-        double t = RimNorm(angle);
-        byte gray = dark
-            ? (byte)Math.Round(DarkWhiteRimLo + (DarkWhiteRimHi - DarkWhiteRimLo) * t)
-            : (byte)Math.Round(WhiteRimLo + (WhiteRimHi - WhiteRimLo) * t);
-        return Color.FromRgb(gray, gray, gray);
-    }
-
-    /// <summary>
-    /// key line 的取色：浅色 / 深色都是半透明白色玻璃高光，只是深色模式更亮（alpha 14%–32% vs
-    /// 4%–23%）；沿周长同一套“左上最亮、左下最暗”的标尺，不再用黑色暗影线。
-    /// </summary>
-    static Color KeyLineInk(double angle, bool dark)
-    {
-        double t = RimNorm(angle);
-        byte alpha = dark
-            ? (byte)Math.Round(DarkKeyRimLo + (DarkKeyRimHi - DarkKeyRimLo) * t)
-            : (byte)Math.Round(LightKeyRimLo + (LightKeyRimHi - LightKeyRimLo) * t);
-        return Color.FromArgb(alpha, 0xFF, 0xFF, 0xFF);
-    }
-
-    /// <summary>
-    /// WPF 没有现成的圆锥渐变画笔，所以把 squircle 外沿压成折线，每小段取中点角度查
-    /// <see cref="WhiteRimInk"/>，用实色圆头线段接起来。不透明色相邻段圆头重叠不会叠出接缝；
-    /// 半透明 key line 的重叠只会略深一点点，分段很密看不出来。分段足够密（公差 0.05px），
-    /// 看起来就是一条连续的渐变细线。<paramref name="ink"/> 决定每个角度用什么颜色（白板 / key line、深 / 浅各一套）。
-    /// </summary>
-    static void StrokeGradientRim(DrawingContext dc, Geometry shape, Rect bounds, double thickness, Func<double, Color> ink)
-    {
-        var path = shape.GetFlattenedPathGeometry(0.05, ToleranceType.Absolute);
-        double cx = bounds.X + bounds.Width / 2, cy = bounds.Y + bounds.Height / 2;
-        foreach (var figure in path.Figures)
-        {
-            var points = new List<Point> { figure.StartPoint };
-            foreach (var segment in figure.Segments)
-            {
-                if (segment is PolyLineSegment poly) points.AddRange(poly.Points);
-                else if (segment is LineSegment line) points.Add(line.Point);
-            }
-            if (figure.IsClosed) points.Add(figure.StartPoint);
-
-            // 直边在压平后的折线里只是一条长线段，不能整条只取中点色 —— 那样描边会变成
-            // 四段纯色、只有圆角在渐变。按约半个线宽再细分，直边与圆角都沿周长连续插值。
-            double maxStep = Math.Max(0.75, thickness / 2);
-            for (int i = 0; i + 1 < points.Count; i++)
-            {
-                Point a = points[i], b = points[i + 1];
-                if (a == b) continue;
-                int steps = Math.Max(1, (int)Math.Ceiling((b - a).Length / maxStep));
-                for (int k = 0; k < steps; k++)
-                {
-                    Point p = a + (b - a) * ((double)k / steps);
-                    Point q = a + (b - a) * ((double)(k + 1) / steps);
-                    double angle = Math.Atan2((p.Y + q.Y) / 2 - cy, (p.X + q.X) / 2 - cx) * 180 / Math.PI;
-                    if (angle < 0) angle += 360;
-                    var pen = new Pen(new SolidColorBrush(ink(angle)), thickness)
-                    {
-                        StartLineCap = PenLineCap.Round,
-                        EndLineCap = PenLineCap.Round,
-                        LineJoin = PenLineJoin.Round,
-                    };
-                    dc.DrawLine(pen, p, q);
-                }
-            }
-        }
-    }
-
-    /// <summary>沿周长角度在实测标尺上线性插值；0° 与 360° 同色，首尾相接。</summary>
-    static double RimShade(double angle)
-    {
-        if (angle <= WhiteRimInk[0].Angle) return WhiteRimInk[0].Shade;
-        for (int i = 1; i < WhiteRimInk.Length; i++)
-        {
-            var (a1, s1) = WhiteRimInk[i];
-            if (angle > a1) continue;
-            var (a0, s0) = WhiteRimInk[i - 1];
-            return s0 + (s1 - s0) * (angle - a0) / (a1 - a0);
-        }
-        return WhiteRimInk[^1].Shade;
+        RimStroke.StrokeGradientRim(dc, IconShape(rimRect, Math.Max(0, side - rim)), rimRect, rim, angle => RimStroke.WhiteShade(angle, dark));
     }
 
     /// <summary>把图标中间那块裁出来（四边各切 <paramref name="trim"/>），用来去掉自带的描边。</summary>

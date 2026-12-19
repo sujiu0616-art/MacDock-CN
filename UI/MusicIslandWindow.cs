@@ -18,6 +18,10 @@ namespace MacDock.UI;
 /// Dock's BackdropWindow: tint, continuous-corner squircle, rim, three shadow bands) and the content.
 /// Keeping them in one render tree avoids two topmost layered windows drifting apart by a frame.
 ///
+/// 玻璃底下不再有单独的模糊底座了（2026-12-19 用户定案：只保留液态玻璃这一层，动态也用它）：
+/// <see cref="GlassMaterial"/> 按帧交出胶囊底下那一块的轻模糊 + 边缘折射副本，<see cref="GlassPlateVisual"/> 把它画在墨水底下。
+/// 胶囊滑动/展开/让位只改本窗口的几何（窗口位置 + 胶囊局部矩形），副本每次按新矩形重画，永远和内容同一个窗口同一帧。
+///
 /// Motion is a physical, interruptible spring on width/height/radius (same approach as Apple fluid
 /// interfaces): hovering away mid-expand keeps velocity and settles back without a seam. Content views
 /// have fixed size and are revealed by a squircle Clip while opacity crosses over from compact to
@@ -43,6 +47,16 @@ internal sealed class MusicIslandWindow : Window
 
     readonly SmtcMediaService _media;
     readonly MediaTimelineHold _timelineHold = new();
+    // 截取区域比胶囊每边多留的宽度（物理像素）：盖住展开（宽 +114px、向下 +72px）和让位下移的余量，中间不用换区域重截。
+    const int GlassMarginPx = 136;
+    /// <summary>墨水层的自适应档位（底座越亮越厚/越薄），由 <see cref="GlassMaterial"/> 驱动、逐档淡入。</summary>
+    readonly TintFader _tint;
+    /// <summary>胶囊底下那一块轻模糊 + 边缘折射的液态副本（唯一的玻璃层）；胶囊收出屏幕时停。</summary>
+    readonly GlassMaterial _material;
+    double _currentRadius = CompactRadius;
+    // 窗口左上角在屏幕上的物理像素（UpdatePlacement 记下）：胶囊的 DIP 几何换算成屏幕像素要用。
+    int _windowLeft, _windowTop;
+    bool _windowPlaced;
 
     // Fixed geometry stage; only the plate rectangle/radius changes during a spring animation.
     readonly Canvas _stage;
@@ -139,6 +153,9 @@ internal sealed class MusicIslandWindow : Window
         SnapsToDevicePixels = true;
 
         _glass = new GlassPlateVisual { Width = StageWidth, Height = StageHeight, IsHitTestVisible = false };
+        _tint = new TintFader(level => _glass.SetTint(level));
+        _material = new GlassMaterial("Island glass",
+            (r, g, b) => _tint.MoveTo(GlassStyle.TintLevel(GlassStyle.BackdropLuma(r, g, b))), OnMaterialChanged, GlassMarginPx);
         _hitArea = new ShapeRectangle { Fill = Frozen(Color.FromArgb(2, 0, 0, 0)) };
         _contentLayer = new Canvas { Width = StageWidth, Height = StageHeight, RenderTransform = _contentShift };
         _stage = new Canvas { Width = StageWidth, Height = StageHeight, ClipToBounds = false };
@@ -338,10 +355,45 @@ internal sealed class MusicIslandWindow : Window
         _progressHit.MouseLeftButtonUp += OnProgressUp;
         _progressHit.LostMouseCapture += (_, _) => { if (_seeking) { _seeking = false; UpdateProgress(DateTimeOffset.UtcNow); } };
         _progressTrack.SizeChanged += (_, _) => { if (_shown) UpdateProgress(DateTimeOffset.UtcNow); };
-        Closed += (_, _) => { StopTimers(); StopAnimating(); };
+        Closed += (_, _) => { StopTimers(); StopAnimating(); _material.Deactivate(); };
         ApplyTheme();
         ApplyFrame();
     }
+
+    /// <summary>液态副本跟着胶囊走：每帧把胶囊此刻的屏幕矩形交给它重画（胶囊滑动/展开/让位都只改这个矩形）。</summary>
+    void UpdateGlass()
+    {
+        if (!_shown || _display.Scale <= 0 || !_windowPlaced) return;
+        _material.SetShape(PlatePx(), (int)Math.Round(_currentRadius * _display.Scale));
+        _material.Activate();
+    }
+
+    /// <summary>胶囊此刻在屏幕上的矩形（物理像素），按 WPF 自己的 DIP → 像素映射算：液态副本要和墨水逐像素对齐。</summary>
+    RECT PlatePx()
+    {
+        double scale = _display.Scale > 0 ? _display.Scale : 1;
+        return new RECT(
+            _windowLeft + (int)Math.Round(_currentPlate.Left * scale), _windowTop + (int)Math.Round(_currentPlate.Top * scale),
+            _windowLeft + (int)Math.Round(_currentPlate.Right * scale), _windowTop + (int)Math.Round(_currentPlate.Bottom * scale));
+    }
+
+    /// <summary>液态玻璃的副本换了/透明度变了：交给墨水层重画。位图的矩形是屏幕像素，换算到窗口里的 DIU。</summary>
+    void OnMaterialChanged()
+    {
+        if (_material.Bitmap is not { } bitmap) { _glass.SetMaterial(null, Rect.Empty, 0); return; }
+        double scale = _display.Scale > 0 ? _display.Scale : 1;
+        var px = _material.BitmapRect;
+        _glass.SetMaterial(bitmap, new Rect((px.Left - _windowLeft) / scale, (px.Top - _windowTop) / scale, px.Width / scale, px.Height / scale),
+            _material.Opacity);
+    }
+
+    /// <summary>有窗口切到前台 / 开关 / 最小化 / 被拖动：岛在屏幕上时让液态副本马上开始跟着截。</summary>
+    void OnBackdropChanged()
+    {
+        if (_shown) GlassMaterial.RefreshAll();
+    }
+
+    void OnBackdropMoved() => OnBackdropChanged();
 
     static Brush Frozen(Color color) { var b = new SolidColorBrush(color); b.Freeze(); return b; }
 
@@ -524,6 +576,7 @@ internal sealed class MusicIslandWindow : Window
         _expanded = false;
         _progressTick.Stop();
         StopAnimating();
+        _material.Deactivate();
         Hide();
     }
 
@@ -546,6 +599,7 @@ internal sealed class MusicIslandWindow : Window
         var localPlate = new Rect((StageWidth - w) / 2, TopMargin, w, h);
         var plate = new Rect(localPlate.X, TopMargin - exitOffset, w, h);
         _currentPlate = plate;
+        _currentRadius = r;
         _glass.SetPlate(plate, r, _shadowEdge);
         _contentLayer.Clip = Squircle.Create(localPlate, r);
         _contentShift.Y = -exitOffset;
@@ -590,7 +644,11 @@ internal sealed class MusicIslandWindow : Window
         _morphBarsScale.ScaleX = _morphBarsScale.ScaleY = barsScale;
         _morphBars.Opacity = 1;
 
+        // 先挪窗口、再摆玻璃：胶囊的屏幕矩形是按窗口此刻的位置算的，顺序反了副本会慢一帧。
         UpdatePlacement();
+        UpdateGlass();
+        // 这一帧胶囊、阴影可能有挪动：玻璃背后的探测下一次只对基线（板外面那一圈也有我们自己的像素）。
+        GlassMaterial.NoteOwnChange();
     }
 
     public void Update(MediaTrack? track, BitmapSource? art, bool allowShow, Display display, double topOffsetDiu, DockEdge shadowEdge)
@@ -735,6 +793,7 @@ internal sealed class MusicIslandWindow : Window
                 ApplyFrame();
                 Show();
                 UpdatePlacement(force: true);
+                UpdateGlass();
                 _cursorOutsideSince = 0;
                 _pointerWatch.Start();
             }
@@ -868,11 +927,12 @@ internal sealed class MusicIslandWindow : Window
     /// <summary>True while the pill is actually on screen (not merely constructed).</summary>
     public bool IsShown => _shown && IsVisible;
 
-    /// <summary>Puts this tool window back at the head of the topmost band without activating or moving it.</summary>
+    /// <summary>Puts the pill back at the head of the topmost band without activating or moving it.</summary>
     public void EnsureTopmost()
     {
         if (_hwnd == IntPtr.Zero || !IsShown) return;
-        SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
     }
 
     /// <summary>
@@ -1041,7 +1101,15 @@ internal sealed class MusicIslandWindow : Window
         string key = width + "x" + height + "@" + left + "," + top;
         if (!force && key == _placementKey) return;
         _placementKey = key;
-        SetWindowPos(_hwnd, HWND_TOPMOST, left, top, width, height, SWP_NOACTIVATE);
+        _windowLeft = left;
+        _windowTop = top;
+        _windowPlaced = true;
+        // 让位时每帧都要挪窗：平时不带 z 序改动，只在真丢了置顶时把自己提回去。
+        bool lost = LostTopmost;
+        SetWindowPos(_hwnd, IntPtr.Zero, left, top, width, height,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER);
+        if (lost)
+            SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -1049,6 +1117,9 @@ internal sealed class MusicIslandWindow : Window
         base.OnSourceInitialized(e);
         _hwnd = new WindowInteropHelper(this).Handle;
         MakeToolWindow(_hwnd);
+        BackdropWatch.Start();
+        BackdropWatch.Changed += OnBackdropChanged;
+        BackdropWatch.Moved += OnBackdropMoved;
         UpdatePlacement(force: true);
     }
 
@@ -1057,7 +1128,8 @@ internal sealed class MusicIslandWindow : Window
         _hoverIn.Stop(); _hoverOut.Stop(); _linger.Stop(); _layoutDeadline.Stop(); _progressTick.Stop(); _pointerWatch.Stop();
     }
 
-    /// <summary>Draws the island's glass in the island's own render tree: the shared five-layer glass recipe (body gradient, sheen, shade, inner bevel, outer rim) with the island's own face colours.</summary>
+    /// <summary>Draws the island's glass in the island's own render tree: the still liquid-glass copy (once the backdrop is still),
+    /// the shared five-layer glass recipe (body gradient, sheen, shade, inner bevel, outer rim) with the island's own face colours.</summary>
     sealed class GlassPlateVisual : FrameworkElement
     {
         Rect _plate;
@@ -1065,7 +1137,26 @@ internal sealed class MusicIslandWindow : Window
         DockEdge _edge = DockEdge.Top;
         bool _themeSet;
         bool _dark;
+        int _tint;
+        // 背后静止后盖在系统模糊上的液态玻璃副本（见 GlassMaterial）；透明度为 0 时什么都不画。
+        WriteableBitmap? _material;
+        Rect _materialRect;
+        double _materialOpacity;
         Pen[] _shadows = [new Pen(Brushes.Black, 1), new Pen(Brushes.Black, 1), new Pen(Brushes.Black, 1)];
+
+        public GlassPlateVisual()
+        {
+            // 副本是按设备像素一比一画的，对齐着落位：别让位图缩放再把它重采样一遍。
+            RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
+        }
+
+        public void SetMaterial(WriteableBitmap? bitmap, Rect rect, double opacity)
+        {
+            _material = bitmap;
+            _materialRect = rect;
+            _materialOpacity = opacity;
+            InvalidateVisual();
+        }
 
         public void SetTheme(bool dark)
         {
@@ -1079,6 +1170,14 @@ internal sealed class MusicIslandWindow : Window
             }
             _shadows = shadows;
             _themeSet = true;
+            InvalidateVisual();
+        }
+
+        /// <summary>墨水层的自适应档位（<see cref="GlassStyle.TintLevel"/>）：底座越亮，深色墨水越厚 / 浅色墨水越薄。</summary>
+        public void SetTint(int tint)
+        {
+            if (tint == _tint) return;
+            _tint = tint;
             InvalidateVisual();
         }
 
@@ -1109,7 +1208,17 @@ internal sealed class MusicIslandWindow : Window
                 dc.DrawGeometry(null, _shadows[i], Squircle.Create(rect, Math.Max(0, _radius + grow - half)));
             }
 
-            GlassStyle.PaintGlass(dc, _plate, _radius, _dark, island: true);
+            if (_material is { } material && _materialOpacity > 0 && _materialRect.Width > 0 && _materialRect.Height > 0)
+            {
+                // 轮廓用同一条 squircle：副本自己的轮廓是圆弧，只在角部差亚像素，裁掉就严丝合缝。
+                dc.PushClip(Squircle.Create(_plate, _radius));
+                dc.PushOpacity(_materialOpacity);
+                dc.DrawImage(material, _materialRect);
+                dc.Pop();
+                dc.Pop();
+            }
+
+            GlassStyle.PaintGlass(dc, _plate, _radius, _dark, island: true, tint: _tint);
         }
     }
 

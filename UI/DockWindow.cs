@@ -499,6 +499,10 @@ internal sealed class DockWindow : Window
         _tracker.Changed += SyncWindows;
         _tracker.Activated += OnWindowActivated;
         _tracker.AttentionRequested += OnAttentionRequested;
+        // 玻璃背后的东西变了就重读一次底座亮度（墨水层自适应）。
+        BackdropWatch.Start();
+        BackdropWatch.Changed += OnBackdropChanged;
+        BackdropWatch.Moved += OnBackdropMoved;
         SyncWindows();
         RefreshForegroundGame(); // 启动时前台可能就是一个窗口化的游戏
         // 通知身份与图标先备好（AUMID 注册 + ico→png），但启动这一刻不弹：把当前状态记成"已通知过"。
@@ -1376,6 +1380,8 @@ internal sealed class DockWindow : Window
         UpdatePlate(slide);
         UpdateHitZone();
         UpdateLabel(iconBase);
+        // 这一帧图标、标签、阴影可能有挪动：玻璃背后的探测下一次只对基线（板外面那一圈也有我们自己的像素）。
+        GlassMaterial.NoteOwnChange();
     }
 
 
@@ -1405,16 +1411,31 @@ internal sealed class DockWindow : Window
         {
             _backdrop.SetPlate(default, 0, Edge, false, 0);
         }
-        if (visible && !_plateShown) EnsurePlateTopmost();
+        if (visible && !_plateShown)
+        {
+            EnsurePlateTopmost();
+            // 板出来了：液态副本马上截一张（也给出底座亮度）。
+            _backdrop.RefreshGlass();
+        }
         _plateShown = visible;
         _backdrop.SetVisible(visible);
     }
 
+    /// <summary>有窗口切到前台 / 开关 / 最小化 / 被拖动：板在屏幕上时让液态副本跟着走。</summary>
+    void OnBackdropChanged()
+    {
+        if (_plateShown) _backdrop.RefreshGlass();
+    }
+
+    /// <summary>有窗口被拖动 / 缩放，可能正从板背后经过：同上。</summary>
+    void OnBackdropMoved() => OnBackdropChanged();
+
     /// <summary>
-    /// 玻璃板窗口的置顶兜底。主窗口只重申它自己的 topmost，而背板是主窗口的 owner（见构造函数），
-    /// 主窗口回到置顶带时带不动它：一旦被外部的 HWND_NOTOPMOST 降成普通窗口（截图脚本干过），
-    /// 背板就落到激活的应用窗口后面 —— 图标还在、玻璃板整块不见；桌面上没窗口时它照样露出来，
-    /// 所以平时发现不了（2026-12-18 用户截图：图标四周像素和背后窗口完全一样）。
+    /// 玻璃两扇窗的置顶兜底。它们是一条 owner 链：背板（owner）→ 主窗口（见构造函数与
+    /// <see cref="BackdropWindow"/>）。主窗口只重申它自己的 topmost，带不动 owner；一旦被外部的
+    /// HWND_NOTOPMOST 降成普通窗口（截图脚本干过），背板就落到激活的应用窗口后面 —— 图标还在、玻璃板
+    /// 整块不见；桌面上没窗口时它照样露出来，所以平时发现不了（2026-12-18 用户截图：图标四周像素和
+    /// 背后窗口完全一样）。外部对链头做 HWND_NOTOPMOST 时整条链一起掉，所以两个都查、从链头开始补。
     /// 和主窗口一样只在真丢了置顶时才动手，不做任何"是否被盖住"的采样（那段的教训见 _fullscreenCheck 处注释）。
     /// </summary>
     void EnsurePlateTopmost()
@@ -1424,10 +1445,10 @@ internal sealed class DockWindow : Window
         IntPtr plate = _backdrop?.Handle ?? IntPtr.Zero;
         bool plateLost = plate != IntPtr.Zero && ((long)GetWindowLongPtr(plate, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
         if (!mainLost && !plateLost) return;
-        // 外部对 owner 背板做 HWND_NOTOPMOST 时 Windows 会把被拥有的主窗口一起带出置顶带，所以两个都查、都补。
-        if (plateLost) SetWindowPos(plate, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        if (plateLost) SetWindowPos(plate, HWND_TOPMOST, 0, 0, 0, 0, flags);
         // owner 被提到置顶带最前面，主窗口（它的被拥有窗口）要回到它上面
-        SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
         Log.Info(plateLost ? "Backdrop: topmost restored" : "Dock: topmost restored");
     }
 

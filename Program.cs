@@ -67,6 +67,7 @@ internal sealed class App : Application
         // 自启的真相在设置里：开着就补 Run 键/登录任务，关着就把残留清掉（安装包会无条件写入）。
         AutoStart.Reconcile(config.Settings.StartWithWindows);
 
+        // 玻璃是压在图标下面的一扇分层窗口（液态副本 + 墨水层）：先显示背板，主窗口拿它当 owner 压在它上面。
         var backdrop = new BackdropWindow();
         backdrop.Show();
         _dock = new DockWindow(config, backdrop);
