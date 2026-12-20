@@ -225,7 +225,7 @@ internal static class LaunchpadModel
                 if (!StillInstalled(row.Shortcut)) continue;   // 卸载掉的程序不留
                 list.Add(new LaunchpadEntry(row.Name, row.Shortcut, row.Target));
             }
-            return list.Count > 0 ? LaunchpadPins.Merge(list) : null;
+            return list.Count > 0 ? LaunchpadPins.Merge(list, fast: true) : null;
         }
         catch (Exception ex)
         {
@@ -238,12 +238,24 @@ internal static class LaunchpadModel
     /// 缓存里的这条还在不在。这一层在 UI 线程上跑（先用缓存秒显），所以打包应用只按前缀放行、
     /// 不做 shell 查询 —— 真卸载了，后台那次重新扫描会把条目去掉。
     /// </summary>
-    static bool StillInstalled(string shortcut)
+    static bool StillInstalled(string shortcut) =>
+        shortcut.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+        || shortcut.StartsWith("::", StringComparison.Ordinal)
+        || System.IO.File.Exists(shortcut)
+        || System.IO.Directory.Exists(shortcut);
+
+    /// <summary>应用启动后在后台预热启动台用到的表/配置/快捷方式解析，第一次打开不用在 UI 线程现算。</summary>
+    public static void Prewarm()
     {
-        if (shortcut.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
-            || shortcut.StartsWith("::", StringComparison.Ordinal)) return TargetProbe.Exists(shortcut);
-        if (!System.IO.File.Exists(shortcut) && !System.IO.Directory.Exists(shortcut)) return false;
-        return TargetProbe.Exists(shortcut);
+        try
+        {
+            PinyinIndex.Warmup();
+            LoadCached();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Prewarming the Launchpad");
+        }
     }
 
     /// <summary>把扫描结果写回缓存（后台线程调用）。手动加入启动台的条目存在配置里，不写进缓存。</summary>

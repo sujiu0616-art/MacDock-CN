@@ -23,10 +23,13 @@ internal static class AppTargets
     {
         if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
         if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
-        var ia = AppIdentity.FromTarget(a);
-        var ib = AppIdentity.FromTarget(b);
-        if (ia.Matches(ib)) return true;
+        return SameCore(a!, AppIdentity.FromTarget(a!), b!, AppIdentity.FromTarget(b!));
+    }
 
+    /// <summary>同一套判据，但用调用方已经解析好的身份，避免批量去重时反复读快捷方式/文件时间。</summary>
+    internal static bool SameCore(string a, AppIdentity ia, string b, AppIdentity ib)
+    {
+        if (ia.Matches(ib)) return true;
         bool shellA = IsShell(a), shellB = IsShell(b);
         if (shellA && shellB) return false;
         if (shellA != shellB || Opaque(ia) != Opaque(ib))

@@ -26,7 +26,7 @@ internal static class LaunchpadPins
     /// 把配置里手动加入的启动台条目合并进扫描结果：按目标/应用身份跳过已经存在的；
     /// 目标已经不在磁盘上的条目忽略（应用被卸载后不再挂着一个打不开的格子）。
     /// </summary>
-    public static List<LaunchpadEntry> Merge(IReadOnlyList<LaunchpadEntry> entries, IReadOnlyList<DockItemConfig>? pinned = null)
+    public static List<LaunchpadEntry> Merge(IReadOnlyList<LaunchpadEntry> entries, IReadOnlyList<DockItemConfig>? pinned = null, bool fast = false)
     {
         pinned ??= DockConfig.LoadOrCreate().LaunchpadItems;
         if (pinned is null || pinned.Count == 0) return entries as List<LaunchpadEntry> ?? entries.ToList();
@@ -45,10 +45,10 @@ internal static class LaunchpadPins
                 continue;
             }
             var target = NormalizeStoredTarget(item.Target);
-            if (target.Length == 0 || !TargetPresent(target)) continue;
-            if (Find(result, target) is not null) continue;
+            if (target.Length == 0 || !TargetPresent(target, fast)) continue;
             var display = string.IsNullOrWhiteSpace(item.Name) ? PinnedEntries.DisplayName(target) : item.Name.Trim();
             if (display.Length == 0) continue;
+            if (Find(result, target, display, fast) is not null) continue;
             result.Add(CreateEntry(display, target, custom: true));
             added++;
         }
@@ -231,7 +231,39 @@ internal static class LaunchpadPins
     static string NormalizeStoredTarget(string? target) =>
         (target ?? "").Trim().Trim('"');
 
-    static bool TargetPresent(string target) => TargetProbe.Exists(target);
+    /// <summary>启动台首帧用的快速路径：只比路径/名字，不碰 shell COM；完整去重留给后台扫描。</summary>
+    static LaunchpadEntry? Find(IReadOnlyList<LaunchpadEntry> entries, string target, string display, bool fast)
+    {
+        if (!fast) return entries.FirstOrDefault(e => SameEntry(e, target));
+        string? full = FullPath(target);
+        string? name = AppTargets.NormalizeName(display);
+        foreach (var e in entries)
+        {
+            if (e.IsWebApp) continue;
+            if (string.Equals(e.Shortcut, target, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrWhiteSpace(e.Target) && string.Equals(e.Target, target, StringComparison.OrdinalIgnoreCase))) return e;
+            if (full is not null
+                && (string.Equals(FullPath(e.Shortcut), full, StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrWhiteSpace(e.Target) && string.Equals(FullPath(e.Target), full, StringComparison.OrdinalIgnoreCase)))) return e;
+            if (name is not null && string.Equals(AppTargets.NormalizeName(e.Name), name, StringComparison.OrdinalIgnoreCase)) return e;
+        }
+        return null;
+    }
+
+    static string? FullPath(string target)
+    {
+        try { return System.IO.Path.IsPathFullyQualified(target) ? System.IO.Path.GetFullPath(target) : null; }
+        catch (Exception) { return null; }
+    }
+
+    static bool TargetPresent(string target, bool fast = false)
+    {
+        if (!fast) return TargetProbe.Exists(target);
+        string text = target.Trim().Trim('"');
+        if (text.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("::", StringComparison.Ordinal)) return true;
+        return System.IO.File.Exists(text) || System.IO.Directory.Exists(text);
+    }
 
     static LaunchpadEntry CreateEntry(string name, string target, bool custom)
     {

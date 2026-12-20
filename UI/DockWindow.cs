@@ -648,6 +648,8 @@ internal sealed class DockWindow : Window
         _hideWatchdog.Tick += (_, _) => EnsureAnimating();
         _hideWatchdog.Start();
 
+        Task.Run(LaunchpadModel.Prewarm);
+
         if (_config.Settings.AutoCheckUpdates)
         {
             _updateCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };

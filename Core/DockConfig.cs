@@ -304,16 +304,30 @@ internal sealed class DockConfig
     bool DedupeAppOverrides()
     {
         if (AppOverrides.Count < 2) return false;
-        var kept = new List<AppOverride>();
+        // 每次 LoadOrCreate 都会跑一遍迁移：先一次性解析身份，再用 SameCore 两两比较。
+        // 以前逐对调用 AppTargets.Same，36 条覆盖要重复读几百次快捷方式，光加载配置就 130ms。
+        var ids = new List<AppIdentity>(AppOverrides.Count);
+        foreach (var item in AppOverrides) ids.Add(AppIdentity.FromTarget(item.Target));
+        var kept = new List<int>();
         for (int i = AppOverrides.Count - 1; i >= 0; i--)
         {
-            if (kept.Any(k => AppTargets.Same(k.Target, AppOverrides[i].Target))) continue;
-            kept.Add(AppOverrides[i]);
+            bool duplicate = false;
+            foreach (int k in kept)
+            {
+                if (AppTargets.SameCore(AppOverrides[k].Target, ids[k], AppOverrides[i].Target, ids[i]))
+                {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) kept.Add(i);
         }
         if (kept.Count == AppOverrides.Count) return false;
         kept.Reverse();
+        var unique = new List<AppOverride>(kept.Count);
+        foreach (int i in kept) unique.Add(AppOverrides[i]);
         AppOverrides.Clear();
-        AppOverrides.AddRange(kept);
+        AppOverrides.AddRange(unique);
         return true;
     }
 

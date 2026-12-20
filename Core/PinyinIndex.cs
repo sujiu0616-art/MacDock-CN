@@ -44,6 +44,9 @@ internal static class PinyinIndex
 
     static readonly Dictionary<char, char> Letters = Build();
 
+    /// <summary>提前把拼音表建好（后台线程调用），免得第一次打开启动台时在 UI 线程现算。</summary>
+    public static void Warmup() => _ = Letters;
+
     /// <summary>一个字的拼音首字母；表里没有的字返回 <c>'\0'</c>（生僻字、二级字库、非汉字）。</summary>
     public static char Initial(char c) =>
         Overrides.TryGetValue(c, out var overridden) ? overridden
@@ -90,15 +93,20 @@ internal static class PinyinIndex
             var gb = Encoding.GetEncoding(Gb2312);
 
             // 一级字库：高位 0xB0~0xD7，低位 0xA1~0xFE，按拼音排列。
-            var chars = new List<char>(3800);
+            // 整块解码一次：以前逐字 GetString 3755 次，第一次打开启动台会卡 1 秒多。
+            var bytes = new byte[((0xD7 - 0xB0 + 1) * 94) * 2];
+            int pos = 0;
             for (int high = 0xB0; high <= 0xD7; high++)
             {
                 for (int low = 0xA1; low <= 0xFE; low++)
                 {
-                    var text = gb.GetString([(byte)high, (byte)low]);
-                    if (text.Length == 1 && text[0] is >= '\u4E00' and <= '\u9FFF') chars.Add(text[0]);
+                    bytes[pos++] = (byte)high;
+                    bytes[pos++] = (byte)low;
                 }
             }
+            var chars = new List<char>(3800);
+            foreach (char c in gb.GetString(bytes))
+                if (c >= '一' && c <= '鿿') chars.Add(c);
 
             // 每组首字在字库里的位置就是这一组的起点。
             var starts = new List<(int At, char Letter)>();

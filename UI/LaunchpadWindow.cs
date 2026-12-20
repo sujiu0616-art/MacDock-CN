@@ -96,6 +96,7 @@ internal sealed class LaunchpadWindow : Window
     bool _shown;
     DateTime _openedAt;   // 点空白关闭的宽限期起点（见 backdrop 的点击处理）
     bool _closing;
+    readonly long _openStartTick = Environment.TickCount64;   // 构造/点击时刻，量启动台多久出来
 
     // 退场动画的兜底：动画 Completed 有可能不触发（窗口被遮挡、渲染时钟停了），
     // 那时 _closing 会永远为 true，之后再按 Esc 就被 "if (_closing) return" 挡住 —— 只能重启。
@@ -265,7 +266,6 @@ internal sealed class LaunchpadWindow : Window
             if (IsVisible) CloseNow();
         };
         DpiChanged += (_, _) => Dispatcher.BeginInvoke(Place);
-        Start();
     }
 
     /// <summary>打开启动台（Dock 以后的入口）：同时只许有一个。</summary>
@@ -284,12 +284,13 @@ internal sealed class LaunchpadWindow : Window
         }
         var window = new LaunchpadWindow();
         _open = window;
-        OpenChanged?.Invoke(true);
         window.Closed += (_, _) =>
         {
             if (ReferenceEquals(_open, window)) _open = null;
             OpenChanged?.Invoke(false);
         };
+        OpenChanged?.Invoke(true);
+        window.Start();
         return window;
     }
 
@@ -523,13 +524,15 @@ internal sealed class LaunchpadWindow : Window
             var rect = ScreenRect();
             // 抓屏必须在两个窗口显示之前：窗口一上屏，抓到的就是启动台自己的半透明黑底，
             // 每开一次就黑一层 —— 深色下看起来就是一块黑板（macOS 是模糊壁纸透出来）。
+            var capture = System.Diagnostics.Stopwatch.StartNew();
             try { _glass.SetBackdrop(ScreenFrost.Capture(rect, divisor: 4, blurRadius: 18)); }
             catch (Exception ex) { Log.Error(ex, "Preparing the launchpad backdrop"); }
+            capture.Stop();
             _glass.Show();
             _glass.SetBounds(rect);
             _glass.FadeIn(EntranceMs);
             Show();
-            Log.Info($"Launchpad: window shown at {Environment.TickCount64 - _startedAt}ms");
+            Log.Info($"Launchpad: window shown in {Environment.TickCount64 - _openStartTick}ms (backdrop {capture.ElapsedMilliseconds}ms, process {Environment.TickCount64 - _startedAt}ms)");
         }
         catch (Exception ex)
         {
