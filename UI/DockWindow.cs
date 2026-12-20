@@ -77,6 +77,7 @@ internal sealed class DockWindow : Window
     SmtcMediaService? _smtc;
     MusicIslandWindow? _musicIsland;
     bool _islandGateAllowed = true;
+    bool _islandOverlayOverlap;
     bool _onDesktop;
     bool _islandWasShown;
     // 岛所在屏的最大化/压在岛上的贴靠覆盖：立即进入、退出需短暂稳定（见 IslandScreenState.CoverageLatch）。
@@ -175,6 +176,13 @@ internal sealed class DockWindow : Window
     bool _systemUiOpen;
     /// <summary>上一帧的"桌面上没有应用窗口"状态：只在桌面→有窗口的那次转变上立即请求收起。</summary>
     bool _wasOnDesktop = true;
+    /// <summary>从 Dock 点启动时拿到的根进程 PID / 根 exe 名 / Job：用来沿进程树或 Job 判断这次启动的窗口出来没有
+    /// （提权/启动器/broker 可能把窗口开在别的进程里）。</summary>
+    HashSet<uint>? _launchRoots;
+    string? _launchExeName;
+    LaunchJob? _launchJob;
+    long _launchStartedAt;
+    IntPtr _launchForegroundAtClick;
     /// <summary>上次检查固定项目标是否还在的时间（卸载后隐藏残留图标，2 秒节流）。</summary>
     long _pinnedCheckAt;
     bool _gameInFront;      // 前台是配置里标成"游戏"的那个 exe（窗口化也算，见 RefreshForegroundGame）
@@ -297,6 +305,8 @@ internal sealed class DockWindow : Window
         // 任何一条路径（ABN 通知、让位、兜底显示…）想偷偷改状态，这里 120ms 内拉回一致。
         _fullscreenCheck.Tick += (_, _) => EnforceFullscreenInvariant();
         _fullscreenCheck.Tick += (_, _) => SuppressForNativeTaskbar(NativeTaskbarShown());
+        _fullscreenCheck.Tick += (_, _) => CheckIslandOverlayGate();
+        _fullscreenCheck.Tick += (_, _) => CheckLaunchProgress();
         _fullscreenCheck.Tick += (_, _) => EnsureMusicIslandOnTop();
         _fullscreenCheck.Tick += (_, _) => EnsurePlateTopmost();
         _islandTopGuard.Tick += (_, _) => EnsureMusicIslandOnTop();
@@ -612,6 +622,7 @@ internal sealed class DockWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        ClearLaunchTracking();
         _tracker?.Dispose();
         ReleaseShell();
         base.OnClosed(e);
@@ -973,10 +984,17 @@ internal sealed class DockWindow : Window
 
         double now = Now;
         foreach (var item in _running) item.TargetPresence = item.IsRunning ? 1 : 0;
+        bool stoppedLaunch = false;
         foreach (var item in _pinned.Concat(_running))
         {
-            if (item.IsRunning && item.Bounce.Kind == BounceKind.Launch) item.Bounce.Stop(now);
+            if (item.IsRunning && item.Bounce.Kind == BounceKind.Launch)
+            {
+                item.Bounce.Stop(now);
+                stoppedLaunch = true;
+            }
         }
+        if (stoppedLaunch) ClearLaunchTracking();
+        else CheckLaunchWindowShown();
         ReapDeadAttentionBounces(now);
         UpdatePinnedAvailability();
 
@@ -999,12 +1017,136 @@ internal sealed class DockWindow : Window
     {
         SyncWindows(); // most-recently-used order changed
         RefreshForegroundGame(); // 窗口化的游戏靠这一条进出勿扰
+        CheckLaunchWindowShown();
         var owner = OwnerOf(window);
         if (owner is not null && owner.Bounce.Kind == BounceKind.Attention)
         {
             Log.Info($"Bounce: attention stopped, {owner.Name} 的窗口被激活 (title={window.Title})");
             owner.Bounce.Stop(Now);
         }
+    }
+
+    bool HasBlockingBounce()
+    {
+        foreach (var entry in _entries)
+        {
+            bool attention = entry.Bounce.Kind == BounceKind.Attention && !NotifySuppressed;
+            if (entry.Bounce.Kind is BounceKind.Launch || attention) return true;
+        }
+        return false;
+    }
+
+    bool HasLaunchBounce()
+    {
+        foreach (var entry in _entries)
+            if (entry.Bounce.Kind == BounceKind.Launch) return true;
+        return false;
+    }
+
+    void ClearLaunchTracking()
+    {
+        _launchRoots = null;
+        _launchExeName = null;
+        _launchJob?.Dispose();
+        _launchJob = null;
+        _launchForegroundAtClick = IntPtr.Zero;
+    }
+
+    static string? LaunchExeName(DockItem item)
+    {
+        string? path = item.Identity.ExePath;
+        if (string.IsNullOrEmpty(path))
+        {
+            var target = Environment.ExpandEnvironmentVariables(item.Target);
+            if (target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) path = target;
+        }
+        return string.IsNullOrEmpty(path) ? null : System.IO.Path.GetFileName(path);
+    }
+
+    /// <summary>
+    /// 这次点启动打开的窗口出来没有：只看属于本次启动根进程树（或根 exe 本身）的窗口，
+    /// 不理会同时弹出的无关窗口。提权/启动器换进程时窗口进程可能不是固定项目标本身。
+    /// </summary>
+    void CheckLaunchWindowShown()
+    {
+        if (_launchRoots is null && string.IsNullOrEmpty(_launchExeName) && _launchJob is null) return;
+        if (!HasLaunchBounce()) { ClearLaunchTracking(); return; }
+        var tree = ProcessTree.Take();
+        uint[] jobPids = _launchJob?.ProcessIds() ?? [];
+        HashSet<uint>? roots = _launchRoots;
+        if (jobPids.Length > 0)
+        {
+            var merged = roots is null ? new HashSet<uint>() : new HashSet<uint>(roots);
+            foreach (uint p in jobPids) merged.Add(p);
+            roots = merged;
+        }
+        if (_tracker is not null)
+        {
+            foreach (var window in _tracker.Windows)
+            {
+                GetWindowThreadProcessId(window.Handle, out uint pid);
+                bool match = Array.IndexOf(jobPids, pid) >= 0;
+                if (!match && !tree.IsEmpty) match = tree.Matches(pid, roots, _launchExeName);
+                if (!match) continue;
+                StopLaunchBounces($"window appeared: {ProcessNames.Of(pid)}/{window.Title}");
+                return;
+            }
+        }
+
+        // 启动后前台切到一个真实应用窗口：覆盖 UWP/shell broker、单实例转发到已有进程等进程树里看不到的情况。
+        IntPtr fg = GetForegroundWindow();
+        if (fg != IntPtr.Zero && fg != _launchForegroundAtClick)
+        {
+            GetWindowThreadProcessId(fg, out uint fgPid);
+            if (fgPid != 0 && fgPid != (uint)Environment.ProcessId)
+            {
+                string proc = ProcessNames.Of(fgPid);
+                string cls = GetClassName(fg);
+                if (!OverlayApps.IsShellHost(proc) && !OverlayApps.IsShellHostClass(cls)
+                    && !proc.Equals("consent", StringComparison.OrdinalIgnoreCase)
+                    && WindowRules.IsAppWindow(fg, (uint)Environment.ProcessId, true, WindowRules.MinDesktopWidth, WindowRules.MinDesktopHeight))
+                {
+                    StopLaunchBounces($"foreground app: {proc}/{GetWindowTitle(fg)}");
+                    return;
+                }
+            }
+        }
+
+        // 启动器/转发进程都退出了且没留下窗口（单实例已退、启动失败等），别让呼吸挂到超时。
+        if (Environment.TickCount64 - _launchStartedAt >= 500 && !tree.IsEmpty)
+        {
+            bool alive = jobPids.Length > 0 || tree.IsAlive(roots, _launchExeName);
+            if (!alive)
+            {
+                StopLaunchBounces("launch process exited without a window");
+                return;
+            }
+        }
+    }
+
+    void CheckLaunchProgress()
+    {
+        if (_launchRoots is null && string.IsNullOrEmpty(_launchExeName) && _launchJob is null) return;
+        if (!HasLaunchBounce()) { ClearLaunchTracking(); return; }
+        // Launch 呼吸期间每 120ms 刷一次窗口表：应用一露出窗口就停呼吸，不等 400ms 合并刷新。
+        _tracker?.RefreshNow();
+        CheckLaunchWindowShown();
+    }
+
+    void StopLaunchBounces(string reason)
+    {
+        double now = Now;
+        bool stopped = false;
+        foreach (var item in _pinned.Concat(_running))
+        {
+            if (item.Bounce.Kind != BounceKind.Launch) continue;
+            item.Bounce.Stop(now);
+            stopped = true;
+        }
+        ClearLaunchTracking();
+        if (!stopped) return;
+        Log.Info($"Bounce: launch stopped ({reason})");
+        EnsureAnimating();
     }
 
     /// <summary>
@@ -1305,13 +1447,7 @@ internal sealed class DockWindow : Window
         // 有应用正在启动（Launch 跳）或有通知（Attention 跳）时不要收起：
         // 前者是"点了图标、鼠标一移开 Dock 就藏了，看不到启动过程"，
         // 后者是"有通知时只让图标在跳、Dock 藏着根本看不见"。
-        bool bouncing = false;
-        foreach (var entry in _entries)
-        {
-            // 勿扰（打游戏模式）下通知不算"要留着 Dock"：否则游戏里 Dock 会为了显示呼吸一直不收起。
-            bool attention = entry.Bounce.Kind == BounceKind.Attention && !NotifySuppressed;
-            if (entry.Bounce.Kind is BounceKind.Launch || attention) { bouncing = true; break; }
-        }
+        bool bouncing = HasBlockingBounce();
         // （下面还有一处 busy 表示动画忙，别重名）
         // 无窗口（桌面）时的收起策略 —— 用户要的是：
         //   · 默认仍然收起
@@ -1379,8 +1515,13 @@ internal sealed class DockWindow : Window
         // 每帧重新请求收起：指针离开岛/卡片后不等 _hideTimer 停留保护就立刻开始收起。
         // 不要求 !_systemUiOpen：从任务栏托盘/开始菜单启动应用时，窗口出现那一刻系统菜单还挂着，
         // 如果跳过这次转变，等菜单 400ms 后关掉时 _wasOnDesktop 已经变成 false，就再也没人请求收起。
-        if (appWindowOpen && _wasOnDesktop && _config.Settings.AutoHide && !_hovered)
-            SetHideRequested(true, "window-open");
+        if (appWindowOpen && _wasOnDesktop)
+        {
+            CheckLaunchWindowShown();
+            bouncing = HasBlockingBounce();
+            if (_config.Settings.AutoHide && !_hovered)
+                SetHideRequested(true, "window-open");
+        }
         _wasOnDesktop = onDesktop;
 
         // 渲染帧里再兜一道：只要指针压着岛，正在进行的收起请求当场撤销（不等 80/120ms 探针）。
@@ -2270,14 +2411,31 @@ internal sealed class DockWindow : Window
     {
         // "默认以管理员启动"：开了就一律走提权路径（UAC 确认框由系统弹）
         // 点开时就跳一下（macOS 的启动弹跳）。genie 动画删掉之后，这里是唯一的"点开反馈"。
-        if (!item.IsStart && !item.IsTrash && !item.IsFolder) StartBounce(item, BounceKind.Launch);
+        bool bounce = !item.IsStart && !item.IsTrash && !item.IsFolder;
+        if (bounce)
+        {
+            ClearLaunchTracking();
+            _launchStartedAt = Environment.TickCount64;
+            _launchForegroundAtClick = GetForegroundWindow();
+            StartBounce(item, BounceKind.Launch);
+        }
+        LaunchResult result;
         if (item.RunAsAdmin && Launcher.CanRunAsAdmin(item))
         {
             SetForegroundWindow(_hwnd);
-            Launcher.LaunchAsAdmin(item, _hwnd);
-            return;
+            result = Launcher.LaunchAsAdmin(item, _hwnd);
         }
-        Launcher.Launch(item, _hwnd);
+        else result = Launcher.Launch(item, _hwnd);
+        Log.Info($"Launch: {item.Name} -> {(result.Started ? "started" : result.Surfaced ? "surfaced" : "failed")}"
+                 + (result.ProcessId != 0 ? $" pid={result.ProcessId}" : "")
+                 + (result.Job is not null ? " job=yes" : ""));
+        if (!bounce) { result.Job?.Dispose(); return; }
+        if (result.Surfaced) { result.Job?.Dispose(); StopLaunchBounces("surfaced existing window"); return; }
+        if (!result.Started) { result.Job?.Dispose(); StopLaunchBounces("launch failed/cancelled"); return; }
+        _launchJob = result.Job;
+        if (result.ProcessId != 0) _launchRoots = [unchecked((uint)result.ProcessId)];
+        _launchExeName = LaunchExeName(item);
+        CheckLaunchWindowShown();
     }
 
     /// <summary>
@@ -2644,15 +2802,35 @@ internal sealed class DockWindow : Window
         return rect.Top <= CurrentDisplay().Bounds.Top + 4;
     }
 
-    /// <summary>True only when a concrete visible shell menu/floating window intersects the island's actual pill rectangle.</summary>
+    static bool RectsIntersect(in RECT a, in RECT b) =>
+        a.Left < b.Right && a.Right > b.Left && a.Top < b.Bottom && a.Bottom > b.Top;
+
+    /// <summary>
+    /// Stable screen rect representing where the island competes for space: compact home location plus
+    /// whatever is currently drawn (expanded card / sliding pill). Works before the island window exists.
+    /// Retracting must not make an overlapping popup look gone.
+    /// </summary>
+    RECT IslandConflictRectPx()
+    {
+        var display = CurrentDisplay();
+        var home = MusicIslandWindow.CompactScreenRect(display, IslandTopOffset(display));
+        var island = _musicIsland;
+        if (island is null) return home;
+        var conflict = island.ScreenConflictRectPx();
+        if (conflict.Width <= 0 || conflict.Height <= 0) return home;
+        return new RECT(
+            Math.Min(home.Left, conflict.Left), Math.Min(home.Top, conflict.Top),
+            Math.Max(home.Right, conflict.Right), Math.Max(home.Bottom, conflict.Bottom));
+    }
+
+    /// <summary>True only when a concrete visible shell menu/floating window intersects the island conflict rect.</summary>
     bool IslandRectOverlapsWindow(IntPtr h)
     {
-        var island = _musicIsland;
-        if (h == IntPtr.Zero || island is null || !IsWindowVisible(h) || IsCloaked(h)) return false;
-        var pill = island.ScreenPillRectPx();
-        if (pill.Width <= 0 || pill.Height <= 0) return false;
+        if (h == IntPtr.Zero || !IsWindowVisible(h) || IsCloaked(h)) return false;
+        var rect = IslandConflictRectPx();
+        if (rect.Width <= 0 || rect.Height <= 0) return false;
         if (!GetWindowRect(h, out var r)) return false;
-        return r.Left < pill.Right && r.Right > pill.Left && r.Top < pill.Bottom && r.Bottom > pill.Top;
+        return RectsIntersect(r, rect);
     }
 
     /// <summary>
@@ -2661,24 +2839,52 @@ internal sealed class DockWindow : Window
     /// </summary>
     bool CursorNearIslandPill(double marginDiu = 18)
     {
-        var island = _musicIsland;
-        if (island is null || !GetCursorPos(out var pt)) return false;
-        var r = island.ScreenPillRectPx();
+        if (!GetCursorPos(out var pt)) return false;
+        var r = _musicIsland?.ScreenConflictRectPx() ?? IslandConflictRectPx();
         if (r.Width <= 0 || r.Height <= 0) return false;
         int m = (int)Math.Round(marginDiu * (_scale > 0 ? _scale : 1));
         return pt.X >= r.Left - m && pt.X <= r.Right + m && pt.Y >= r.Top - m && pt.Y <= r.Bottom + m;
     }
 
     /// <summary>
-    /// Shell overlays yield only when they actually collide with the pill. The Win11 explorer desktop/tray
-    /// XAML host reports a near-full-screen window, so for that host use the pointer location instead:
-    /// a tray click at bottom-right is far from the top-centre pill and must not hide it.
+    /// Another application's floating topmost overlay (recording toolbar / tray popup etc.) occupies the
+    /// island's top-centre slot. Unlike normal app windows (even accidentally topmost Chrome/ZCode, which
+    /// the island still rises above), fighting these in a SetWindowPos loop makes both flicker; the island
+    /// yields instead until the overlay leaves, then returns on its own.
+    /// </summary>
+    bool ForeignTopmostOverlayOverlapsIsland(out string source)
+    {
+        source = "";
+        var rect = IslandConflictRectPx();
+        if (rect.Width <= 0 || rect.Height <= 0) return false;
+        uint self = (uint)Environment.ProcessId;
+        string? found = null;
+        EnumWindows((h, _) =>
+        {
+            if (!IsWindowVisible(h) || IsIconic(h) || IsCloaked(h)) return true;
+            if (!GetWindowRect(h, out var r) || !RectsIntersect(r, rect)) return true;
+            long ex = (long)GetWindowLongPtr(h, GWL_EXSTYLE);
+            GetWindowThreadProcessId(h, out uint pid);
+            if (pid == self) return true;
+            string cls = GetClassName(h);
+            if (!OverlayApps.IsTopmostFloatingOverlay(ex, cls)) return true;
+            found = ProcessNameOf(pid) + "/" + cls;
+            return false;
+        }, IntPtr.Zero);
+        if (found is null) return false;
+        source = "topmost-overlay:" + found;
+        return true;
+    }
+
+    /// <summary>
+    /// Shell overlays and foreign floating topmost overlays yield only when they actually collide with
+    /// the island. The Win11 explorer desktop/tray XAML host reports a near-full-screen window, so for
+    /// that host use the pointer location instead: a tray click at bottom-right is far from the
+    /// top-centre pill and must not hide it.
     /// </summary>
     bool ShellOverlayOverlapsIsland(out string source)
     {
         source = "";
-        var island = _musicIsland;
-        if (island is null) return false;
         if (ShellMenuForeground() && CursorNearIslandPill()) { source = "shell-host-near-pill"; return true; }
         // Do not hide for every foreground ShellExperience/Start host: their XAML bounds are unreliable and
         // they mostly live at the bottom/right. Only concrete popup windows that actually intersect yield.
@@ -2690,7 +2896,21 @@ internal sealed class DockWindow : Window
             if (IslandRectOverlapsWindow(FindWindow(cls, null))) { source = cls; return true; }
         }
         if (IslandRectOverlapsWindow(FindWindow("#32768", null))) { source = "#32768"; return true; }
+        if (ForeignTopmostOverlayOverlapsIsland(out var overlay)) { source = overlay; return true; }
         return false;
+    }
+
+    /// <summary>
+    /// The island's own retract/show animation repaints/moves its window; the 120ms tick additionally
+    /// catches overlays appearing or disappearing without a foreground change. Only re-sync on change
+    /// so steady state stays cheap.
+    /// </summary>
+    void CheckIslandOverlayGate()
+    {
+        if (_smtc is null) return;
+        bool overlap = ShellOverlayOverlapsIsland(out _);
+        if (overlap == _islandOverlayOverlap) return;
+        SyncMusicIsland();
     }
 
     /// <summary>
@@ -2850,6 +3070,9 @@ internal sealed class DockWindow : Window
             return;
         }
         if (_musicIsland is not { IsShown: true }) return;
+        if (!_islandGateAllowed) { _islandTopGuard.Stop(); return; }
+        CheckIslandOverlayGate();
+        if (!_islandGateAllowed) return;
         EnsureMusicIslandOnTop();
     }
 
@@ -2857,6 +3080,13 @@ internal sealed class DockWindow : Window
     {
         var island = _musicIsland;
         if (island is null || !island.IsShown)
+        {
+            _islandTopGuard.Stop();
+            return;
+        }
+        // 岛正在让位/隐藏（含外部置顶浮层抢位）时不要继续抢 z 序，否则每次浮层自抬都会触发
+        // 一轮 SetWindowPos 来回顶，岛和浮层一起闪。
+        if (!_islandGateAllowed)
         {
             _islandTopGuard.Stop();
             return;
@@ -2883,6 +3113,7 @@ internal sealed class DockWindow : Window
     /// </summary>
     void PlaceDockAboveIsland()
     {
+        if (!_islandGateAllowed) return;
         var island = _musicIsland;
         if (island is null || !island.IsShown || _hwnd == IntPtr.Zero) return;
         IntPtr islandHwnd = new WindowInteropHelper(island).Handle;
@@ -2917,6 +3148,7 @@ internal sealed class DockWindow : Window
         // A visible top Dock no longer hides the island: UpdateMusicIslandDockYield slides it straight
         // down below the Dock. The topDockRevealed gate therefore stays false here.
         bool shellOverlap = ShellOverlayOverlapsIsland(out string shellOverlapSource);
+        _islandOverlayOverlap = shellOverlap;
         bool taskSwitcher = TaskSwitcherOnScreen();
         bool nativeTop = NativeTaskbarOnTop();
         bool capture = CaptureOverlayForeground();

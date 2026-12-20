@@ -138,6 +138,16 @@ internal static class OverlayApps
         IsShellHost(process) || IsCaptureTool(process) || IsOverlayClass(className);
 
     /// <summary>
+    /// 外部应用的置顶浮动覆盖层（录屏控制条、悬浮工具条等）：置顶 + 工具窗/分层窗口，且不是系统外壳的
+    /// 菜单/托盘类。普通应用窗口（例如被 Win+D 误置顶的 Chrome/ZCode）不带工具窗/分层样式，不能算在内——
+    /// 那种窗口压到岛时仍要由岛顶回去；但这类覆盖层是真的来“抢顶边位置”的，应当让岛退避而不是互抢 z 序。
+    /// </summary>
+    public static bool IsTopmostFloatingOverlay(long exStyle, string? className) =>
+        (exStyle & WS_EX_TOPMOST) != 0
+        && (exStyle & (WS_EX_TOOLWINDOW | WS_EX_LAYERED)) != 0
+        && !IsShellHostClass(className);
+
+    /// <summary>
     /// 结构性判据：工具窗样式 **且** 无重定向位图 = 合成宿主画出来的覆盖层。
     /// 实测 Win11 截图工具的遮罩 ex=0x00200188（TOOLWINDOW|TOPMOST|WINDOWEDGE|NOREDIRECTIONBITMAP）；
     /// 真应用的全屏窗口（含窗口化游戏）不带 NOREDIRECTIONBITMAP，所以两个位同时出现只可能是覆盖层。

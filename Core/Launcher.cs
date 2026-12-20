@@ -3,6 +3,13 @@ using System.Runtime.InteropServices;
 
 namespace MacDock.Core;
 
+/// <summary>Result of one launch attempt: lets the Dock stop its launch bounce for the right reason.</summary>
+internal readonly record struct LaunchResult(bool Started, bool Surfaced, int ProcessId, LaunchJob? Job = null)
+{
+    public static LaunchResult Failed => new(false, false, 0);
+    public static LaunchResult AlreadySurfaced => new(false, true, 0);
+}
+
 internal static class Launcher
 {
     /// <summary>Whether the item can be started elevated: a program, shortcut or script (not a Store app or a folder).</summary>
@@ -38,25 +45,31 @@ internal static class Launcher
 
     const uint SEE_MASK_NOASYNC = 0x00000100;
     const uint SEE_MASK_FLAG_NO_UI = 0x00000400;
+    const uint SEE_MASK_NOCLOSEPROCESS = 0x00000040;
     const int SW_SHOWNORMAL = 1;
     const int ERROR_CANCELLED = 1223;
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool ShellExecuteEx(ref SHELLEXECUTEINFO info);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint GetProcessId(IntPtr process);
+
     /// <summary>
     /// Starts the item with the "Run as administrator" verb. <paramref name="owner"/> must be a window of
     /// ours in front: UAC puts its prompt in front only when asked from the foreground window;
     /// otherwise the prompt can open behind the Dock or wait for attention instead.
+    /// SEE_MASK_NOCLOSEPROCESS 让 runas 也拿到根进程 PID，Dock 才能按进程树判断窗口是否已经出现（提权重启后
+    /// 真正弹窗的可能是子进程，例如 BandicamPortable → bdcam）。
     /// </summary>
-    public static void LaunchAsAdmin(DockItem item, IntPtr owner)
+    public static LaunchResult LaunchAsAdmin(DockItem item, IntPtr owner)
     {
         var target = ElevationTarget(item);
         var dir = Path.GetDirectoryName(target);
         var info = new SHELLEXECUTEINFO
         {
             cbSize = Marshal.SizeOf<SHELLEXECUTEINFO>(),
-            fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS,
             hwnd = owner,
             lpVerb = "runas",
             lpFile = target,
@@ -64,10 +77,23 @@ internal static class Launcher
             lpDirectory = File.Exists(target) && !string.IsNullOrEmpty(dir) ? dir : null,
             nShow = SW_SHOWNORMAL,
         };
-        if (ShellExecuteEx(ref info)) return;
+        if (ShellExecuteEx(ref info))
+        {
+            int pid = 0;
+            LaunchJob? job = null;
+            if (info.hProcess != IntPtr.Zero)
+            {
+                job = LaunchJob.TryAttach(info.hProcess);
+                try { pid = (int)GetProcessId(info.hProcess); }
+                catch (Exception) { pid = 0; }
+                MacDock.Interop.NativeMethods.CloseHandle(info.hProcess);
+            }
+            return new LaunchResult(true, false, pid, job);
+        }
         int error = Marshal.GetLastWin32Error();
         if (error != ERROR_CANCELLED) // the user said no
             Log.Info($"Launching {item.Name} as administrator ({target}) failed: error {error}");
+        return LaunchResult.Failed;
     }
 
     /// <summary>
@@ -94,7 +120,7 @@ internal static class Launcher
     const int ERROR_ELEVATION_REQUIRED = 740;
 
     /// <param name="owner">我们的前台窗口。提权回退要用它做 UAC 的 owner，否则提示框会缩在任务栏闪烁。</param>
-    public static void Launch(DockItem item, IntPtr owner = default)
+    public static LaunchResult Launch(DockItem item, IntPtr owner = default)
     {
         try
         {
@@ -102,19 +128,17 @@ internal static class Launcher
             // 已经是"进程在、窗口藏着"的状态（缩到托盘的客户端、Task Manager 的「最小化时隐藏」）：
             // 先把隐藏窗口叫回来，别去起第二个实例（单实例程序会立刻自己退出，看着像点了没反应）。
             if (target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && WindowActions.SurfaceHiddenWindows(target))
-                return;
+                return LaunchResult.AlreadySurfaced;
             // 已知要提权：直接交给 shell 弹 UAC，省掉一次注定失败的 CreateProcess。
             if (NeedsElevation.Contains(target))
-            {
-                LaunchAsAdmin(item, owner);
-                return;
-            }
+                return LaunchAsAdmin(item, owner);
             // 让新进程有权把自己切到前台：否则它常被前台锁挡在别的窗口后面，看上去像"点了没反应"。
             try { AllowSetForegroundWindow(ASFW_ANY); } catch (Exception) { /* 非关键路径 */ }
 
             ProcessStartInfo psi;
             var dir = File.Exists(target) ? Path.GetDirectoryName(target) : null;
-            if (target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) || ShellItems.IsVirtual(target))
+            bool viaExplorer = target.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) || ShellItems.IsVirtual(target);
+            if (viaExplorer)
             {
                 // Packaged apps and shell folders open reliably through Explorer.
                 psi = new ProcessStartInfo("explorer.exe", target) { UseShellExecute = true };
@@ -149,14 +173,29 @@ internal static class Launcher
                 // 目标 manifest 写了 requireAdministrator：CreateProcess 拿它没辙，交给 shell 的 runas 动词。
                 NeedsElevation.Add(target);
                 Log.Info($"{item.Name}: needs elevation, relaunching through the shell");
-                LaunchAsAdmin(item, owner);
-                return;
+                return LaunchAsAdmin(item, owner);
             }
-            if (started is not null) AfterLaunch(item, target, started);
+            int pid = 0;
+            LaunchJob? job = null;
+            if (started is not null)
+            {
+                if (!viaExplorer)
+                {
+                    try
+                    {
+                        pid = started.Id;
+                        job = LaunchJob.TryAttach(started.Handle);
+                    }
+                    catch (Exception) { pid = 0; job = null; }
+                }
+                AfterLaunch(item, target, started);
+            }
+            return new LaunchResult(true, false, pid, job);
         }
         catch (Exception ex)
         {
             Log.Error(ex, $"Launching {item.Name}");
+            return LaunchResult.Failed;
         }
     }
 

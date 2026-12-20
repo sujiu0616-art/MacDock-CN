@@ -1358,6 +1358,23 @@ internal sealed class MusicIslandWindow : Window
         return new RECT(left, top, right, bottom);
     }
 
+    /// <summary>
+    /// Stable conflict rectangle for overlay/popup yielding: union of the compact home rect (where the pill
+    /// lives at rest or when hidden) and the currently drawn plate (expanded card / sliding pill).
+    /// Using only the live plate let a retracting island move out of an overlapping popup, which reopened the
+    /// gate and immediately reversed the retract (125ms flapping while a menu covered the pill).
+    /// </summary>
+    public RECT ScreenConflictRectPx()
+    {
+        var home = CompactScreenRect(_display, _topOffsetDiu);
+        if (!_shown) return home;
+        var pill = ScreenPillRectPx();
+        if (pill.Width <= 0 || pill.Height <= 0) return home;
+        return new RECT(
+            Math.Min(home.Left, pill.Left), Math.Min(home.Top, pill.Top),
+            Math.Max(home.Right, pill.Right), Math.Max(home.Bottom, pill.Bottom));
+    }
+
     /// <summary>置顶标志还在不在：会被外部的 HWND_NOTOPMOST 摘掉（截图脚本干过），掉了就得由 Dock 重申。</summary>
     public bool LostTopmost =>
         _hwnd != IntPtr.Zero && ((long)GetWindowLongPtr(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
