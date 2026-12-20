@@ -35,6 +35,22 @@ internal static class WindowRules
         "OleDdeWndClass", "MSCTFIME UI", "IME", "CiceroUIWndFrame",
     };
 
+    /// <summary>
+    /// 本进程里需要被当成“普通应用窗口”的窗口（MacDock 设置窗口等）：
+    /// 其余本进程窗口（Dock/背板/灵动岛/启动台/弹出菜单）继续被 ownPid 规则挡掉。
+    /// </summary>
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, byte> OwnUserWindows = new();
+
+    public static void RegisterOwnAppWindow(IntPtr hwnd)
+    {
+        if (hwnd != IntPtr.Zero) OwnUserWindows[hwnd] = 1;
+    }
+
+    public static void UnregisterOwnAppWindow(IntPtr hwnd)
+    {
+        if (hwnd != IntPtr.Zero) OwnUserWindows.TryRemove(hwnd, out _);
+    }
+
     /// <summary>类名是否在"根本不算窗口"的名单里。</summary>
     public static bool IsIgnoredClass(string? className) =>
         className is not null && IgnoredClasses.Contains(className);
@@ -85,7 +101,7 @@ internal static class WindowRules
         if (requireNotMinimized && IsIconic(hwnd)) return false;
 
         GetWindowThreadProcessId(hwnd, out uint pid);
-        if (pid == ownPid) return false;
+        if (pid == ownPid && !OwnUserWindows.ContainsKey(hwnd)) return false;
         if (IsIgnoredClass(GetClassName(hwnd))) return false;
 
         long ex = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);

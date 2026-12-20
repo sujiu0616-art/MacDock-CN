@@ -7,17 +7,9 @@ namespace MacDock.Core;
 /// <summary>A monitor: its device name (<c>\\.\DISPLAY2</c>), its area and work area in physical pixels, and its scale.</summary>
 internal readonly record struct Display(IntPtr Handle, string DeviceName, RECT Bounds, RECT Work, bool IsPrimary, double Scale)
 {
-    /// <summary>Whether another monitor continues the screen beyond <paramref name="edge"/> at <paramref name="p"/>.</summary>
-    public bool HasNeighbourBeyond(DockEdge edge, POINT p)
-    {
-        var beyond = edge switch
-        {
-            DockEdge.Left => new POINT { X = Bounds.Left - 1, Y = p.Y },
-            DockEdge.Right => new POINT { X = Bounds.Right, Y = p.Y },
-            _ => new POINT { X = p.X, Y = Bounds.Bottom },
-        };
-        return MonitorFromPoint(beyond, MONITOR_DEFAULTTONULL) != IntPtr.Zero;
-    }
+    /// <summary>Whether another monitor continues the screen above the top edge at <paramref name="p"/>.</summary>
+    public bool HasNeighbourAbove(POINT p) =>
+        MonitorFromPoint(new POINT { X = p.X, Y = Bounds.Top - 1 }, MONITOR_DEFAULTTONULL) != IntPtr.Zero;
 }
 
 /// <summary>The connected monitors, in the order Windows enumerates them (the primary first).</summary>

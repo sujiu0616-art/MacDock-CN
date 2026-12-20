@@ -740,8 +740,9 @@ internal static class IconArt
                     for (int c = 0; c < 3; c++)
                     {
                         var rr = new Rect(start + c * (cell + gap), start + r * (cell + gap), cell, cell);
-                        dc.DrawRoundedRectangle(new LinearGradientBrush(
-                            Color.FromRgb(0xA7, 0xB3, 0xC5), Color.FromRgb(0x87, 0x96, 0xAC), 90), null, rr, cell * 0.3, cell * 0.3);
+                        dc.DrawGeometry(new LinearGradientBrush(
+                            Color.FromRgb(0xA7, 0xB3, 0xC5), Color.FromRgb(0x87, 0x96, 0xAC), 90), null,
+                            global::MacDock.Core.Squircle.Create(rr, cell * 0.3));
                     }
                 }
                 DrawWhitePlateRim(dc, new Rect(pad, pad, side, side), isDark);

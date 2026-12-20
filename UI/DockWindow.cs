@@ -52,7 +52,7 @@ internal sealed class DockWindow : Window
     readonly Rectangle _hitArea = new() { Fill = new SolidColorBrush(Color.FromArgb(2, 0, 0, 0)) };
     // 玻璃、1px 描边、三层阴影全部由 BackdropWindow 画（同一个窗口）：
     // 它们分属两个窗口时，DWM 合成会让"阴影还在、玻璃没出来"的那一帧露在屏幕上。
-    readonly Border _label;
+    readonly SquircleSurface _label;
     readonly TextBlock _labelText;
     readonly DockLayout _layout = new();
     readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -61,6 +61,7 @@ internal sealed class DockWindow : Window
     readonly DispatcherTimer _hideTimer;
     // Win+D / 显示桌面后的延迟核对：窗口最小化动画结束后确认确实回到空桌面（没回来就恢复自动收起）。
     DispatcherTimer? _showDesktopCheck;
+    DispatcherTimer? _updateCheckTimer;
 
     const int GameModeHotkeyId = 2;
 
@@ -86,8 +87,8 @@ internal sealed class DockWindow : Window
     IntPtr _islandCoverageDisplay;
     bool _islandHoldsDock;
     Hotkey? _gameModeHotkey;
-    DndTray? _dndTray;
-    NumberShortcuts? _numberShortcuts;
+    TrayIcon? _tray;
+    long _trayMenuAt;
     StackWindow? _stack;
     DockItem? _stackClosedItem;
     long _stackClosedAt;
@@ -251,9 +252,9 @@ internal sealed class DockWindow : Window
             FontFamily = Typo.Ui,
             FontSize = 12.5,
         };
-        _label = new Border
+        _label = new SquircleSurface
         {
-            CornerRadius = new CornerRadius(6),
+            Radius = 6,
             Padding = new Thickness(8, 2, 8, 3), // macOS: 8 to the sides, enough above and below for the ascenders
             BorderThickness = new Thickness(1),
             Child = _labelText,
@@ -431,6 +432,10 @@ internal sealed class DockWindow : Window
             System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         if (CommandLine.PreviewMenu)
             Dispatcher.BeginInvoke(new Action(PreviewMenuForDiagnostics), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        if (CommandLine.PreviewSettings)
+            Dispatcher.BeginInvoke(new Action(ShowSettings), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        if (CommandLine.PreviewAdd)
+            Dispatcher.BeginInvoke(new Action(() => AddToLaunchpadDialog.Ask(this)), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
 
         _followTimer.Tick += (_, _) => FollowPointer();
         _shellGuard.Interval = TimeSpan.FromSeconds(5);
@@ -483,7 +488,6 @@ internal sealed class DockWindow : Window
         DpiChanged += (_, _) => SchedulePlace();
     }
 
-    DockEdge Edge => _config.Settings.Edge;
     double Now => _clock.Elapsed.TotalSeconds;
 
     /// <summary>
@@ -497,7 +501,38 @@ internal sealed class DockWindow : Window
     DockMetrics BuildMetrics()
     {
         var s = _config.Settings;
-        return new DockMetrics(s.IconSize, s.Magnification ? Math.Max(s.MagnifiedSize, s.IconSize) : s.IconSize, s.Edge);
+        return new DockMetrics(s.IconSize, s.Magnification ? Math.Max(s.MagnifiedSize, s.IconSize) : s.IconSize);
+    }
+
+    string _fitKey = "";
+    DockMetrics? _fitMetrics;
+
+    /// <summary>按当前图标数和可用长度收缩实际图标尺寸；缓存只在图标数/长度/配置变化时重算。</summary>
+    void RefreshFitMetrics()
+    {
+        var configured = BuildMetrics();
+        if (_length <= 0)
+        {
+            _m = configured;
+            _fitKey = "";
+            _fitMetrics = null;
+            return;
+        }
+        int appCount = 0;
+        foreach (var entry in _entries)
+            if (entry.Kind != DockItemKind.Separator && entry.TargetPresence > 0) appCount++;
+        string key = $"{_length:0.##}|{configured.IconSize:0.##}|{configured.MaxSize:0.##}|{_entries.Count}|{appCount}";
+        if (key == _fitKey && _fitMetrics is not null)
+        {
+            _m = _fitMetrics;
+            return;
+        }
+        var slots = new List<DockSlot>(_entries.Count);
+        foreach (var entry in _entries)
+            slots.Add(new DockSlot(entry.Kind != DockItemKind.Separator, entry.TargetPresence > 0 ? 1 : 0));
+        _fitMetrics = DockLayout.FitMetrics(configured, slots, _length);
+        _fitKey = key;
+        _m = _fitMetrics;
     }
 
     // ───────────────────────── Window setup & placement ─────────────────────────
@@ -523,7 +558,6 @@ internal sealed class DockWindow : Window
         _displayLayout = Displays.Layout();
         Place();
 
-        if (_config.Settings.NumberShortcuts) _numberShortcuts = new NumberShortcuts(OnNumberShortcut);
         StartTrashWatch();
         // 只管启动台热键（F4）：全屏应用在前台时不响应；Esc 由钩子兜底关启动台
         // 按 Win：第一时间把 Dock 放出来（原生开始菜单由系统自己弹，我们不碰键）
@@ -546,9 +580,9 @@ internal sealed class DockWindow : Window
         DndNotifier.EnsureRegistered();
         _announcedGameMode = NotifySuppressed;
         _dndAnnounceReady = true;
-        // 通知区域那个月亮：常驻，点一下切换勿扰。
-        _dndTray = new DndTray(_hwnd);
-        UpdateDndTray();
+        // 通知区域托盘图标：左键打开设置，右键菜单带打游戏勿扰开关。
+        _tray = new TrayIcon(_hwnd);
+        UpdateTray();
         long afterTracker = StartupTiming.ElapsedMilliseconds;
 // 常开内存/资源快照（5 分钟一行，用来长期观察是否泄漏；--diag 只额外带事件计数）
         StartDiagnostics();
@@ -574,15 +608,11 @@ internal sealed class DockWindow : Window
     {
         try
         {
-            // 起始位置：整块 Dock 停在屏幕外，然后滑进来。
-            // 方向必须跟 Edge 走：顶边/左边是负位移（从外面滑进来），底边/右边是正位移。
-            // 之前写死 (0, from)，Edge=Top 时图标从下往上飘、玻璃板却从上往下，两边对着跑（2026-11-29 审计）。
+            // 起始位置：整块 Dock 停在屏幕上方外，然后滑进来。
             double from = _m.EdgeGap + _m.PlateThickness;
-            double offset = Edge is DockEdge.Top or DockEdge.Left ? -from : from;
-            bool vertical = Edge is DockEdge.Top or DockEdge.Bottom;
-            var slide = vertical ? new TranslateTransform(0, offset) : new TranslateTransform(offset, 0);
+            double offset = -from;
+            var slide = new TranslateTransform(0, offset);
             _canvas.RenderTransform = slide;
-            var property = vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty;
             var motion = new System.Windows.Media.Animation.DoubleAnimation(offset, 0, TimeSpan.FromMilliseconds(StartupSlideMs))
             {
                 EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut },
@@ -590,13 +620,12 @@ internal sealed class DockWindow : Window
             // 动画结束后把基值归零再卸掉动画，避免以后清动画时 Dock 弹回屏幕外
             motion.Completed += (_, _) =>
             {
-                if (vertical) slide.Y = 0; else slide.X = 0;
-                slide.BeginAnimation(property, null);
+                slide.Y = 0;
+                slide.BeginAnimation(TranslateTransform.YProperty, null);
             };
-            slide.BeginAnimation(property, motion);
-            // 玻璃板自己按 Edge 取符号（见 BackdropWindow.SetPlate），这里给它正的距离
+            slide.BeginAnimation(TranslateTransform.YProperty, motion);
             _backdrop.SlideIn(StartupSlideMs, from);
-            Log.Info($"StartupSlide: {StartupSlideMs}ms, from {offset:0} DIU (dock + plate, edge={Edge})");
+            Log.Info($"StartupSlide: {StartupSlideMs}ms, from {offset:0} DIU (dock + plate, top)");
         }
         catch (Exception ex)
         {
@@ -618,6 +647,40 @@ internal sealed class DockWindow : Window
         _hideWatchdog = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
         _hideWatchdog.Tick += (_, _) => EnsureAnimating();
         _hideWatchdog.Start();
+
+        if (_config.Settings.AutoCheckUpdates)
+        {
+            _updateCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+            _updateCheckTimer.Tick += async (_, _) =>
+            {
+                _updateCheckTimer?.Stop();
+                await CheckForUpdatesOnStartupAsync();
+            };
+            _updateCheckTimer.Start();
+        }
+    }
+
+    async Task CheckForUpdatesOnStartupAsync()
+    {
+        if (!_config.Settings.AutoCheckUpdates) return;
+        try
+        {
+            var result = await UpdateChecker.CheckAsync(force: true);
+            if (result.Status == UpdateStatus.Failed)
+            {
+                Log.Info($"Update: check failed ({result.Error})");
+                return;
+            }
+            if (result.Status != UpdateStatus.Available || result.Update is not { } info) return;
+            Log.Info($"Update: {info.Version} available (current {AppInfo.Version})");
+            if (!NotifySuppressed)
+                DndNotifier.Show(Loc.T("Update available"),
+                    Loc.T("{0} {1} is available — open Settings → About to install.", AppInfo.Name, info.Version));
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Checking for updates on startup");
+        }
     }
 
     protected override void OnClosed(EventArgs e)
@@ -634,10 +697,8 @@ internal sealed class DockWindow : Window
         StopMusicIsland();
         _gameModeHotkey?.Dispose();
         _gameModeHotkey = null;
-        _dndTray?.Dispose();
-        _dndTray = null;
-        _numberShortcuts?.Dispose();
-        _numberShortcuts = null;
+        _tray?.Dispose();
+        _tray = null;
         _stack?.Close();
         Try(() => _appBar?.Dispose(), "Releasing the Dock's screen space");
         _appBar = null;
@@ -657,6 +718,8 @@ internal sealed class DockWindow : Window
         _gameDebounce.Stop();
         _hideWatchdog?.Stop();
         _hideWatchdog = null;
+        _updateCheckTimer?.Stop();
+        _updateCheckTimer = null;
         if (_animating)
         {
             CompositionTarget.Rendering -= OnRendering;
@@ -750,8 +813,9 @@ internal sealed class DockWindow : Window
         _hideTimer.Stop();
         _revealTimer.Stop();
         if (_hideRequested) { SetHideRequested(false, "show-desktop"); changed = true; }
+        // Win+D 还会从外部把主窗口/玻璃窗口藏起来，即使 Dock 状态没变也要把真实窗口拉回来。
         EnsureShellVisible();
-        if (!changed) return;
+        if (!changed) { _backdrop?.SetVisible(true); if (_config.Settings.AutoHide && _hide < 0.5) UpdateFrame(); return; }
         Log.Info($"Show desktop ({reason}): surfacing Dock + island");
         UpdateIslandCoverage();
         SyncMusicIsland();
@@ -814,7 +878,8 @@ internal sealed class DockWindow : Window
                 SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             EnsurePlateTopmost();
-            if (_backdrop is not null && !IsWindowVisible(_backdrop.Handle)) _backdrop.SetVisible(true);
+            // 只在该显示玻璃板时拉起背板：Dock 自动收起后背板是主动隐藏的，不能定时把它空窗重新 Show 出来。
+            if (_backdrop is not null && ShouldShowDock() && !IsWindowVisible(_backdrop.Handle)) _backdrop.SetVisible(true);
         }
         catch (Exception ex)
         {
@@ -840,33 +905,29 @@ internal sealed class DockWindow : Window
         _placedMonitor = display.Handle;
         _scale = display.Scale;
         // 图标解码尺寸 = 最大放大尺寸 × 屏幕缩放 × 1.15（够清晰，又不再每张多占两百多 KB）
-        int iconPixels = (int)Math.Ceiling(settings.MagnifiedSize * _scale * 1.15);
+        int iconPixels = Math.Clamp((int)Math.Ceiling(settings.MagnifiedSize * _scale * 1.15), 48, 160);
         if (iconPixels != ShellItems.IconPixels)
         {
-            ShellItems.IconPixels = Math.Clamp(iconPixels, 48, 160);
+            ShellItems.IconPixels = iconPixels;
             Log.Info($"Icons: decode size {ShellItems.IconPixels}px (magnified {settings.MagnifiedSize} DIU @ {_scale:0.##}x)");
+            ReloadIconsForScale();
         }
-        _m = BuildMetrics();
+        _length = display.Bounds.Width / _scale;
+        RefreshFitMetrics();
+        _m = _fitMetrics ?? BuildMetrics();
 
         int thick = (int)Math.Ceiling(_m.WindowThickness * _scale);
-        // 预留高度 = 板高 + 一条呼吸间距：原来预留刚好等于板高，最大化窗口的下边缘与玻璃板上沿
-        // 落在同一像素上（视觉上就是"贴在一起/有点重叠"）。留 6 DIU 之后窗口与 Dock 之间有一条缝。
-        const double DockGap = 6;
-        // 顶部 Dock 只让开 24px（顶部预留带的视觉厚度），玻璃板剩下的部分浮在窗口上面；
-        // 底部/侧边沿用原来的算法（整块玻璃 + 呼吸间隙都让开）。
-        int reserve = settings.AutoHide ? 0
-            : Edge == DockEdge.Top ? 24
-            : (int)Math.Ceiling((_m.EdgeGap + _m.PlateThickness + DockGap) * _scale);
-        var bar = _appBar.SetPosition(Edge, display.Bounds, reserve, ownEdge: true);   // 自己占住屏幕底边
-        var work = display.Work;
-
-        _windowPx = Edge switch
+        // 自动隐藏关闭（Dock 常驻）：按 Dock 实际玻璃板底边 + 与灵动岛相同的缝隙预留工作区，
+        // 最大化窗口从 Dock 下方开始；自动隐藏开启时不占位。
+        int reserve = 0;
+        if (!settings.AutoHide)
         {
-            DockEdge.Left => new RECT(bar.Left, work.Top, bar.Left + thick, work.Bottom),
-            DockEdge.Right => new RECT(bar.Right - thick, work.Top, bar.Right, work.Bottom),
-            DockEdge.Top => new RECT(display.Bounds.Left, bar.Top, display.Bounds.Right, bar.Top + thick),
-            _ => new RECT(display.Bounds.Left, bar.Bottom - thick, display.Bounds.Right, bar.Bottom),
-        };
+            double bottom = _m.EdgeGap + _m.PlateThickness + MusicIslandWindow.YieldGapDiu;
+            reserve = (int)Math.Ceiling(bottom * _scale);
+        }
+        var bar = _appBar.SetPosition(display.Bounds, reserve);   // 自己占住屏幕顶边
+
+        _windowPx = new RECT(display.Bounds.Left, bar.Top, display.Bounds.Right, bar.Top + thick);
         // Moving an app bar notifies the other app bars, which may move and notify back.
         if (!GetWindowRect(_hwnd, out var current) || !current.Equals(_windowPx))
             SetWindowPos(_hwnd, HWND_TOPMOST, _windowPx.Left, _windowPx.Top, _windowPx.Width, _windowPx.Height, SWP_NOACTIVATE);
@@ -874,7 +935,8 @@ internal sealed class DockWindow : Window
         double w = _windowPx.Width / _scale, h = _windowPx.Height / _scale;
         _canvas.Width = w;
         _canvas.Height = h;
-        (_length, _thickness) = Edge is DockEdge.Bottom or DockEdge.Top ? (w, h) : (h, w);
+        _length = w;
+        _thickness = h;
         UpdateFrame();
         SyncMusicIsland();
     }
@@ -1258,24 +1320,28 @@ internal sealed class DockWindow : Window
         bool on = NotifySuppressed;
         if (!manual && on == _announcedGameMode) return;   // 手动切换是经过状态判断才走到这里的
         _announcedGameMode = on;
-        UpdateDndTray();
         if (!_dndAnnounceReady) return;   // 启动阶段只记账，不弹
         DndNotifier.Show(Loc.T("Game Mode"),
             on ? Loc.T("On · {0}", GameModeReason()) : Loc.T("Off · notification bouncing is back"));
     }
 
-    /// <summary>同步托盘里的月亮：紫=勿扰开着，灰=关着，提示文字跟着走。</summary>
-    void UpdateDndTray()
+    /// <summary>创建/刷新通知区域托盘图标（静态 MacDock 图标，不再按勿扰状态换颜色）。</summary>
+    void UpdateTray()
     {
-        bool on = NotifySuppressed;
-        try
-        {
-            _dndTray?.Update(on, on ? Loc.T("Game Mode: on · click to turn off") : Loc.T("Game Mode: off · click to turn on"));
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Updating the tray indicator");
-        }
+        try { _tray?.Update(AppInfo.Name); }
+        catch (Exception ex) { Log.Error(ex, "Updating the tray icon"); }
+    }
+
+    void ShowTrayMenu()
+    {
+        long now = Environment.TickCount64;
+        if (now - _trayMenuAt < 350) return; // WM_RBUTTONUP + WM_CONTEXTMENU 可能接连到达
+        _trayMenuAt = now;
+        var menu = new DockMenu();
+        menu.Add(Loc.T("{0} Settings…", AppInfo.Name), ShowSettings);
+        menu.AddSeparator();
+        menu.Add(Loc.T("Quit {0}", AppInfo.Name), () => Application.Current.Shutdown());
+        menu.Show(this, _hwnd, GetForegroundWindow());
     }
 
     /// <summary>进入勿扰的原因，写在通知第二行（用户看一眼就知道是手动还是自动识别到游戏）。</summary>
@@ -1403,7 +1469,6 @@ internal sealed class DockWindow : Window
         // 不用 Bounce 的"三下停一下"节奏（那个节奏留给人眼去找，太碎）。周期 1.9 秒的正弦，
         // 幅度 0.62±0.38，也就是 24%~100%，_breath 本身就是 0..1 的放大系数。
         double breathTarget = 0, ptrTarget = _breathPtrSet ? _breathPtr : (_length > 0 ? _length / 2 : 0);
-        if (Edge == DockEdge.Top)
         {
             bool anyBouncing = false;
             for (int i = 0; i < _entries.Count; i++)
@@ -1615,6 +1680,7 @@ internal sealed class DockWindow : Window
     void UpdateFrame()
     {
         if (_hwnd == IntPtr.Zero || _length <= 0) return;
+        RefreshFitMetrics();
 
         // 图标元素按"放大到最大"的尺寸固定，动画只改变换矩阵（否则每帧都要重新 Measure 位图）。
         foreach (var view in _views.Values) view.SetIconBase(_m.MaxSize);
@@ -1680,16 +1746,13 @@ internal sealed class DockWindow : Window
             if (_dragging && item == _dragItem)
             {
                 double sz = _m.IconSize;
-                double maxV = _thickness - sz - (Edge == DockEdge.Bottom ? 34 : 0); // keep the icon and its label in the window
+                double maxV = _thickness - sz; // keep the icon and its label in the window
                 _dragRect = ToWindow(_dragU - _dragFracU * sz, Math.Min(_dragV - _dragFracV * sz, maxV), sz, sz);
                 view.Arrange(_dragRect, new Rect(0, 0, 0, 0), 1);
                 continue;
             }
-            // 尺寸来自布局（已含呼吸的 uniform 放大），这里只管上下位置：
-            // 顶部没有"上方"可跳，lift 归零；底部保持原来的弹跳位移。
-            double lift = Edge == DockEdge.Top ? 0 : item.Bounce.Offset(now) * _m.IconSize;
             view.Arrange(
-                ToWindow(start, iconBase + lift, size, size),
+                ToWindow(start, iconBase, size, size),
                 ToWindow(start + (size - dot) / 2, dotV, dot, dot),
                 item.Presence);
         }
@@ -1716,17 +1779,17 @@ internal sealed class DockWindow : Window
         {
             // 顶部呼吸：底板高度不动，只让它在左右方向跟着张一点（左右有空间）。
             // 系数 0.36466 = 0.35 × 1.05³ × 0.9：三次各 +5% 之后用户要求板张开缩小 10%。
-            double grow = Edge == DockEdge.Top ? _breathe * 0.36466 : 0;
+            double grow = _breathe * 0.36466;
             var r = ToWindow(_layout.PlateStart - grow, v0, (_layout.PlateEnd - _layout.PlateStart) + grow * 2, v1 - v0);
             var bounds = ToScreenRect(r);
             // 玻璃、1px 描边、三层阴影现在都由 BackdropWindow 画，一次调用排完 —— 三者只有一次
             // 可见性切换，DWM 合成不可能只画出阴影而漏掉玻璃（那正是"屏幕上留一条黑边"的成因）。
             // 拖动中被拖图标的槽位会关闭、板随之缩窄，这时候不画边缘：差一帧就会露出半截深色。
-            _backdrop.SetPlate(bounds, (int)Math.Round(_m.PlateRadius * _scale), Edge, !_dragging, slide);
+            _backdrop.SetPlate(bounds, (int)Math.Round(_m.PlateRadius * _scale), !_dragging, slide);
         }
         else
         {
-            _backdrop.SetPlate(default, 0, Edge, false, 0);
+            _backdrop.SetPlate(default, 0, false, 0);
         }
         if (visible && !_plateShown)
         {
@@ -1824,7 +1887,7 @@ internal sealed class DockWindow : Window
         // When the top Dock and the music island coexist, simply suppress the hover app-name bubble.
         // No extra island displacement / clearance spring: the island yields only to plate + icons.
         if (i < 0 || _hide > 0.02 || _menuOpen || _entries[i].Bounce.IsActive
-            || (Edge == DockEdge.Top && _musicIsland is { IsShown: true }))
+            || _musicIsland is { IsShown: true })
         {
             _label.Visibility = Visibility.Collapsed;
             return;
@@ -1842,47 +1905,17 @@ internal sealed class DockWindow : Window
 
         double center = _layout.Starts[i] + _layout.Sizes[i] / 2;
         double beyond = iconBase + _layout.Sizes[i] + 10;
-        double x, y;
-        switch (Edge)
-        {
-            case DockEdge.Left:
-                x = beyond;
-                y = center - size.Height / 2;
-                break;
-            case DockEdge.Right:
-                x = _thickness - beyond - size.Width;
-                y = center - size.Height / 2;
-                break;
-            case DockEdge.Top:
-                x = Math.Clamp(center - size.Width / 2, 4, Math.Max(4, _length - size.Width - 4));
-                y = beyond;
-                break;
-            default:
-                x = Math.Clamp(center - size.Width / 2, 4, Math.Max(4, _length - size.Width - 4));
-                y = _thickness - beyond - size.Height;
-                break;
-        }
+        double x = Math.Clamp(center - size.Width / 2, 4, Math.Max(4, _length - size.Width - 4));
+        double y = beyond;
         _label.Opacity = 1;
         Canvas.SetLeft(_label, Math.Round(x));
         Canvas.SetTop(_label, Math.Round(y));
     }
 
-    /// <summary>Dock space (u along the edge, v away from it) to window coordinates.</summary>
-    Rect ToWindow(double u, double v, double lengthU, double lengthV) => Edge switch
-    {
-        DockEdge.Left => new Rect(v, u, lengthV, lengthU),
-        DockEdge.Right => new Rect(_thickness - v - lengthV, u, lengthV, lengthU),
-        DockEdge.Top => new Rect(u, v, lengthU, lengthV),
-        _ => new Rect(u, _thickness - v - lengthV, lengthU, lengthV),
-    };
+    /// <summary>Dock space (u along the top edge, v down from it) to window coordinates.</summary>
+    Rect ToWindow(double u, double v, double lengthU, double lengthV) => new(u, v, lengthU, lengthV);
 
-    (double U, double V) ToDock(Point p) => Edge switch
-    {
-        DockEdge.Left => (p.Y, p.X),
-        DockEdge.Right => (p.Y, _thickness - p.X),
-        DockEdge.Top => (p.X, p.Y),
-        _ => (p.X, _thickness - p.Y),
-    };
+    (double U, double V) ToDock(Point p) => (p.X, p.Y);
 
     /// <summary>
     /// Dock 空间（DIP）的矩形 → 屏幕像素矩形。原来三处各写一遍同样的四行换算
@@ -2004,7 +2037,8 @@ internal sealed class DockWindow : Window
             return;
         }
 
-        var menu = item is not null ? BuildItemMenu(item) : BuildDockMenu();
+        if (item is null) return;
+        var menu = BuildItemMenu(item);
         menu.Closed += () =>
         {
             _menuOpen = false;
@@ -2012,10 +2046,8 @@ internal sealed class DockWindow : Window
             EnsureAnimating();
         };
         _menuOpen = true;
-            // Dock 贴在屏幕顶部时，菜单往下弹也要让开玻璃板，否则整个盖在 Dock 上
-            int avoidTop = Edge == DockEdge.Top
-                ? _windowPx.Top + (int)Math.Round((_m.EdgeGap + _m.PlateThickness) * _scale) + 6
-                : int.MinValue;
+            // Dock 贴在屏幕顶部，菜单往下弹也要让开玻璃板，否则整个盖在 Dock 上
+            int avoidTop = _windowPx.Top + (int)Math.Round((_m.EdgeGap + _m.PlateThickness) * _scale) + 6;
             menu.Show(this, _hwnd, _foregroundAtPress, avoidTop);
         EnsureAnimating();
         e.Handled = true;
@@ -2337,9 +2369,21 @@ internal sealed class DockWindow : Window
         if (string.IsNullOrWhiteSpace(text)) return false;
         string url = text.Trim().Split('\n')[0].Trim();
         string name = Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : url;
-        AddWebApp(name, url);
+        _ = AddWebAppFromDropAsync(name, url);
         e.Effects = DragDropEffects.Link;
         return true;
+    }
+
+    static async Task AddWebAppFromDropAsync(string name, string url)
+    {
+        try
+        {
+            if (!WebApps.TryNormalizeUrl(url, out string normalized) || LaunchpadPins.WebAppExists(normalized)) return;
+            string icon = await Task.Run(() => WebApps.EnsureIcon(name, normalized));
+            int added = LaunchpadPins.AddWebApp(name, normalized, icon, out bool duplicated);
+            Log.Info($"WebApp drop -> launchpad: {normalized} added={added} duplicate={duplicated}");
+        }
+        catch (Exception ex) { Log.Error(ex, $"Adding dropped URL {url}"); }
     }
 
     void DropGhostAway()
@@ -2445,11 +2489,10 @@ internal sealed class DockWindow : Window
     /// <summary>改单个图标的处理方式，立刻重载。</summary>
     void SetIconStyle(DockItem item, string? style)
     {
-        // 先清掉启动台那边设过的覆盖：Dock 里的改动写固定项本身，两边都"最后一次改动生效"
-        _config.RemoveAppOverride(item.Target);
-        item.Config.IconStyle = style;
-        _config.Save();
+        // 图标样式统一写 AppOverrides：启动台和 Dock 都读这一份，谁最后改就以谁为准
+        item.Config.IconStyle = null;
         Icons.Forget(item.Target);
+        AppOverrides.SetStyle(item.Target, style);
         ReloadPinned();
         Log.Info($"IconStyle: {item.Name} -> {style ?? "default"}");
     }
@@ -2463,10 +2506,9 @@ internal sealed class DockWindow : Window
         };
         if (dlg.ShowDialog(this) != true) return;
 
-        _config.RemoveAppOverride(item.Target);
-        item.Config.IconPath = dlg.FileName;
-        _config.Save();
+        item.Config.IconPath = null;
         Icons.Forget(item.Target);
+        AppOverrides.SetPath(item.Target, dlg.FileName);
         ReloadPinned();
         Log.Info($"Icon: {item.Name} -> {dlg.FileName}");
     }
@@ -2523,42 +2565,40 @@ internal sealed class DockWindow : Window
             }
             if (item.Pinned)
             {
-                // 这两项已经是应用级设置：读的值要把应用设置算进来，写的时候以 Dock 为准
-                // （清掉应用设置里那份，落到固定项自己的字段上，语义是"最后一次改动生效"）
+                // 应用级设置统一写 AppOverrides（和启动台同一份、最后修改生效），
+                // 不再清掉整条 override 去改固定项旧字段——那会把启动台设过的图标样式/其它开关一起删掉。
                 bool atStart = item.OpenAtStart;
                 bool admin = item.RunAsAdmin;
                 options.Add(Loc.T("Run as Administrator"), () =>
                 {
                     bool next = !admin;
-                    _config.RemoveAppOverride(item.Target);
                     item.Config.RunAsAdmin = next;
-                    _config.Save();
+                    AppOverrides.SetRunAsAdmin(item.Target, next);
+                    ReloadPinned();
                     Log.Info($"Run as Administrator: {item.Name} = {next}");
                 }, admin, true);
                 options.Add(Loc.T("Open at Login"), () =>
                 {
-                    _config.RemoveAppOverride(item.Target);
-                    item.Config.OpenAtStart = !atStart;
-                    _config.Save();
-                    Log.Info($"Open at Login: {item.Name} = {!atStart}");
+                    bool next = !atStart;
+                    item.Config.OpenAtStart = next;
+                    AppOverrides.SetOpenAtStart(item.Target, next);
+                    ReloadPinned();
+                    Log.Info($"Open at Login: {item.Name} = {next}");
                 }, isChecked: atStart);
             }
             options.Add("选择图标…", () => PickIcon(item));
-            if (!string.IsNullOrWhiteSpace(item.Config.IconPath)
-                || !string.IsNullOrWhiteSpace(_config.AppOverrideFor(item.Target)?.IconPath))
+            if (!string.IsNullOrWhiteSpace(_config.AppOverrideFor(item.Target)?.IconPath))
                 options.Add("恢复默认图标", () =>
                 {
-                    _config.RemoveAppOverride(item.Target);
-                    item.Config.IconPath = null;
-                    _config.Save();
+                    AppOverrides.SetPath(item.Target, null);
                     Icons.Forget(item.Target);
                     ReloadPinned();
                 });
 
             // 图标样式逐项指定：默认规则是白底；个别图标可以单独改成白底/深色底/吸色/保持原样。
             var styleMenu = options.AddSubmenu("图标样式");
-            // 当前值要算上启动台的覆盖（那边设的样式在这里也得打勾），否则两个地方显示不一致
-            string? current = (_config.AppOverrideFor(item.Target)?.IconStyle ?? item.Config.IconStyle)?.Trim().ToLowerInvariant();
+            // AppOverrides 是唯一真相源（Dock 和启动台都写这里、都按最后一次修改显示）
+            string? current = _config.AppOverrideFor(item.Target)?.IconStyle?.Trim().ToLowerInvariant();
             styleMenu.Add("跟随默认", () => SetIconStyle(item, null),
                 isChecked: string.IsNullOrEmpty(current) || current == "auto");
             styleMenu.Add("白色底板", () => SetIconStyle(item, "white"), isChecked: current == "white");
@@ -2656,7 +2696,7 @@ internal sealed class DockWindow : Window
         if (index < 0) return;
         var r = ToWindow(_layout.Starts[index], _iconBase, _layout.Sizes[index], _layout.Sizes[index]);
         var anchor = ToScreenRect(r);
-        var stack = new StackWindow(item, anchor, _scale, Edge, byOutsideClick =>
+        var stack = new StackWindow(item, anchor, _scale, byOutsideClick =>
         {
             if (byOutsideClick)
             {
@@ -2720,15 +2760,6 @@ internal sealed class DockWindow : Window
 
     static bool TrashDiagnostics => WindowTracker.Diagnostics;
 
-    /// <summary>Win+1 … Win+9: the n-th app of the dock, as on the taskbar.</summary>
-    void OnNumberShortcut(int number)
-    {
-        var apps = _entries.Where(e => e.Kind == DockItemKind.App && !e.IsStart && !e.IsTrash && !e.IsFolder
-                                       && e.TargetPresence > 0 && !e.IsGhost).ToList();
-        if (number > apps.Count) return;
-        _foregroundAtPress = GetForegroundWindow();
-        OnItemClicked(apps[number - 1]);
-    }
 
     SettingsWindow? _settingsWindow;
 
@@ -2736,13 +2767,44 @@ internal sealed class DockWindow : Window
     {
         if (_settingsWindow is not null)
         {
+            if (_settingsWindow.WindowState == WindowState.Minimized) _settingsWindow.WindowState = WindowState.Normal;
             _settingsWindow.Activate();
             return;
         }
-        _settingsWindow = new SettingsWindow(_config.Settings, ApplySettings);
-        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
-        _settingsWindow.Show();
-        _settingsWindow.Activate();
+        var window = new SettingsWindow(_config.Settings, ApplySettings, AutoStart.IsEnabled, SetStartWithWindows, ReopenSettings,
+            () => AddToLaunchpadDialog.Ask(_settingsWindow), () => Application.Current.Shutdown());
+        _settingsWindow = window;
+        window.Closed += (s, _) =>
+        {
+            if (!ReferenceEquals(_settingsWindow, s)) return;
+            _settingsWindow = null;
+            // 设置窗口现在算一个普通应用窗口：关掉后立刻重新判定桌面/自动隐藏，不等 400ms 轮询。
+            _anyWindowAt = 0;
+            _tracker?.RefreshNow();
+            SyncWindows();
+            EnsureAnimating();
+        };
+        window.Show();
+        window.Activate();
+        _anyWindowAt = 0;
+        _tracker?.RefreshNow();
+        SyncWindows();
+        EnsureAnimating();
+    }
+
+    void ReopenSettings()
+    {
+        var old = _settingsWindow;
+        _settingsWindow = null;
+        old?.Close();
+        ShowSettings();
+    }
+
+    void SetStartWithWindows(bool on)
+    {
+        _config.Settings.StartWithWindows = on;
+        _config.Save();
+        AutoStart.Set(on);
     }
 
     /// <summary>Starts/stops the generic SMTC music island when its setting changes.</summary>
@@ -2924,15 +2986,13 @@ internal sealed class DockWindow : Window
         var island = _musicIsland;
         if (island is null) return;
         double amount = 0, yieldCenterY = 0;
-        if (Edge == DockEdge.Top && _config.Settings.AutoHide && _hwnd != IntPtr.Zero)
+        if (_config.Settings.AutoHide && _hwnd != IntPtr.Zero)
         {
             amount = Math.Clamp(1 - _hide, 0, 1);
             double scale = _scale > 0 ? _scale : 1;
-            // Fixed clearance below the Dock's body only: glass plate + magnified icons.
-            double bodyBottom0 = Math.Max(_m.EdgeGap + _m.PlateThickness, _m.EdgeGap + _m.Pad + _m.MaxSize);
-            double slideFactor = _m.EdgeGap + _m.PlateThickness + 6;
-            double visualBottom = bodyBottom0 - _hide * slideFactor;
-            double topDiu = visualBottom + MusicIslandWindow.YieldGapDiu;
+            // 用当前实际放大后的图标尺寸算 Dock 身体底边（而不是静态 MaxSize），收起到底时整块滑出屏幕，
+            // 岛才能回到顶部常驻位；纯公式见 IslandDockYield（有单测）。
+            double topDiu = IslandDockYield.YieldTopDiu(_m, _magnify, _hide, MusicIslandWindow.YieldGapDiu);
             yieldCenterY = _windowPx.Top + (topDiu + MusicIslandWindow.CompactPillHeight / 2) * scale;
         }
         // Only a desktop with no app windows has the Dock pinned open; then expansion below it is allowed.
@@ -2947,7 +3007,7 @@ internal sealed class DockWindow : Window
     /// </summary>
     double IslandTopOffset(Display display)
     {
-        if (Edge != DockEdge.Top || _config.Settings.AutoHide) return 0;
+        if (_config.Settings.AutoHide) return 0;
         double scale = display.Scale > 0 ? display.Scale : _scale;
         if (scale <= 0) scale = 1;
         double bodyBottom = Math.Max(_m.EdgeGap + _m.PlateThickness, _m.EdgeGap + _m.Pad + _m.MaxSize);
@@ -2993,7 +3053,7 @@ internal sealed class DockWindow : Window
     /// </summary>
     bool IslandHoldsDockNow()
     {
-        if (Edge != DockEdge.Top || !_config.Settings.AutoHide) return false;
+        if (!_config.Settings.AutoHide) return false;
         double slide = _hide * (_m.EdgeGap + _m.PlateThickness + 6);
         if (_m.EdgeGap + _m.PlateThickness - slide <= 2) return false;
         var island = _musicIsland;
@@ -3175,8 +3235,8 @@ internal sealed class DockWindow : Window
         }
         var display = CurrentDisplay();
         double topOffset = IslandTopOffset(display);
-        // 只有顶部自动隐藏 Dock 才存在“随 Dock 显隐”的舞台；Dock 在别的边或常显时保持岛常驻的现有行为。
-        bool screenCovered = _islandCoverage.Covered && Edge == DockEdge.Top && _config.Settings.AutoHide;
+        // 自动隐藏关闭时 Dock 常驻，但岛在最大化/贴靠覆盖时仍要收起（平时在 Dock 下方常驻）。
+        bool screenCovered = _islandCoverage.Covered;
         var track = _smtc.Current;
         var art = _smtc.Artwork;
         if (_musicIsland is null)
@@ -3187,8 +3247,7 @@ internal sealed class DockWindow : Window
             _musicIsland.PointerActivity = WatchIslandHold;
             Log.Info("MusicIsland: window created");
         }
-        var shadowEdge = Edge == DockEdge.Top ? DockEdge.Top : DockEdge.Bottom;
-        _musicIsland.Update(track, art, allow, display, topOffset, shadowEdge, screenCovered);
+        _musicIsland.Update(track, art, allow, display, topOffset, screenCovered);
         // If the Dock is already resting visible when media appears, attach immediately instead of waiting
         // for another Dock animation frame.
         UpdateMusicIslandDockYield();
@@ -3202,19 +3261,12 @@ internal sealed class DockWindow : Window
         var settings = _config.Settings;
         settings.Clamp();
         _config.Save();
+        Theme.SetMode(settings.Theme);
         Loc.Init(settings.Language);
         _m = BuildMetrics();
 
         if (_chosenDisplay != settings.Display) _displayName = _chosenDisplay = settings.Display; // not on other changes: the dock may have followed the pointer
         UpdateFollowTimer();
-        if (AutoStart.IsEnabled != settings.StartWithWindows) AutoStart.Set(settings.StartWithWindows);
-        if (settings.NumberShortcuts && _numberShortcuts is null) _numberShortcuts = new NumberShortcuts(OnNumberShortcut);
-        else if (!settings.NumberShortcuts)
-        {
-            _numberShortcuts?.Dispose();
-            _numberShortcuts = null;
-        }
-
         SetHideRequested(settings.AutoHide, "settings");
         // 设置里刚改的两项（勿扰本身、自动勿扰）要立刻按新状态收掉正在呼吸的通知。
         if (NotifySuppressed) StopAttentionBounces("settings");
@@ -3224,6 +3276,7 @@ internal sealed class DockWindow : Window
         UpdateFrame();
         EnsureAnimating();
         ReconcileMusicIsland();
+        ApplyTheme();
         // Edge / AutoHide 可能刚改过：重算覆盖并让 SyncMusicIsland 按新的耦合方式应用。
         _islandCoverage.Reset();
         UpdateIslandCoverage(forceSync: true);
@@ -3263,8 +3316,10 @@ internal sealed class DockWindow : Window
             return;
         }
         if (!_pinned.Remove(item)) return;
+        string? webUrl = WebApps.UrlOf(item.Config);
         _config.Items.Remove(item.Config);
         _config.Save();
+        if (webUrl is not null) LaunchpadPins.RemoveWebApp(webUrl);
         SyncWindows();
     }
 
@@ -3277,71 +3332,6 @@ internal sealed class DockWindow : Window
             _config.AppOverrideFor(item.Target)));
         CommitPinnedOrder();
         SyncWindows();
-    }
-
-    DockMenu BuildDockMenu()
-    {
-        var menu = new DockMenu();
-        menu.Add(Loc.T("{0} Settings…", AppInfo.Name), ShowSettings);
-        menu.AddSeparator();
-        // 游戏里摸不到菜单，但 Window 化的游戏仍然能看到 Dock，从这儿切最直观；全屏时用快捷键。
-        menu.Add(Loc.T("Game Mode"), () => SetGameMode(!_config.Settings.GameMode),
-            isChecked: _config.Settings.GameMode, gesture: _gameModeHotkey?.Text);
-        bool autoStart = AutoStart.IsEnabled;
-        menu.Add(Loc.T("Start with Windows"), () =>
-        {
-            _config.Settings.StartWithWindows = !autoStart;
-            _config.Save();
-            AutoStart.Set(!autoStart);
-        }, isChecked: autoStart);
-        menu.AddSeparator();
-        // 打包应用（Store / MSIX）没有能右键的 exe，只能从启动台挑：列表里有全部应用，右键即可加入。
-        menu.Add("添加应用到拓展坞…", () => LaunchpadWindow.Open());
-        menu.Add("添加网页应用…", () => PromptAddWebApp());
-        menu.Add(Loc.T("Quit {0}", AppInfo.Name), () => Application.Current.Shutdown());
-        return menu;
-    }
-
-    /// <summary>弹小窗输入名称/网址，然后用浏览器应用模式加一个 Dock 项。</summary>
-    void PromptAddWebApp()
-    {
-        var answer = AddWebAppDialog.Ask(this);
-        if (answer is null) return;
-        AddWebApp(answer.Value.Name, answer.Value.Url);
-    }
-
-    /// <summary>把网页应用加进 Dock：Target 用浏览器，Arguments 用 --app=URL（无地址栏、独立任务栏项）。</summary>
-    internal void AddWebApp(string name, string url)
-    {
-        string? browser = FindBrowser();
-        if (browser is null) { Log.Info("WebApp: no Chrome/Edge found"); return; }
-
-        var config = new DockItemConfig
-        {
-            Name = name,
-            Target = browser,
-            Arguments = "--app=" + url + " --window-size=1280,880",
-        };
-        _pinned.Add(new DockItem(config));
-        CommitPinnedOrder();
-        RebuildEntries();
-        SyncWindows();
-        UpdateFrame();
-        Log.Info($"WebApp: pinned <{name}> -> {url}");
-    }
-
-    static string? FindBrowser()
-    {
-        string[] candidates =
-        {
-            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "Chrome", "Application", "chrome.exe"),
-            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google", "Chrome", "Application", "chrome.exe"),
-            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Google", "Chrome", "Application", "chrome.exe"),
-            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe"),
-            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft", "Edge", "Application", "msedge.exe"),
-        };
-        foreach (var candidate in candidates) if (File.Exists(candidate)) return candidate;
-        return null;
     }
 
     void SetHovered(bool hovered)
@@ -3429,14 +3419,9 @@ internal sealed class DockWindow : Window
             return;
         }
         var target = Displays.FromPoint(p);
-        bool atEdge = Edge switch
-        {
-            DockEdge.Left => p.X <= target.Bounds.Left,
-            DockEdge.Right => p.X >= target.Bounds.Right - 1,
-            _ => p.Y >= target.Bounds.Bottom - 1,
-        };
+        bool atEdge = p.Y <= target.Bounds.Top;
         // An edge shared with another monitor is a way through, not the end of the screen.
-        if (!atEdge || target.HasNeighbourBeyond(Edge, p))
+        if (!atEdge || target.HasNeighbourAbove(p))
         {
             _edgeDwell = 0;
             return;
@@ -3613,13 +3598,20 @@ internal sealed class DockWindow : Window
                 SetGameMode(!_config.Settings.GameMode);
                 handled = true;
                 return IntPtr.Zero;
-            case DndTray.CallbackMessage:
-                // 通知区域那个月亮被点了（左键或右键都切换）：wParam 是图标 id，lParam 是鼠标消息。
-                if ((int)lParam is WM_LBUTTONUP or WM_RBUTTONUP or WM_CONTEXTMENU)
+            case TrayIcon.CallbackMessage:
+                // 托盘图标：左键直接打开设置；右键弹出菜单（含设置与打游戏勿扰）。
+                switch ((int)lParam)
                 {
-                    SetGameMode(!_config.Settings.GameMode);
-                    handled = true;
-                    return IntPtr.Zero;
+                    case WM_LBUTTONUP:
+                    case WM_LBUTTONDBLCLK:
+                        ShowSettings();
+                        handled = true;
+                        return IntPtr.Zero;
+                    case WM_RBUTTONUP:
+                    case WM_CONTEXTMENU:
+                        ShowTrayMenu();
+                        handled = true;
+                        return IntPtr.Zero;
                 }
                 break;
             case WM_ENDSESSION when wParam != IntPtr.Zero:
@@ -3648,6 +3640,8 @@ internal sealed class DockWindow : Window
                 _appBar?.Reregister();
                 SchedulePlace();
             }
+            // 托盘图标挂在 Explorer 上，Explorer 重启后必须重新 NIM_ADD。
+            _tray?.Readd();
         }
         else if (msg == _quitMessage && _quitMessage != 0)
         {
@@ -3845,15 +3839,8 @@ internal sealed class DockWindow : Window
         if (tray == IntPtr.Zero || !IsWindowVisible(tray)) return false;
         if (!GetWindowRect(tray, out var rect)) return false;
         var bounds = CurrentDisplay().Bounds;
-        // 只有任务栏占着**Dock 这一条边**时才让开：任务栏在顶部、Dock 在底部是可以共存的，
-        // 早先的判据是"任务栏滑进屏幕内就让开"，于是把任务栏固定在顶部的用户会看到 Dock 永远不出现。
-        return Edge switch
-        {
-            DockEdge.Left => rect.Left <= bounds.Left + 4,
-            DockEdge.Right => rect.Right >= bounds.Right - 4,
-            DockEdge.Top => rect.Top <= bounds.Top + 4,
-            _ => rect.Bottom >= bounds.Bottom - 4,
-        };
+        // Dock 固定在顶部：只有原生任务栏也占着顶部这条边时才让开。
+        return rect.Top <= bounds.Top + 4;
     }
 
     /// <summary>原生任务栏露出来时把 Dock 与玻璃板让开，避免两条叠在一起。</summary>
@@ -4359,6 +4346,16 @@ internal sealed class DockWindow : Window
         foreach (var view in _views.Values) view.Refresh();
         _backdrop.ApplyTheme();
         _musicIsland?.ApplyTheme();
+    }
+
+    /// <summary>图标解码尺寸变了：后台按新尺寸重载当前图标，完成后 UI 线程换掉 Image.Source。</summary>
+    async void ReloadIconsForScale()
+    {
+        var items = _entries.ToList();
+        if (items.Count == 0) return;
+        try { await Task.Run(() => { foreach (var item in items) item.ReloadIcon(); }); }
+        catch (Exception ex) { Log.Error(ex, "Reloading icons after a size change"); return; }
+        foreach (var view in _views.Values) view.Refresh();
     }
 
     /// <summary>切深浅色后后台重画 Dock 图标（描边深浅两套）；完成后回到 UI 线程换掉 Image.Source。</summary>

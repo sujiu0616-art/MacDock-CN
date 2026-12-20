@@ -43,13 +43,14 @@ internal sealed class DockItem
         var iconPath = app?.IconPath ?? config.IconPath;
         _style = style;
         _iconPath = iconPath;
+        Identity = IsFolder ? AppIdentity.None : AppIdentity.FromTarget(config.Target); // a folder owns no windows
+        // 和启动台用同一个 hint（解析后的 exe/AUMID）：同一个 .lnk 在 Dock 和启动台才会得到同一张图标。
         Icon = !string.IsNullOrWhiteSpace(iconPath)
             ? Icons.FromFile(iconPath, style)
-            : Icons.For(config.Target, style);
+            : Icons.For(config.Target, style, hint: Identity.ExePath ?? Identity.Aumid ?? config.Target);
         // 应用级偏好优先，其次固定项的旧字段：这样"登录时启动 / 以管理员运行"不再依赖是否固定在 Dock 里
         RunAsAdmin = app?.RunAsAdmin ?? config.RunAsAdmin;
         OpenAtStart = app?.OpenAtStart ?? config.OpenAtStart;
-        Identity = IsFolder ? AppIdentity.None : AppIdentity.FromTarget(config.Target); // a folder owns no windows
         if (IsFolder && string.IsNullOrWhiteSpace(config.Name))
         {
             config.Name = ShellItems.DisplayName(config.Target) ?? Path.GetFileName(Path.TrimEndingDirectorySeparator(expanded));
@@ -126,7 +127,7 @@ internal sealed class DockItem
         var target = Config.Target;
         Icon = !string.IsNullOrWhiteSpace(_iconPath)
             ? Icons.FromFile(_iconPath, _style)
-            : target.Length > 0 ? Icons.For(target, _style) : null;
+            : target.Length > 0 ? Icons.For(target, _style, hint: Identity.ExePath ?? Identity.Aumid ?? target) : null;
     }
 
     /// <summary>Open windows of this app, most recently used first.</summary>

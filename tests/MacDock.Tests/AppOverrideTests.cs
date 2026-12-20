@@ -56,6 +56,33 @@ public class AppOverrideTests
     }
 
     [Fact]
+    public void The_last_duplicate_override_wins_and_migration_collapses_it()
+    {
+        var config = new DockConfig();
+        config.AppOverrides.Add(new AppOverride { Target = Exe, IconStyle = "white" });
+        config.AppOverrides.Add(new AppOverride { Target = Exe.ToUpperInvariant(), IconStyle = "fill" });
+
+        Assert.Equal("fill", config.AppOverrideFor(Exe)!.IconStyle);
+
+        Assert.True(config.Migrate());
+        Assert.Single(config.AppOverrides);
+        Assert.Equal("fill", config.AppOverrides[0].IconStyle);
+        Assert.False(config.Migrate());
+    }
+
+    [Fact]
+    public void Display_names_used_for_shell_exe_aliases_are_normalized()
+    {
+        Assert.Equal("filmcraft", AppTargets.NormalizeName("FilmCraft"));
+        Assert.Equal("filmcraft", AppTargets.NormalizeName("film-craft"));
+        Assert.Null(AppTargets.NormalizeName("ab"));
+        Assert.True(AppTargets.NamesIntersect(["filmcraft"], ["FilmCraft"]));
+        Assert.False(AppTargets.NamesIntersect(["filmcraft"], ["photocraft"]));
+        Assert.True(AppTargets.Same(@"C:\apps\A.exe", @"c:\APPS\a.EXE"));
+        Assert.False(AppTargets.Same("", @"C:\apps\a.exe"));
+    }
+
+    [Fact]
     public void App_settings_do_not_pin_the_app()
     {
         var config = new DockConfig();

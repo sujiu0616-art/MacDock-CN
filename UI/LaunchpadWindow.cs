@@ -76,7 +76,7 @@ internal sealed class LaunchpadWindow : Window
     readonly Grid _grid = new();                // 7 × 4 图标栅格
     readonly StackPanel _dots = new();
     readonly TextBox _search;
-    readonly Border _searchBox;
+    readonly SquircleSurface _searchBox;
     readonly TextBlock _placeholder;
     readonly TextBlock _message;
     readonly ScaleTransform _entrance = new(1, 1);   // 保持 1：不做整屏缩放动画
@@ -189,11 +189,11 @@ internal sealed class LaunchpadWindow : Window
         field.Children.Add(_placeholder);
         field.Children.Add(_search); // 放在占位文字上面，才点得到、输得进
 
-        _searchBox = new Border
+        _searchBox = new SquircleSurface
         {
             Width = SearchWidth,
             Height = SearchHeight,
-            CornerRadius = new CornerRadius(SearchHeight / 2),
+            Radius = SearchHeight / 2,
             Background = dark ? DarkField : LightField,
             BorderBrush = dark ? DarkFieldBorder : LightFieldBorder,
             BorderThickness = new Thickness(1),
@@ -715,6 +715,19 @@ internal sealed class LaunchpadWindow : Window
         // 统一的 macOS 风格弹窗（原来是 WPF ContextMenu，白底直角，和启动台完全不搭）
         var menu = new PopMenu();
         menu.Add(Loc.T("Open"), () => Launch(entry));
+        if (entry.IsWebApp)
+        {
+            menu.Add("从启动台移除", () => RemoveFromLaunchpad(entry));
+            _menu = menu;
+            menu.Closed += () =>
+            {
+                _menu = null;
+                ClearHighlight();
+                if (!_closing) FocusSearch();
+            };
+            if (GetCursorPos(out var wp)) menu.Show(wp.X, wp.Y);
+            return;
+        }
 
         var config = DockConfig.LoadOrCreate();
         var pinned = PinnedEntries.Find(config, entry.Shortcut);
@@ -791,6 +804,14 @@ internal sealed class LaunchpadWindow : Window
     /// <summary>移除手动加入启动台的一条（只删配置里的手动条目，不碰开始菜单、不碰 Dock 固定项）。</summary>
     void RemoveFromLaunchpad(LaunchpadEntry entry)
     {
+        if (entry.IsWebApp)
+        {
+            string url = entry.WebUrl ?? entry.Shortcut;
+            if (!LaunchpadPins.RemoveWebApp(url)) return;
+            _all.RemoveAll(e => e.IsWebApp && WebApps.SameUrl(e.WebUrl, url));
+            ApplyFilter();
+            return;
+        }
         if (!LaunchpadPins.Unpin(entry.Shortcut)) return;
         _all.RemoveAll(e => e.IsCustom && LaunchpadPins.SameEntry(e, entry.Shortcut));
         ApplyFilter();
@@ -910,7 +931,7 @@ internal sealed class LaunchpadWindow : Window
     {
         readonly LaunchpadWindow _owner;
         readonly Image _icon;
-        readonly Border _bubble;
+        readonly SquircleSurface _bubble;
         readonly TextBlock _label;
 
         public TileView(LaunchpadWindow owner, LaunchpadEntry entry)
@@ -943,10 +964,10 @@ internal sealed class LaunchpadWindow : Window
             TextOptions.SetTextFormattingMode(_label, TextFormattingMode.Display);
             // 不再给每个标签加 DropShadowEffect：28 个/页 × 软件光栅化，翻页时最贵的一笔。
 
-            _bubble = new Border
+            _bubble = new SquircleSurface
             {
                 Child = _label,
-                CornerRadius = new CornerRadius(7),
+                Radius = 7,
                 Padding = new Thickness(7, 2, 7, 3),
                 Margin = new Thickness(0, 7, 0, 0),
                 Background = Brushes.Transparent,
@@ -960,10 +981,10 @@ internal sealed class LaunchpadWindow : Window
             stack.Children.Add(_icon);
             stack.Children.Add(_bubble);
 
-            Root = new Border
+            Root = new SquircleSurface
             {
                 Child = stack,
-                CornerRadius = new CornerRadius(14),
+                Radius = 14,
                 Padding = new Thickness(6),
                 Margin = new Thickness(3),
                 BorderThickness = new Thickness(1), // 常驻 1px：选中时不会因为加边框把图标挤动
@@ -989,7 +1010,7 @@ internal sealed class LaunchpadWindow : Window
 
         public LaunchpadEntry Entry { get; }
 
-        public Border Root { get; }
+        public SquircleSurface Root { get; }
 
         int Slot => (int)(Grid.GetColumn(Root) + Grid.GetRow(Root) * LaunchpadModel.Columns);
 
@@ -1098,6 +1119,7 @@ internal sealed class LaunchpadApp : Application
             args.Handled = true;
         };
         Theme.Refresh();
+        Theme.SetMode(DockConfig.LoadOrCreate().Settings.Theme);
         Loc.Init(DockConfig.LoadOrCreate().Settings.Language);
         Log.Info("Launchpad opened from the command line");
         MainWindow = LaunchpadWindow.Open();

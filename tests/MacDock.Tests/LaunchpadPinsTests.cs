@@ -92,6 +92,49 @@ public class LaunchpadPinsTests
     }
 
     [Fact]
+    public void Merge_adds_web_apps_and_skips_duplicate_urls()
+    {
+        var pinned = new List<DockItemConfig>
+        {
+            new() { Name = "Example", Target = "https://example.com", Url = "https://example.com" },
+            new() { Name = "Example again", Target = "https://EXAMPLE.com/", Url = "https://EXAMPLE.com/" },
+        };
+
+        var merged = LaunchpadPins.Merge([], pinned);
+
+        var entry = Assert.Single(merged);
+        Assert.True(entry.IsWebApp);
+        Assert.Equal("Example", entry.Name);
+        Assert.Equal("https://example.com/", entry.WebUrl);
+        Assert.True(entry.IsCustom);
+        Assert.True(LaunchpadPins.SameEntry(entry, "https://EXAMPLE.com"));
+    }
+
+    [Fact]
+    public void AdjustIcon_uses_the_cached_website_icon_for_a_web_app()
+    {
+        var file = Path.Combine(Path.GetTempPath(), "macdock-web-icon-" + Guid.NewGuid().ToString("N") + ".png");
+        var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "macdock-web-" + Guid.NewGuid().ToString("N"))).FullName;
+        var helper = typeof(LaunchpadIconTests).GetMethod("SaveTinyPng", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(helper);
+        helper!.Invoke(null, [file]);
+        try
+        {
+            var entry = new LaunchpadEntry("Example", "https://example.com/", "https://example.com/", true,
+                webUrl: "https://example.com/", iconPath: file);
+            var config = new DockConfig();
+            var icon = LaunchpadModel.AdjustIcon(entry, config);
+            Assert.NotNull(icon);
+            Assert.Equal(128, ((System.Windows.Media.Imaging.BitmapSource)icon!).PixelWidth);
+        }
+        finally
+        {
+            File.Delete(file);
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Pin_rejects_a_target_that_does_not_exist()
     {
         var missing = Path.Combine(Path.GetTempPath(), "macdock-missing-" + Guid.NewGuid().ToString("N") + ".exe");

@@ -35,6 +35,7 @@ internal sealed class NewFileWindow : Window
         using var mutex = new Mutex(true, @"Local\MacDock.NewFile", out bool first);
         if (!first) return 0;
         Theme.Refresh();
+        Theme.SetMode(DockConfig.LoadOrCreate().Settings.Theme);
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
         return app.Run(new NewFileWindow());
     }
@@ -64,11 +65,11 @@ internal sealed class NewFileWindow : Window
         Foreground = _fg;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
 
-        var root = new Border
+        var root = new SquircleSurface
         {
             Margin = new Thickness(20),
             Padding = new Thickness(28, 24, 28, 26),
-            CornerRadius = new CornerRadius(22),
+            Radius = 22,
             Background = surface,
             BorderBrush = line,
             BorderThickness = new Thickness(1),
@@ -186,9 +187,9 @@ internal sealed class NewFileWindow : Window
 
     TextBlock Caption(string text) => new() { Text = text, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = _muted, Margin = new Thickness(0, 0, 0, 6) };
 
-    Border WrapField(UIElement child) => new()
+    SquircleSurface WrapField(UIElement child) => new()
     {
-        Background = _fieldBg, BorderBrush = _fieldBorder, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
+        Background = _fieldBg, BorderBrush = _fieldBorder, BorderThickness = new Thickness(1), Radius = 8,
         Padding = new Thickness(11, 5, 11, 5), Child = child,
     };
 

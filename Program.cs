@@ -63,6 +63,7 @@ internal sealed class App : Application
 
         Theme.Refresh();
         var config = DockConfig.LoadOrCreate();
+        Theme.SetMode(config.Settings.Theme);
         Loc.Init(config.Settings.Language);
         // 自启的真相在设置里：开着就补 Run 键/登录任务，关着就把残留清掉（安装包会无条件写入）。
         AutoStart.Reconcile(config.Settings.StartWithWindows);

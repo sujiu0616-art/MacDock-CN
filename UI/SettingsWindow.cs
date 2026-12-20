@@ -1,183 +1,634 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Threading;
 using MacDock.Core;
 
 namespace MacDock.UI;
 
-/// <summary>The settings of the dock. Every change is applied and saved as soon as it is made.</summary>
-internal sealed class SettingsWindow : Window
+/// <summary>
+/// MacDock 设置窗口：自绘深/浅色卡片界面，所有圆角统一走 <see cref="Squircle"/>。
+/// 改动在 40ms 防抖后应用（滑块拖动中 Dock 实时预览）；关闭时先落盘未应用的变化。
+/// </summary>
+internal sealed partial class SettingsWindow : Window
 {
     readonly DockSettings _settings;
     readonly Action _apply;
+    readonly Action<bool> _setAutoStart;
+    readonly Action _reopen;
+    readonly Action _addApp;
+    readonly Action _quit;
+    readonly UiTheme _theme;
     readonly Brush _text, _subtle;
-    readonly FontFamily _font = new("Segoe UI Variable Text, Segoe UI");
+    readonly FontFamily _font = Typo.Ui;
+    readonly DispatcherTimer _applyTimer;
     bool _loading = true;
+    bool _pendingApply;
 
-    public SettingsWindow(DockSettings settings, Action apply)
+    public SettingsWindow(DockSettings settings, Action apply, bool autoStart, Action<bool> setAutoStart,
+        Action reopen, Action addApp, Action quit)
     {
         _settings = settings;
         _apply = apply;
+        _setAutoStart = setAutoStart;
+        _reopen = reopen;
+        _addApp = addApp;
+        _quit = quit;
         bool dark = Theme.IsDark;
-        _text = new SolidColorBrush(dark ? Color.FromRgb(0xF5, 0xF5, 0xF7) : Color.FromRgb(0x1D, 0x1D, 0x1F));
-        _subtle = new SolidColorBrush(dark ? Color.FromRgb(0xB4, 0xB4, 0xB8) : Color.FromRgb(0x5C, 0x5C, 0x60));
+        _theme = new UiTheme(dark);
+        _text = _theme.Text;
+        _subtle = _theme.Muted;
+        _applyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+        _applyTimer.Tick += (_, _) => FlushApply();
+        Closed += (_, _) => { _updateCts?.Cancel(); FlushApply(); };
 
         Title = Loc.T("{0} Settings", AppInfo.Name);
-        Width = 460;
-        SizeToContent = SizeToContent.Height;
+        WindowStyle = WindowStyle.None;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        ShowInTaskbar = true;
         ResizeMode = ResizeMode.NoResize;
+        Width = 548;
+        SizeToContent = SizeToContent.Height;
+        MaxHeight = Math.Max(420, SystemParameters.WorkArea.Height - 24);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = new SolidColorBrush(dark ? Color.FromRgb(0x20, 0x20, 0x22) : Color.FromRgb(0xF6, 0xF6, 0xF8));
         FontFamily = _font;
         Foreground = _text;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+        TextOptions.SetTextRenderingMode(this, TextRenderingMode.Grayscale);
 
-        var panel = new StackPanel { Margin = new Thickness(24, 8, 24, 20) };
-        panel.Children.Add(Heading(Loc.T("Appearance")));
-        panel.Children.Add(SliderRow(Loc.T("Icon size"), 24, 96, _settings.IconSize, v => _settings.IconSize = v));
-        panel.Children.Add(Check(Loc.T("Magnify icons under the pointer"), _settings.Magnification, v => _settings.Magnification = v));
-        panel.Children.Add(SliderRow(Loc.T("Magnified size"), 48, 160, _settings.MagnifiedSize, v => _settings.MagnifiedSize = v));
+        var content = new StackPanel { Margin = new Thickness(20, 10, 24, 14) };
 
-        panel.Children.Add(Heading(Loc.T("Position")));
-        panel.Children.Add(EdgeRow());
-        panel.Children.Add(Check(Loc.T("Hide automatically"), _settings.AutoHide, v => _settings.AutoHide = v));
-        panel.Children.Add(DisplayRow());
-        panel.Children.Add(Check(Loc.T("Follow the pointer to the bottom edge of another display"), _settings.FollowPointer, v => _settings.FollowPointer = v));
+        // ── 外观 ─────────────────────────────────────────────
+        UIElement themeRow = BuildThemeRow();
+        Grid ratioRow = BuildSliderRow(Loc.T("Magnification ratio"), Loc.T("How much an icon grows under the pointer"), 100, 200,
+            Math.Clamp(Math.Round(_settings.MagnificationRatio * 100), 100, 200), "%",
+            v =>
+            {
+                _settings.SetMagnificationRatio(v / 100.0);
+                ScheduleApply();
+            }, out var ratioSlider, out var ratioInput);
+        ratioRow.IsEnabled = _settings.Magnification;
+        ratioSlider.IsEnabled = _settings.Magnification;
+        ratioInput.IsEnabled = _settings.Magnification;
 
-        panel.Children.Add(Heading(Loc.T("System")));
-        panel.Children.Add(Check(Loc.T("Start with Windows"), _settings.StartWithWindows, v => _settings.StartWithWindows = v));
-        panel.Children.Add(Check(Loc.T("Win+1 … Win+9 open the Dock's apps"), _settings.NumberShortcuts, v => _settings.NumberShortcuts = v));
-        panel.Children.Add(Check(Loc.T("Game Mode: no notification bouncing"), _settings.GameMode, v => _settings.GameMode = v));
-        panel.Children.Add(Check(Loc.T("Turn Game Mode on while a full-screen app is in front"), _settings.GameModeAuto, v => _settings.GameModeAuto = v));
-        panel.Children.Add(Check(Loc.T("Show the music island while something is playing"), _settings.MusicIsland, v => _settings.MusicIsland = v));
-        panel.Children.Add(new TextBlock
+        Grid iconRow = BuildSliderRow(Loc.T("Icon size"), Loc.T("Resting size of Dock icons"), 24, 96, _settings.IconSize, "px",
+            v =>
+            {
+                double ratio = Math.Clamp(ratioSlider.Value / 100.0, DockSettings.MinMagnificationRatio, DockSettings.MaxMagnificationRatio);
+                _settings.IconSize = Math.Round(v);
+                _settings.SetMagnificationRatio(ratio);
+                ratioSlider.SetValue(Math.Clamp(Math.Round(_settings.MagnificationRatio * 100), 100, 200), notify: false);
+                ratioInput.Text = ((int)Math.Round(ratioSlider.Value)).ToString();
+                ScheduleApply();
+            }, out var iconSlider, out var iconInput);
+
+        Grid magnifyRow = BuildToggleRow(Loc.T("Magnify icons under the pointer"), null, _settings.Magnification, v =>
         {
-            Text = Loc.T("Game Mode shortcut: {0}", _settings.GameModeHotkey.Replace("+", " + ")),
-            Foreground = _subtle,
-            FontSize = 12,
-            Margin = new Thickness(0, 2, 0, 0),
-            TextWrapping = TextWrapping.Wrap,
+            _settings.Magnification = v;
+            ratioRow.IsEnabled = v;
+            ratioSlider.IsEnabled = v;
+            ratioInput.IsEnabled = v;
         });
-        panel.Children.Add(LanguageRow());
 
-        Content = panel;
+        var appearance = Section(Loc.T("Appearance"), themeRow, iconRow, magnifyRow, ratioRow);
+        content.Children.Add(appearance);
+
+        // ── Dock ─────────────────────────────────────────────
+        var dockRows = new List<UIElement>
+        {
+            BuildToggleRow(Loc.T("Hide automatically"), Loc.T("Keep the Dock hidden until the pointer reaches the top edge"),
+                _settings.AutoHide, v => _settings.AutoHide = v),
+        };
+        var displays = Displays.All();
+        if (displays.Count > 1)
+        {
+            dockRows.Add(BuildDisplayRow(displays));
+            dockRows.Add(BuildToggleRow(Loc.T("Follow the pointer to the top edge of another display"), null,
+                _settings.FollowPointer, v => _settings.FollowPointer = v));
+        }
+        content.Children.Add(Section(Loc.T("Dock"), dockRows.ToArray()));
+
+        // ── 打游戏勿扰（两项收在同一分区，快捷键作为说明）──
+        string shortcut = _settings.GameModeHotkey.Replace("+", " + ");
+        var gameModeRows = new UIElement[]
+        {
+            BuildToggleRow(Loc.T("Game Mode"),
+                Loc.T("Suppress notification bouncing (and keep the Dock from lingering for notifications)") + "\n" + Loc.T("Shortcut: {0}", shortcut),
+                _settings.GameMode, v => _settings.GameMode = v),
+            BuildToggleRow(Loc.T("Turn Game Mode on while a full-screen app is in front"), null,
+                _settings.GameModeAuto, v => _settings.GameModeAuto = v),
+        };
+        content.Children.Add(Section(Loc.T("Game Mode"), gameModeRows));
+
+        // ── 功能 ─────────────────────────────────────────────
+        content.Children.Add(Section(Loc.T("Features"),
+            BuildToggleRow(Loc.T("Show the music island while something is playing"),
+                Loc.T("Show a compact now-playing island at the top while media is playing"),
+                _settings.MusicIsland, v => _settings.MusicIsland = v)));
+
+        // ── 系统 ─────────────────────────────────────────────
+        content.Children.Add(Section(Loc.T("System"),
+            BuildToggleRow(Loc.T("Start with Windows"), null, autoStart, v => _setAutoStart(v)),
+            BuildLanguageRow()));
+
+        // ── 快捷操作（与 Dock 空白处右键菜单一致）────────────
+        content.Children.Add(Section(Loc.T("Quick actions"),
+            ActionRow(Loc.T("Add app to Launchpad"), _addApp)));
+
+        // ── 关于：版本信息 / 软件更新 / 项目与组件 ──────────
+        content.Children.Add(AboutSection());
+
+        // ── 页脚：版本号 + 退出 ──────────────────────────────
+        content.Children.Add(Footer());
+
+        var scroll = new SquircleScrollViewer(content, _theme);
+
+        var frame = new SquircleSurface
+        {
+            Background = _theme.Window,
+            BorderBrush = _theme.Border,
+            BorderThickness = new Thickness(1),
+            Radius = 18,
+            Margin = new Thickness(18),
+            Effect = new DropShadowEffect
+            {
+                BlurRadius = 30,
+                ShadowDepth = 7,
+                Direction = 270,
+                Opacity = dark ? 0.5 : 0.24,
+                Color = Colors.Black,
+            },
+        };
+        var layout = new Grid();
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(46) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        layout.Children.Add(BuildTitleBar());
+        var divider = new Border { Height = 1, Background = _theme.Divider };
+        Grid.SetRow(divider, 1);
+        layout.Children.Add(divider);
+        Grid.SetRow(scroll, 2);
+        layout.Children.Add(scroll);
+        frame.Child = layout;
+        Content = frame;
+
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) { e.Handled = true; Close(); }
+        };
         _loading = false;
     }
 
-    TextBlock Heading(string text) => new()
-    {
-        Text = text,
-        FontSize = 15,
-        FontWeight = FontWeights.SemiBold,
-        Foreground = _text,
-        Margin = new Thickness(0, 14, 0, 6),
-    };
+    IntPtr _ownAppHandle;
 
-    CheckBox Check(string text, bool value, Action<bool> set)
+    protected override void OnSourceInitialized(EventArgs e)
     {
-        var box = new CheckBox { Content = text, IsChecked = value, Foreground = _text, Margin = new Thickness(0, 5, 0, 5) };
-        void Changed(object? sender, RoutedEventArgs e)
-        {
-            if (_loading) return;
-            set(box.IsChecked == true);
-            _apply();
-        }
-        box.Checked += Changed;
-        box.Unchecked += Changed;
-        return box;
+        base.OnSourceInitialized(e);
+        _ownAppHandle = new WindowInteropHelper(this).Handle;
+        WindowRules.RegisterOwnAppWindow(_ownAppHandle);
     }
 
-    UIElement SliderRow(string label, double min, double max, double value, Action<double> set)
+    protected override void OnClosed(EventArgs e)
     {
-        var grid = new Grid { Margin = new Thickness(0, 5, 0, 5) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
-        var name = new TextBlock { Text = label, Foreground = _text, VerticalAlignment = VerticalAlignment.Center };
-        var slider = new Slider { Minimum = min, Maximum = max, Value = Math.Clamp(value, min, max), SmallChange = 1, LargeChange = 8, VerticalAlignment = VerticalAlignment.Center };
-        var number = new TextBlock { Text = ((int)slider.Value).ToString(), Foreground = _subtle, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        slider.ValueChanged += (_, e) =>
+        WindowRules.UnregisterOwnAppWindow(_ownAppHandle);
+        _ownAppHandle = IntPtr.Zero;
+        base.OnClosed(e);
+    }
+
+    // ── 标题栏 / 页脚 ─────────────────────────────────────────
+
+    UIElement BuildTitleBar()
+    {
+        var bar = new Grid { Background = Brushes.Transparent, Height = 46 };
+        bar.MouseLeftButtonDown += (_, e) =>
         {
-            number.Text = ((int)Math.Round(e.NewValue)).ToString();
-            if (_loading) return;
-            set(Math.Round(e.NewValue));
-            _apply();
+            if (e.ButtonState == MouseButtonState.Pressed) DragMove();
         };
-        Grid.SetColumn(slider, 1);
-        Grid.SetColumn(number, 2);
-        grid.Children.Add(name);
-        grid.Children.Add(slider);
-        grid.Children.Add(number);
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var title = new TextBlock
+        {
+            Text = Title,
+            FontFamily = _font,
+            FontSize = 14,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = _theme.Text,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(20, 0, 0, 0),
+        };
+        Typo.Crisp(title);
+        bar.Children.Add(title);
+
+        var glyph = new TextBlock
+        {
+            Text = "\uE8BB",
+            FontFamily = Typo.Icons,
+            FontSize = 11,
+            Foreground = _theme.Muted,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var close = new SquircleSurface
+        {
+            Width = 28,
+            Height = 28,
+            Radius = 14,
+            Background = Brushes.Transparent,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0),
+            Cursor = Cursors.Hand,
+            Child = glyph,
+        };
+        close.MouseEnter += (_, _) => close.Background = _theme.CloseHover;
+        close.MouseLeave += (_, _) => close.Background = Brushes.Transparent;
+        // 必须拦住 MouseDown：标题栏的 DragMove 挂在冒泡上，不拦的话点叉会进入拖动、吞掉 MouseUp。
+        close.MouseLeftButtonDown += (_, e) => { e.Handled = true; };
+        close.MouseLeftButtonUp += (_, e) => { e.Handled = true; Close(); };
+        Grid.SetColumn(close, 1);
+        bar.Children.Add(close);
+        return bar;
+    }
+
+    UIElement Footer()
+    {
+        var grid = new Grid { Margin = new Thickness(4, 0, 4, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        string version = AppInfo.Version;
+        var label = new TextBlock
+        {
+            Text = Loc.T("Version {0}", version),
+            FontFamily = _font,
+            FontSize = 11.5,
+            Foreground = _theme.Muted,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Typo.Crisp(label);
+        grid.Children.Add(label);
+
+        var quit = new SquircleSurface
+        {
+            Background = _theme.Field,
+            BorderBrush = _theme.Border,
+            BorderThickness = new Thickness(1),
+            Radius = 9,
+            Padding = new Thickness(14, 7, 14, 7),
+            Cursor = Cursors.Hand,
+            Child = new TextBlock
+            {
+                Text = Loc.T("Quit {0}", AppInfo.Name),
+                FontFamily = _font,
+                FontSize = 12.5,
+                Foreground = _theme.Text,
+            },
+        };
+        quit.MouseEnter += (_, _) => quit.Background = _theme.FieldHover;
+        quit.MouseLeave += (_, _) => quit.Background = _theme.Field;
+        quit.MouseLeftButtonUp += (_, e) => { e.Handled = true; _quit(); };
+        Grid.SetColumn(quit, 1);
+        grid.Children.Add(quit);
         return grid;
     }
 
-    /// <summary>界面的语言。菜单立刻换语言，这个窗口本身要重新打开才换。</summary>
-    UIElement LanguageRow()
+    // ── 分区与行 ─────────────────────────────────────────────
+
+    UIElement Section(string heading, params UIElement[] rows)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 5) };
-        row.Children.Add(new TextBlock { Text = Loc.T("Language"), Foreground = _text, Width = 190, VerticalAlignment = VerticalAlignment.Center });
-        // 显示名直接由 Loc.Languages 生成：顺序天然对齐，加一门语言不用再改这里。
+        var section = new StackPanel { Margin = new Thickness(0, 0, 0, 11) };
+        var head = new TextBlock
+        {
+            Text = heading,
+            FontFamily = _font,
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = _theme.Muted,
+            Margin = new Thickness(4, 0, 4, 5),
+        };
+        Typo.Crisp(head);
+        section.Children.Add(head);
+
+        var body = new StackPanel();
+        foreach (var row in rows) body.Children.Add(row);
+        var card = new SquircleSurface
+        {
+            Background = _theme.Card,
+            BorderBrush = _theme.Border,
+            BorderThickness = new Thickness(1),
+            Radius = 14,
+            Padding = new Thickness(16, 5, 16, 5),
+            Child = body,
+        };
+        section.Children.Add(card);
+        return section;
+    }
+
+    static StackPanel LabelStack(string title, string? description, FontFamily font, Brush text, Brush muted, double titleSize = 13.5)
+    {
+        var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var label = new TextBlock
+        {
+            Text = title,
+            FontFamily = font,
+            FontSize = titleSize,
+            Foreground = text,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        Typo.Crisp(label);
+        stack.Children.Add(label);
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            var desc = new TextBlock
+            {
+                Text = description,
+                FontFamily = font,
+                FontSize = 11.5,
+                Foreground = muted,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0),
+                LineHeight = 16,
+            };
+            Typo.Crisp(desc);
+            stack.Children.Add(desc);
+        }
+        return stack;
+    }
+
+    static Grid ControlRow(StackPanel left, FrameworkElement control)
+    {
+        var grid = new Grid { Margin = new Thickness(0, 5, 0, 5) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.Children.Add(left);
+        control.VerticalAlignment = VerticalAlignment.Center;
+        control.Margin = new Thickness(16, 0, 0, 0);
+        Grid.SetColumn(control, 1);
+        grid.Children.Add(control);
+        return grid;
+    }
+
+    Grid BuildToggleRow(string title, string? description, bool value, Action<bool> set)
+    {
+        var left = LabelStack(title, description, _font, _text, _subtle);
+        var toggle = new SquircleToggle(_theme, value);
+        toggle.Changed += (_, _) =>
+        {
+            if (_loading) return;
+            set(toggle.IsChecked);
+            ApplyNow();
+        };
+        return ControlRow(left, toggle);
+    }
+
+    Grid BuildSliderRow(string title, string? description, double min, double max, double value, string unit,
+        Action<double> onChanged, out SquircleSlider slider, out TextBox input)
+    {
+        var left = LabelStack(title, description, _font, _text, _subtle);
+        slider = new SquircleSlider(_theme)
+        {
+            Minimum = min,
+            Maximum = max,
+            Step = 1,
+            Value = value,
+            Width = 210,
+        };
+        input = new TextBox
+        {
+            Text = ((int)Math.Round(Math.Clamp(value, min, max))).ToString(),
+            Width = 34,
+            MinWidth = 0,
+            Padding = new Thickness(0),
+            Margin = new Thickness(0),
+            BorderThickness = new Thickness(0),
+            BorderBrush = Brushes.Transparent,
+            Background = Brushes.Transparent,
+            Foreground = _theme.Text,
+            CaretBrush = _theme.Text,
+            SelectionBrush = _theme.Accent,
+            FontFamily = _font,
+            FontSize = 12.5,
+            TextAlignment = TextAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            FocusVisualStyle = null,
+        };
+        TextOptions.SetTextFormattingMode(input, TextFormattingMode.Display);
+        TextOptions.SetTextRenderingMode(input, TextRenderingMode.Grayscale);
+        var unitLabel = new TextBlock
+        {
+            Text = unit,
+            FontFamily = _font,
+            FontSize = 11.5,
+            Foreground = _subtle,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(2, 0, 0, 0),
+        };
+        Typo.Crisp(unitLabel);
+        var valueInner = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        valueInner.Children.Add(input);
+        valueInner.Children.Add(unitLabel);
+        var valueBox = new SquircleSurface
+        {
+            Width = 72,
+            Height = 28,
+            Radius = 7,
+            Background = _theme.Field,
+            BorderBrush = _theme.Border,
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(6, 0, 8, 0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Child = valueInner,
+        };
+
+        var s = slider;
+        var box = input;
+        void CommitText()
+        {
+            if (double.TryParse(box.Text.Trim(), out double parsed))
+            {
+                double v = Math.Clamp(Math.Round(parsed), min, max);
+                s.SetValue(v, notify: true);
+                box.Text = ((int)Math.Round(s.Value)).ToString();
+            }
+            else box.Text = ((int)Math.Round(s.Value)).ToString();
+        }
+
+        box.GotKeyboardFocus += (_, _) => Dispatcher.BeginInvoke(new Action(() => box.SelectAll()), DispatcherPriority.Input);
+        box.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                CommitText();
+                Keyboard.ClearFocus();
+            }
+            else if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                box.Text = ((int)Math.Round(s.Value)).ToString();
+                Keyboard.ClearFocus();
+            }
+        };
+        box.LostFocus += (_, _) => CommitText();
+
+        s.ValueChanged += (_, _) =>
+        {
+            box.Text = ((int)Math.Round(s.Value)).ToString();
+            onChanged(s.Value);
+        };
+
+        var right = new StackPanel
+        {
+            Width = 210,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(16, 0, 0, 0),
+        };
+        right.Children.Add(valueBox);
+        s.Margin = new Thickness(0, 2, 0, 0);
+        right.Children.Add(s);
+        return ControlRow(left, right);
+    }
+
+    UIElement BuildThemeRow()
+    {
+        var left = LabelStack(Loc.T("Appearance mode"), null, _font, _text, _subtle);
+        string[] modes = ["system", "light", "dark"];
+        var labels = new[] { Loc.T("Follow system"), Loc.T("Light"), Loc.T("Dark") };
+        int selected = Math.Max(0, Array.IndexOf(modes, DockSettings.NormalizeTheme(_settings.Theme)));
+        var combo = new SquircleCombo(_theme, 210);
+        combo.SetItems(labels, selected);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (_loading || combo.SelectedIndex < 0) return;
+            string mode = modes[combo.SelectedIndex];
+            if (DockSettings.NormalizeTheme(_settings.Theme) == mode) return;
+            _settings.Theme = mode;
+            ApplyNow();
+            Dispatcher.BeginInvoke(new Action(_reopen), DispatcherPriority.Background);
+        };
+        return ControlRow(left, combo);
+    }
+
+    UIElement BuildLanguageRow()
+    {
+        var left = LabelStack(Loc.T("Language"), null, _font, _text, _subtle);
         var names = Loc.Languages.Select(Loc.LanguageName).ToList();
-        var combo = new ComboBox { Width = 210, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var name in names) combo.Items.Add(name);
-        combo.SelectedIndex = Math.Max(0, Array.IndexOf(Loc.Languages, _settings.Language ?? ""));
+        var combo = new SquircleCombo(_theme, 210);
+        combo.SetItems(names, Math.Max(0, Array.IndexOf(Loc.Languages, _settings.Language ?? "")));
         combo.SelectionChanged += (_, _) =>
         {
             if (_loading || combo.SelectedIndex < 0) return;
             _settings.Language = Loc.Languages[combo.SelectedIndex];
-            _apply();
+            ApplyNow();
+            Dispatcher.BeginInvoke(new Action(_reopen), DispatcherPriority.Background);
         };
-        row.Children.Add(combo);
-        return row;
+        return ControlRow(left, combo);
     }
 
-    /// <summary>The monitor the dock lives on: the primary (whichever it is) or a given one.</summary>
-    UIElement DisplayRow()
+    UIElement BuildDisplayRow(List<Display> displays)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 5, 0, 5) };
-        row.Children.Add(new TextBlock { Text = Loc.T("Dock display"), Foreground = _text, Width = 190, VerticalAlignment = VerticalAlignment.Center });
+        var left = LabelStack(Loc.T("Dock display"), null, _font, _text, _subtle);
         var choices = new List<(string Label, string Device)> { (Loc.T("Primary"), "") };
-        var displays = Displays.All();
-        for (int i = 0; i < displays.Count; i++) choices.Add((Displays.FriendlyName(displays[i], i), displays[i].DeviceName));
+        for (int i = 0; i < displays.Count; i++)
+        {
+            if (displays[i].IsPrimary) continue;
+            choices.Add((Displays.FriendlyName(displays[i], i), displays[i].DeviceName));
+        }
         if (_settings.Display.Length > 0 && !choices.Any(c => string.Equals(c.Device, _settings.Display, StringComparison.OrdinalIgnoreCase)))
             choices.Add((Loc.T("{0} (disconnected)", _settings.Display), _settings.Display));
 
-        var combo = new ComboBox { Width = 210, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (label, _) in choices) combo.Items.Add(label);
-        combo.SelectedIndex = Math.Max(0, choices.FindIndex(c => string.Equals(c.Device, _settings.Display, StringComparison.OrdinalIgnoreCase)));
+        var combo = new SquircleCombo(_theme, 210);
+        combo.SetItems(choices.Select(c => c.Label).ToList(),
+            Math.Max(0, choices.FindIndex(c => string.Equals(c.Device, _settings.Display, StringComparison.OrdinalIgnoreCase))));
         combo.SelectionChanged += (_, _) =>
         {
             if (_loading || combo.SelectedIndex < 0) return;
             _settings.Display = choices[combo.SelectedIndex].Device;
-            _apply();
+            ApplyNow();
         };
-        row.Children.Add(combo);
+        return ControlRow(left, combo);
+    }
+
+    UIElement ActionRow(string text, Action action)
+    {
+        var label = new TextBlock
+        {
+            Text = text,
+            FontFamily = _font,
+            FontSize = 13,
+            Foreground = _theme.Text,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Typo.Crisp(label);
+        var chevron = new TextBlock
+        {
+            Text = "\u203A",
+            FontFamily = _font,
+            FontSize = 16,
+            Foreground = _theme.Muted,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        Typo.Crisp(chevron);
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.Children.Add(label);
+        Grid.SetColumn(chevron, 1);
+        grid.Children.Add(chevron);
+        // 和其他卡片的行一样直接放在卡片底色上，不再套一层更亮的背景（避免“卡片套卡片”）。
+        var row = new SquircleSurface
+        {
+            Background = Brushes.Transparent,
+            Radius = 9,
+            Padding = new Thickness(8, 7, 8, 7),
+            Margin = new Thickness(-8, 4, -8, 4),
+            Cursor = Cursors.Hand,
+            Child = grid,
+        };
+        row.MouseEnter += (_, _) => row.Background = _theme.RowHover;
+        row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+        row.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            FlushApply();
+            action();
+        };
         return row;
     }
 
-    UIElement EdgeRow()
+    // ── 应用防抖 ─────────────────────────────────────────────
+
+    void ScheduleApply()
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 5, 0, 5) };
-        row.Children.Add(new TextBlock { Text = Loc.T("Position on screen"), Foreground = _text, Width = 190, VerticalAlignment = VerticalAlignment.Center });
-        var choices = new[] { (Loc.T("Bottom"), DockEdge.Bottom), (Loc.T("Top"), DockEdge.Top), (Loc.T("Left"), DockEdge.Left), (Loc.T("Right"), DockEdge.Right) };
-        foreach (var (label, edge) in choices)
-        {
-            var radio = new RadioButton
-            {
-                Content = label,
-                GroupName = "edge",
-                IsChecked = _settings.Edge == edge,
-                Foreground = _text,
-                Margin = new Thickness(0, 0, 14, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            radio.Checked += (_, _) =>
-            {
-                if (_loading) return;
-                _settings.Edge = edge;
-                _apply();
-            };
-            row.Children.Add(radio);
-        }
-        return row;
+        _pendingApply = true;
+        _applyTimer.Stop();
+        _applyTimer.Start();
+    }
+
+    void FlushApply()
+    {
+        _applyTimer.Stop();
+        if (!_pendingApply) return;
+        _pendingApply = false;
+        _apply();
+    }
+
+    void ApplyNow()
+    {
+        _applyTimer.Stop();
+        _pendingApply = false;
+        _apply();
     }
 }

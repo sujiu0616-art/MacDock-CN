@@ -36,7 +36,7 @@ internal sealed class PopMenu : IDisposable
         Title = "MacDock Menu",
     };
 
-    readonly Border _card;
+    readonly SquircleSurface _card;
     readonly StackPanel _rows = new();
     readonly DispatcherTimer _watch = new() { Interval = TimeSpan.FromMilliseconds(40) };
 
@@ -46,7 +46,7 @@ internal sealed class PopMenu : IDisposable
     readonly List<PopMenu> _children = [];
 
     /// <summary>这个子菜单是从哪一行弹出来的：指针还停在那行上时不该收（<c>null</c> 表示根菜单）。</summary>
-    Border? _ownerRow;
+    SquircleSurface? _ownerRow;
 
     /// <summary>指针进过菜单没有：刚弹出时指针还没移过来，不能立刻判"离开"（历史上误判过"弹出即消失"）。</summary>
     bool _pointerWasInside;
@@ -72,9 +72,9 @@ internal sealed class PopMenu : IDisposable
     public PopMenu()
     {
         bool dark = Theme.IsDark;
-        _card = new Border
+        _card = new SquircleSurface
         {
-            CornerRadius = new CornerRadius(12),
+            Radius = 12,
             BorderThickness = new Thickness(1),
             Padding = new Thickness(4),
             Background = Frozen(dark ? Color.FromArgb(0xF0, 0x18, 0x18, 0x1C) : Color.FromArgb(0xF2, 0xF7, 0xF7, 0xFA)),
@@ -188,7 +188,7 @@ internal sealed class PopMenu : IDisposable
         return child;
     }
 
-    Border Row(string header, bool isChecked, bool enabled, string? gesture, string? glyph, out TextBlock chevron)
+    SquircleSurface Row(string header, bool isChecked, bool enabled, string? gesture, string? glyph, out TextBlock chevron)
     {
         var grid = new Grid { Background = Brushes.Transparent };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
@@ -254,10 +254,10 @@ internal sealed class PopMenu : IDisposable
         grid.Children.Add(hint);
         grid.Children.Add(chevron);
 
-        var row = new Border
+        var row = new SquircleSurface
         {
             Child = grid,
-            CornerRadius = new CornerRadius(6),
+            Radius = 6,
             Background = Brushes.Transparent,
             Padding = new Thickness(8, 4, 10, 4),
             Margin = new Thickness(1, 0, 1, 0),
@@ -319,7 +319,7 @@ internal sealed class PopMenu : IDisposable
         _watch.Start();
     }
 
-    void ShowBeside(PopMenu parent, Border row)
+    void ShowBeside(PopMenu parent, SquircleSurface row)
     {
         if (_window.IsVisible) return;
         var origin = row.PointToScreen(new Point(row.ActualWidth, 0));

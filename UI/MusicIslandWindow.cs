@@ -91,7 +91,7 @@ internal sealed class MusicIslandWindow : Window
     readonly StackPanel _textStack;
     readonly TextBlock _titleText, _artistText;
     readonly Grid _progressRow, _progressHit;
-    readonly Border _progressTrack, _progressFill;
+    readonly SquircleSurface _progressTrack, _progressFill;
     readonly TextBlock _elapsedText, _totalText;
     readonly StackPanel _controls;
     readonly IslandButton _previousButton, _playButton, _nextButton;
@@ -141,7 +141,6 @@ internal sealed class MusicIslandWindow : Window
     bool _allowShow, _shown, _expanded;
     DateTimeOffset? _pausedSince;
     Display _display;
-    DockEdge _shadowEdge = DockEdge.Top;
     double _topOffsetDiu;
     string _placementKey = "";
     Rect _currentPlate;
@@ -253,14 +252,14 @@ internal sealed class MusicIslandWindow : Window
         Grid.SetColumn(expandedBarsSpace, 2); top.Children.Add(expandedBarsSpace);
         _expandedView.Children.Add(top);
 
-        _progressFill = new Border
+        _progressFill = new SquircleSurface
         {
-            Height = 4, CornerRadius = new CornerRadius(2), Background = _accentBrush,
+            Height = 4, Radius = 2, Background = _accentBrush,
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Width = 0,
         };
-        _progressTrack = new Border
+        _progressTrack = new SquircleSurface
         {
-            Height = 4, CornerRadius = new CornerRadius(2),
+            Height = 4, Radius = 2,
             HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center,
             Child = _progressFill, Cursor = Cursors.Arrow,
         };
@@ -842,7 +841,7 @@ internal sealed class MusicIslandWindow : Window
         _currentPlate = plate;
         _currentRadius = radius;
         double shadowOpacity = shrinkE > 0 ? Math.Clamp((1 - shrinkE - 0.25) / 0.5, 0, 1) : 1;
-        _glass.SetPlate(plate, radius, _shadowEdge, shadowOpacity);
+        _glass.SetPlate(plate, radius, shadowOpacity);
         _contentLayer.Clip = Squircle.Create(plate, radius);
         _contentShift.Y = 0;
         Canvas.SetLeft(_hitArea, plate.Left);
@@ -922,7 +921,7 @@ internal sealed class MusicIslandWindow : Window
         var plate = new Rect(localPlate.X, TopMargin - yShift, w, h);
         _currentPlate = plate;
         _currentRadius = r;
-        _glass.SetPlate(plate, r, _shadowEdge, 1);
+        _glass.SetPlate(plate, r, 1);
         _contentLayer.Clip = Squircle.Create(localPlate, r);
         _contentShift.Y = -yShift;
         Canvas.SetLeft(_hitArea, plate.Left);
@@ -1000,18 +999,17 @@ internal sealed class MusicIslandWindow : Window
         GlassMaterial.NoteOwnChange();
     }
 
-    public void Update(MediaTrack? track, BitmapSource? art, bool allowShow, Display display, double topOffsetDiu, DockEdge shadowEdge, bool screenCovered)
+    public void Update(MediaTrack? track, BitmapSource? art, bool allowShow, Display display, double topOffsetDiu, bool screenCovered)
     {
         if (!Dispatcher.CheckAccess())
         {
-            Dispatcher.BeginInvoke(new Action(() => Update(track, art, allowShow, display, topOffsetDiu, shadowEdge, screenCovered)));
+            Dispatcher.BeginInvoke(new Action(() => Update(track, art, allowShow, display, topOffsetDiu, screenCovered)));
             return;
         }
         var now = DateTimeOffset.UtcNow;
         var previous = _track;
         _allowShow = allowShow;
         _display = display;
-        _shadowEdge = shadowEdge;
         _topOffsetDiu = Math.Max(0, topOffsetDiu);
         _screenCovered = screenCovered;
         bool trackChanged = !ReferenceEquals(_track, track);
@@ -1530,7 +1528,6 @@ internal sealed class MusicIslandWindow : Window
     {
         Rect _plate;
         double _radius;
-        DockEdge _edge = DockEdge.Top;
         bool _themeSet;
         bool _dark;
         int _tint;
@@ -1570,11 +1567,11 @@ internal sealed class MusicIslandWindow : Window
 
         double _shadowOpacity = 1;
 
-        public void SetPlate(Rect plate, double radius, DockEdge edge, double shadowOpacity = 1)
+        public void SetPlate(Rect plate, double radius, double shadowOpacity = 1)
         {
-            if (_plate == plate && Math.Abs(_radius - radius) < 0.001 && _edge == edge
+            if (_plate == plate && Math.Abs(_radius - radius) < 0.001
                 && Math.Abs(_shadowOpacity - shadowOpacity) < 0.001) return;
-            _plate = plate; _radius = radius; _edge = edge; _shadowOpacity = Math.Clamp(shadowOpacity, 0, 1);
+            _plate = plate; _radius = radius; _shadowOpacity = Math.Clamp(shadowOpacity, 0, 1);
             InvalidateVisual();
         }
 
@@ -1681,7 +1678,7 @@ internal sealed class MusicIslandWindow : Window
     {
         static readonly double[] Rest = [0.34, 0.62, 0.46, 0.30];
         static readonly double[] Periods = [0.42, 0.55, 0.37, 0.50];
-        readonly ShapeRectangle[] _bars = new ShapeRectangle[4];
+        readonly SquircleSurface[] _bars = new SquircleSurface[4];
         readonly ScaleTransform[] _scales = new ScaleTransform[4];
 
         public EqualizerVisual(double height, double barWidth, double gap)
@@ -1692,9 +1689,9 @@ internal sealed class MusicIslandWindow : Window
             for (int i = 0; i < 4; i++)
             {
                 var scale = new ScaleTransform(1, Rest[i]);
-                var bar = new ShapeRectangle
+                var bar = new SquircleSurface
                 {
-                    Width = barWidth, Height = height, RadiusX = barWidth / 2, RadiusY = barWidth / 2,
+                    Width = barWidth, Height = height, Radius = barWidth / 2,
                     RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = scale,
                     Margin = new Thickness(i == 0 ? 0 : gap, 0, i == 3 ? 0 : gap, 0),
                 };
@@ -1707,7 +1704,7 @@ internal sealed class MusicIslandWindow : Window
         public void SetColor(Color color)
         {
             var brush = Frozen(color);
-            foreach (var bar in _bars) bar.Fill = brush;
+            foreach (var bar in _bars) bar.Background = brush;
         }
 
         public void SetPlaying(bool playing)
@@ -1729,14 +1726,14 @@ internal sealed class MusicIslandWindow : Window
         }
     }
 
-    sealed class IslandButton : Border
+    sealed class IslandButton : SquircleSurface
     {
         readonly TextBlock _glyph;
         Brush _hover = Frozen(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF));
 
         public IslandButton(string glyph, double glyphSize, double box, Action click)
         {
-            Width = box; Height = box; CornerRadius = new CornerRadius(box / 2);
+            Width = box; Height = box; Radius = box / 2;
             Background = Brushes.Transparent; Cursor = Cursors.Hand;
             Child = _glyph = new TextBlock
             {

@@ -14,9 +14,7 @@ internal static class PinnedEntries
     public static DockItemConfig? Find(DockConfig config, string target) =>
         config.Items.FirstOrDefault(item => SameEntry(item.Target, target));
 
-    static bool SameEntry(string pinned, string target) =>
-        string.Equals(pinned, target, StringComparison.OrdinalIgnoreCase)
-        || AppIdentity.FromTarget(pinned).Matches(AppIdentity.FromTarget(target));
+    static bool SameEntry(string pinned, string target) => AppTargets.Same(pinned, target);
 
     /// <summary>批量加入固定项，返回真正新增的条数（已在里面的跳过：不算失败）。</summary>
     public static int Pin(IEnumerable<string> targets)

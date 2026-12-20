@@ -27,7 +27,7 @@ internal sealed class StackWindow : Window
     IntPtr _hwnd;
     bool _closed;
 
-    public StackWindow(DockItem item, RECT anchor, double scale, DockEdge edge, Action<bool> closed)
+    public StackWindow(DockItem item, RECT anchor, double scale, Action<bool> closed)
     {
         _item = item;
         Closed += (_, _) => closed(_byOutsideClick);
@@ -52,23 +52,11 @@ internal sealed class StackWindow : Window
         measured.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double w = measured.DesiredSize.Width * scale, h = measured.DesiredSize.Height * scale;
         var monitor = MonitorFromRect(anchor);
-        double cx = (anchor.Left + anchor.Right) / 2.0, cy = (anchor.Top + anchor.Bottom) / 2.0;
-        double gap = 2 * scale, x, y;
-        switch (edge)
-        {
-            case DockEdge.Left:
-                x = anchor.Right + gap;
-                y = cy - h / 2;
-                break;
-            case DockEdge.Right:
-                x = anchor.Left - w - gap;
-                y = cy - h / 2;
-                break;
-            default:
-                x = cx - w / 2;
-                y = anchor.Top - h - gap;
-                break;
-        }
+        double cx = (anchor.Left + anchor.Right) / 2.0;
+        double gap = 2 * scale;
+        double x = cx - w / 2;
+        double y = anchor.Bottom + gap; // 顶部 Dock：弹出面板挂在图标下方
+        if (y + h > monitor.Bottom) y = anchor.Top - h - gap;
         x = Math.Clamp(x, monitor.Left, Math.Max(monitor.Left, monitor.Right - w));
         y = Math.Clamp(y, monitor.Top, Math.Max(monitor.Top, monitor.Bottom - h));
         Left = -32000; // off screen until SourceInitialized moves it
@@ -159,9 +147,9 @@ internal sealed class StackWindow : Window
         open.MouseLeftButtonUp += (_, _) => Open(Environment.ExpandEnvironmentVariables(item.Target));
         panel.Children.Add(open);
 
-        return new Border
+        return new SquircleSurface
         {
-            CornerRadius = new CornerRadius(14),
+            Radius = 14,
             Background = new SolidColorBrush(dark ? Color.FromArgb(0xEE, 0x26, 0x26, 0x28) : Color.FromArgb(0xF0, 0xF3, 0xF3, 0xF5)),
             BorderBrush = new SolidColorBrush(dark ? Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x26, 0x00, 0x00, 0x00)),
             BorderThickness = new Thickness(1),
@@ -188,7 +176,7 @@ internal sealed class StackWindow : Window
         var stack = new StackPanel { Width = TileWidth - 12, Margin = new Thickness(6, 6, 6, 6) };
         stack.Children.Add(image);
         stack.Children.Add(name);
-        var tile = new Border { CornerRadius = new CornerRadius(8), Background = Brushes.Transparent, Child = stack, Cursor = Cursors.Hand, ToolTip = path };
+        var tile = new SquircleSurface { Radius = 8, Background = Brushes.Transparent, Child = stack, Cursor = Cursors.Hand, ToolTip = path };
         tile.MouseEnter += (_, _) => tile.Background = hover;
         tile.MouseLeave += (_, _) => tile.Background = Brushes.Transparent;
         tile.MouseLeftButtonUp += (_, _) =>

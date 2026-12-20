@@ -51,7 +51,6 @@ internal sealed class BackdropWindow : Window
     RECT _lastPlate;
     int _lastRadiusPx = -1;
     double _lastScale = -1;
-    DockEdge _lastEdge = (DockEdge)(-1);
     /// <summary>上次写进 SetWindowPos 的窗口矩形（含阴影外扩），只在这上面去重。</summary>
     RECT _lastWindow = new(-32768, -32768, -32768, -32768);
     /// <summary>窗口宽度的下限（只增）。放大/呼吸时板变宽不回缩，避免每帧重建表面。</summary>
@@ -119,16 +118,16 @@ internal sealed class BackdropWindow : Window
     /// 只改内容变换，窗口矩形保持静止 —— 每帧改分层窗口的尺寸都要重建整块表面，
     /// 那是收起动画一顿一顿的来源。
     /// </summary>
-    public void SetPlate(RECT platePx, int radiusPx, DockEdge edge, bool edges, double slideDiu)
+    public void SetPlate(RECT platePx, int radiusPx, bool edges, double slideDiu)
     {
         if (Handle == IntPtr.Zero) return;
         bool show = platePx.Width > 0 && platePx.Height > 0;
         double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
         if (scale <= 0) scale = 1;
 
-        // 滑动量每帧都在变，必须放在几何缓存之前 —— 缓存只拦"重排"，不拦平移。
-        _slide.X = edge switch { DockEdge.Left => -slideDiu, DockEdge.Right => slideDiu, _ => 0 };
-        _slide.Y = edge switch { DockEdge.Top => -slideDiu, DockEdge.Bottom => slideDiu, _ => 0 };
+        // 滑动量每帧都在变，必须放在几何缓存之前 —— 缓存只拦"重排"，不拦平移。Dock 固定在顶部，只向上滑出。
+        _slide.X = 0;
+        _slide.Y = -slideDiu;
 
         // 窗口要装下柔和阴影：四边都留出 ShadowExtent + ShadowDrop。顶部向上留的边同时让板收起时能滑出窗口，
         // 不会被窗口上沿先截掉一截。
@@ -167,14 +166,12 @@ internal sealed class BackdropWindow : Window
                          && _lastPlate.Equals(platePx)
                          && _lastRadiusPx == radiusPx
                          && Math.Abs(_lastScale - scale) < 1e-9
-                         && _lastEdge == edge
                          && _edgesShown == edges;
         if (unchanged) return;
 
         _lastPlate = platePx;
         _lastRadiusPx = radiusPx;
         _lastScale = scale;
-        _lastEdge = edge;
         _edgesShown = edges;
 
         if (!show)
@@ -195,7 +192,7 @@ internal sealed class BackdropWindow : Window
         double radius = Math.Max(0, radiusPx) / scale;
 
         _plate.Visibility = Visibility.Visible;
-        _plate.Place(new Rect(x, y, Math.Max(0, w), Math.Max(0, h)), radius, edge, edges);
+        _plate.Place(new Rect(x, y, Math.Max(0, w), Math.Max(0, h)), radius, edges);
         if (_visible) _material.Activate();
     }
 
@@ -256,9 +253,14 @@ internal sealed class BackdropWindow : Window
 
     public void SetVisible(bool visible)
     {
-        if (Handle == IntPtr.Zero || visible == _visible) return;
+        if (Handle == IntPtr.Zero) return;
+        // Win+D / Explorer“显示桌面”会从外部把窗口藏起来，_visible 仍记着 true；只按自己的缓存短路
+        // 会永远不再 ShowWindow（用户截图：Dock 图标在、玻璃板整块不见）。以真实可见性为准。
+        bool actual = IsWindowVisible(Handle);
+        if (visible == _visible && visible == actual) return;
         _visible = visible;
-        ShowWindow(Handle, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+        if (visible && !actual) ShowWindow(Handle, SW_SHOWNOACTIVATE);
+        else if (!visible && actual) ShowWindow(Handle, SW_HIDE);
         if (visible) { if (!_hidden) _material.Activate(); }
         else _material.Deactivate();
     }
@@ -271,7 +273,6 @@ internal sealed class BackdropWindow : Window
     {
         Rect _plate;
         double _radius;
-        DockEdge _edge = DockEdge.Top;
         bool _edges;
         bool _dark = true;
         int _tint;
@@ -308,12 +309,11 @@ internal sealed class BackdropWindow : Window
             InvalidateVisual();
         }
 
-        public void Place(Rect plate, double radius, DockEdge edge, bool edges)
+        public void Place(Rect plate, double radius, bool edges)
         {
-            if (_plate == plate && Math.Abs(_radius - radius) < 0.001 && _edge == edge && _edges == edges) return;
+            if (_plate == plate && Math.Abs(_radius - radius) < 0.001 && _edges == edges) return;
             _plate = plate;
             _radius = radius;
-            _edge = edge;
             _edges = edges;
             InvalidateVisual();
         }

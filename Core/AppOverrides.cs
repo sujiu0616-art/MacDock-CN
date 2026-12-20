@@ -51,7 +51,8 @@ internal static class AppOverrides
             config.AppOverrides.Add(entry);
         }
         change(entry);
-        if (entry.IsEmpty) config.AppOverrides.Remove(entry);
+        if (entry.IsEmpty) config.AppOverrides.RemoveAll(o => AppTargets.Same(o.Target, target));
+        else config.AppOverrides.RemoveAll(o => !ReferenceEquals(o, entry) && AppTargets.Same(o.Target, target));
         config.Save();
         CommandLine.RequestReload();
     }

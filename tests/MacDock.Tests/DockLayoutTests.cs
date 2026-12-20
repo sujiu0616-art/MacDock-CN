@@ -4,7 +4,7 @@ namespace MacDock.Tests;
 
 public class DockLayoutTests
 {
-    static readonly DockMetrics Metrics = new(48, 80, DockEdge.Bottom);
+    static readonly DockMetrics Metrics = new(48, 80);
 
     static List<DockSlot> Icons(int n) => Enumerable.Repeat(new DockSlot(true, 1), n).ToList();
 
@@ -92,5 +92,60 @@ public class DockLayoutTests
         layout.Compute(Metrics, slots, 1920, pointer, 1);
 
         Assert.Equal(Metrics.SeparatorWidth, layout.Sizes[1], 3);
+    }
+
+    [Fact]
+    public void Metrics_that_already_fit_are_not_changed()
+    {
+        var fit = DockLayout.FitMetrics(Metrics, Icons(8), 1920);
+
+        Assert.Equal(Metrics.IconSize, fit.IconSize);
+        Assert.Equal(Metrics.MaxSize, fit.MaxSize);
+    }
+
+    [Fact]
+    public void A_retracted_dock_slides_fully_out_so_the_island_returns_to_its_home_position()
+    {
+        // 高倍率旧配置（38 → 96）收起后仍按 MaxSize 算会让岛永久下偏；收起时放大必须按当前 0 算。
+        var high = new DockMetrics(38, 96);
+        Assert.True(IslandDockYield.VisualBottom(high, magnify: 0, hide: 1) <= 0,
+            "hidden dock body must be fully off-screen");
+
+        // 静止但可见时岛屿在玻璃板下方；完全放大时在放大图标下方。
+        var rest = IslandDockYield.VisualBottom(high, magnify: 0, hide: 0);
+        var full = IslandDockYield.VisualBottom(high, magnify: 1, hide: 0);
+        Assert.Equal(high.EdgeGap + high.PlateThickness, rest, 3);
+        Assert.Equal(high.EdgeGap + high.Pad + high.MaxSize, full, 3);
+        Assert.Equal(rest + 5.4, IslandDockYield.YieldTopDiu(high, 0, 0, 5.4), 3);
+    }
+
+    [Fact]
+    public void Many_large_icons_shrink_to_stay_on_screen_and_keep_the_ratio()
+    {
+        var configured = new DockMetrics(96, 192);
+        var slots = Icons(40);
+        var fit = DockLayout.FitMetrics(configured, slots, 1706, safeMargin: 8);
+
+        Assert.True(fit.IconSize < configured.IconSize, "40 个 96px 图标在 1706 DIU 宽里必须收缩");
+        Assert.Equal(2.0, fit.MaxSize / fit.IconSize, 3);
+
+        var layout = new DockLayout();
+        layout.Compute(fit, slots, 1706, null, 0);
+        Assert.True(layout.PlateStart >= 7.5);
+        Assert.True(layout.PlateEnd <= 1706 - 7.5);
+        Assert.True(layout.Starts[0] >= 0);
+        Assert.True(layout.Starts[^1] + layout.Sizes[^1] <= 1706);
+
+        // 指针移到每一个图标中心放大后，整块板仍然在安全边距内，点击的索引也对得上。
+        for (int i = 0; i < slots.Count; i++)
+        {
+            var rest = new DockLayout();
+            rest.Compute(fit, slots, 1706, null, 0);
+            double centre = rest.Starts[i] + rest.Sizes[i] / 2;
+            layout.Compute(fit, slots, 1706, centre, 1);
+            Assert.True(layout.PlateStart >= 7.5, $"hover {i}: plate start {layout.PlateStart}");
+            Assert.True(layout.PlateEnd <= 1706 - 7.5, $"hover {i}: plate end {layout.PlateEnd}");
+            Assert.Equal(i, layout.ItemAt(centre));
+        }
     }
 }

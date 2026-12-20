@@ -3,22 +3,26 @@ using System.Text.Json.Serialization;
 
 namespace MacDock.Core;
 
-internal enum DockEdge { Bottom, Left, Right, Top }
-
 internal sealed class DockSettings
 {
+    public const double DefaultIconSize = 40;
+    public const double DefaultMagnifiedSize = 50;
+    public const double DefaultMagnificationRatio = DefaultMagnifiedSize / DefaultIconSize;
+    public const double MinMagnificationRatio = 1.0;
+    public const double MaxMagnificationRatio = 2.0;
+
     /// <summary>Resting icon size, in device-independent pixels (56 = the Dock of macOS Tahoe).</summary>
-    public double IconSize { get; set; } = 38;
+    public double IconSize { get; set; } = DefaultIconSize;
     public bool Magnification { get; set; } = true;
-    public double MagnifiedSize { get; set; } = 44;
-    public bool AutoHide { get; set; } = true;
-    public DockEdge Edge { get; set; } = DockEdge.Top;
+    /// <summary>绝对放大尺寸（历史字段）；界面按 <see cref="MagnificationRatio"/> 相对比例编辑。</summary>
+    public double MagnifiedSize { get; set; } = DefaultMagnifiedSize;
+    public bool AutoHide { get; set; } = false;
 
     /// <summary>Start MacDock at sign-in (Run key).</summary>
     public bool StartWithWindows { get; set; } = true;
 
-    /// <summary>Win+1 … Win+9 start / activate the dock's apps (taken away from Explorer while the dock runs).</summary>
-    public bool NumberShortcuts { get; set; } = true;
+    /// <summary>Background update check when MacDock starts; only reminds when a newer version exists.</summary>
+    public bool AutoCheckUpdates { get; set; } = true;
 
     /// <summary>
     /// 打游戏勿扰模式：别的应用有通知（窗口闪任务栏）时，图标不弹呼吸、Dock 也不为了让人看见呼吸而
@@ -47,8 +51,8 @@ internal sealed class DockSettings
     /// <summary>Interface language: "" follows Windows, otherwise "en" or "it".</summary>
     public string Language { get; set; } = "";
 
-    /// <summary>旧版的"精灵"缩窗动画已删除：字段保留只为兼容老配置文件的解析。</summary>
-    public bool Genie { get; set; }
+    /// <summary>Appearance: "system" follows Windows, "light" or "dark" forces the theme.</summary>
+    public string Theme { get; set; } = "system";
 
     /// <summary>The monitor the dock lives on (<c>\\.\DISPLAY2</c>); empty = the primary monitor, whichever it is.</summary>
     public string Display { get; set; } = "";
@@ -59,10 +63,30 @@ internal sealed class DockSettings
     /// </summary>
     public bool FollowPointer { get; set; } = true;
 
+    public double MagnificationRatio =>
+        IconSize > 0 ? Math.Clamp(MagnifiedSize / IconSize, MinMagnificationRatio, MaxMagnificationRatio) : DefaultMagnificationRatio;
+
+    public void SetMagnificationRatio(double ratio)
+    {
+        ratio = Math.Clamp(ratio, MinMagnificationRatio, MaxMagnificationRatio);
+        MagnifiedSize = Math.Round(IconSize * ratio);
+    }
+
+    public static string NormalizeTheme(string? mode) => (mode ?? "").Trim().ToLowerInvariant() switch
+    {
+        "dark" => "dark",
+        "light" => "light",
+        _ => "system",
+    };
+
     public void Clamp()
     {
+        Theme = NormalizeTheme(Theme);
         IconSize = Math.Clamp(IconSize, 16, 128);
-        MagnifiedSize = Math.Clamp(MagnifiedSize, IconSize, 256);
+        double ratio = MagnifiedSize > 0 ? MagnifiedSize / IconSize : DefaultMagnificationRatio;
+        if (double.IsNaN(ratio) || double.IsInfinity(ratio) || ratio < MinMagnificationRatio || ratio > MaxMagnificationRatio)
+            ratio = DefaultMagnificationRatio;
+        MagnifiedSize = Math.Clamp(Math.Round(IconSize * ratio), IconSize, Math.Round(IconSize * MaxMagnificationRatio));
     }
 }
 
@@ -84,6 +108,7 @@ internal sealed class AppOverride
     public bool? RunAsAdmin { get; set; }
 
     /// <summary>什么都不设的条目没有意义，写盘前会被清掉。</summary>
+    [JsonIgnore]
     public bool IsEmpty =>
         string.IsNullOrWhiteSpace(IconStyle) && string.IsNullOrWhiteSpace(IconPath)
         && OpenAtStart is null && RunAsAdmin is null;
@@ -96,6 +121,9 @@ internal sealed class DockItemConfig
     /// <summary>A file, folder or shortcut path, or a shell parsing name such as <c>shell:AppsFolder\&lt;AUMID&gt;</c>.</summary>
     public string Target { get; set; } = "";
     public string? Arguments { get; set; }
+
+    /// <summary>网页应用的网址（非空表示网页应用；Target 同样存网址便于标识）。</summary>
+    public string? Url { get; set; }
 
     /// <summary>旧版字段（登录时启动）。新改动一律写 <see cref="DockConfig.AppOverrides"/>，这里只为兼容已有配置。</summary>
     public bool OpenAtStart { get; set; }
@@ -149,14 +177,12 @@ internal sealed class DockConfig
 
     /// <summary>这条应用的设置（没有就是 null）。判据和固定项一致：目标字符串或应用身份相同。</summary>
     public AppOverride? AppOverrideFor(string target) =>
-        AppOverrides.FirstOrDefault(o => SameTarget(o.Target, target));
+        AppOverrides.LastOrDefault(o => SameTarget(o.Target, target));
 
     /// <summary>删掉这条应用的设置（在 Dock 里改时用：那边的改动写固定项本身，别被旧设置盖住）。</summary>
     public int RemoveAppOverride(string target) => AppOverrides.RemoveAll(o => SameTarget(o.Target, target));
 
-    static bool SameTarget(string pinned, string target) =>
-        string.Equals(pinned, target, StringComparison.OrdinalIgnoreCase)
-        || AppIdentity.FromTarget(pinned).Matches(AppIdentity.FromTarget(target));
+    static bool SameTarget(string pinned, string target) => AppTargets.Same(pinned, target);
 
     /// <summary>
     /// 数据目录：默认 <c>%APPDATA%\MacDock</c>，启动器可用 <c>MACDOCK_HOME</c> 覆盖
@@ -228,12 +254,66 @@ internal sealed class DockConfig
     }
 
     /// <summary>Brings a configuration written by an older version up to date; true if it changed.</summary>
-    bool Migrate()
+    internal bool Migrate()
     {
-        if (Version >= CurrentVersion) return false;
+        bool changed = false;
         // v2: the Start item, first in the dock.
-        if (Version < 2 && !Items.Any(i => StartMenu.IsTarget(i.Target))) Items.Insert(0, StartMenu.CreateConfig());
-        Version = CurrentVersion;
+        if (Version < CurrentVersion)
+        {
+            if (Version < 2 && !Items.Any(i => StartMenu.IsTarget(i.Target))) Items.Insert(0, StartMenu.CreateConfig());
+            Version = CurrentVersion;
+            changed = true;
+        }
+        if (MigrateLegacyIconOverrides()) changed = true;
+        if (DedupeAppOverrides()) changed = true;
+        return changed;
+    }
+
+    /// <summary>
+    /// 旧版把图标样式/自定义图标写在固定项上；启动台改的是 AppOverrides，两套字段并存时
+    /// "跟随默认"回落到固定项旧值、在 Dock 改完清掉 override 又会丢其它应用设置，导致两边图标不一致。
+    /// 统一迁到 AppOverrides（已有显式 override 优先），然后清掉固定项上的旧字段。
+    /// </summary>
+    bool MigrateLegacyIconOverrides()
+    {
+        bool changed = false;
+        foreach (var item in Items.Concat(Folders).Concat(LaunchpadItems))
+        {
+            bool hasStyle = !string.IsNullOrWhiteSpace(item.IconStyle);
+            bool hasPath = !string.IsNullOrWhiteSpace(item.IconPath);
+            if (!hasStyle && !hasPath) continue;
+            var app = AppOverrideFor(item.Target);
+            if (app is null)
+            {
+                app = new AppOverride { Target = item.Target };
+                AppOverrides.Add(app);
+            }
+            if (hasStyle && string.IsNullOrWhiteSpace(app.IconStyle)) app.IconStyle = item.IconStyle;
+            if (hasPath && string.IsNullOrWhiteSpace(app.IconPath)) app.IconPath = item.IconPath;
+            item.IconStyle = null;
+            item.IconPath = null;
+            changed = true;
+        }
+        return changed;
+    }
+
+    /// <summary>
+    /// 同一个应用可能因为历史别名（exe 与 shell:AppsFolder 条目、MSI .lnk）各存了一条 AppOverride；
+    /// 统一合并后只保留最后写入的那条（列表里更靠后 = 更晚追加/修改），保证“最后修改生效”。
+    /// </summary>
+    bool DedupeAppOverrides()
+    {
+        if (AppOverrides.Count < 2) return false;
+        var kept = new List<AppOverride>();
+        for (int i = AppOverrides.Count - 1; i >= 0; i--)
+        {
+            if (kept.Any(k => AppTargets.Same(k.Target, AppOverrides[i].Target))) continue;
+            kept.Add(AppOverrides[i]);
+        }
+        if (kept.Count == AppOverrides.Count) return false;
+        kept.Reverse();
+        AppOverrides.Clear();
+        AppOverrides.AddRange(kept);
         return true;
     }
 

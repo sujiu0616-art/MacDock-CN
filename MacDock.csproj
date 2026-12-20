@@ -27,11 +27,9 @@
   </ItemGroup>
 
   <!-- 通知卡片要一张 png 图标（.ico 直接喂给 Toast 是空白），Core/DndNotifier 在运行时把它从这份 ico 解出来；
-       两个勿扰图标是通知区域那个小月亮（UI/DndTray）要用的。都要跟着输出/发布目录走。 -->
+       同一个 MacDock.ico 也用作通知区域托盘图标（UI/TrayIcon）。都要跟着输出/发布目录走。 -->
   <ItemGroup>
     <None Update="MacDock.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Update="MacDockDndOn.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Update="MacDockDndOff.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- 开始菜单 / Win+X 的「新建文件」入口使用独立的文档+加号图标，不再复用主程序图标。 -->
     <None Update="MacDockNewFile.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

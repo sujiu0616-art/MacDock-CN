@@ -9,12 +9,15 @@ namespace MacDock.Core;
 /// </summary>
 internal sealed class LaunchpadEntry
 {
-    public LaunchpadEntry(string name, string shortcut, string? target = null, bool custom = false)
+    public LaunchpadEntry(string name, string shortcut, string? target = null, bool custom = false,
+        string? webUrl = null, string? iconPath = null)
     {
         Name = name;
         Shortcut = shortcut;
         Target = target;
         IsCustom = custom;
+        WebUrl = webUrl;
+        IconPath = iconPath;
         Lowered = name.ToLowerInvariant();
         Letters = KeepLetters(Lowered);
         Initials = PinyinIndex.Initials(name);
@@ -33,8 +36,14 @@ internal sealed class LaunchpadEntry
     public string Shortcut { get; }
 
     /// <summary>这一条不是磁盘上的快捷方式，而是 shell 命名空间项（打包应用）。</summary>
-    public bool IsShellItem => Shortcut.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
-                               || Shortcut.StartsWith("::", StringComparison.Ordinal);
+    public bool IsShellItem => !IsWebApp && (Shortcut.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+                               || Shortcut.StartsWith("::", StringComparison.Ordinal));
+
+    /// <summary>网页应用（不走本地 shell 图标/定位，点击用浏览器 --app=URL 打开）。</summary>
+    public string? WebUrl { get; }
+    public bool IsWebApp => !string.IsNullOrWhiteSpace(WebUrl);
+    /// <summary>网页应用缓存的网站图标文件（或自定义图标文件）。</summary>
+    public string? IconPath { get; }
 
     /// <summary>
     /// 快捷方式解析出来的真实目标（exe 路径，UWP 条目为 null）。
@@ -229,11 +238,13 @@ internal static class LaunchpadModel
     /// 缓存里的这条还在不在。这一层在 UI 线程上跑（先用缓存秒显），所以打包应用只按前缀放行、
     /// 不做 shell 查询 —— 真卸载了，后台那次重新扫描会把条目去掉。
     /// </summary>
-    static bool StillInstalled(string shortcut) =>
-        shortcut.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
-        || shortcut.StartsWith("::", StringComparison.Ordinal)
-        || System.IO.File.Exists(shortcut)
-        || System.IO.Directory.Exists(shortcut);
+    static bool StillInstalled(string shortcut)
+    {
+        if (shortcut.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+            || shortcut.StartsWith("::", StringComparison.Ordinal)) return TargetProbe.Exists(shortcut);
+        if (!System.IO.File.Exists(shortcut) && !System.IO.Directory.Exists(shortcut)) return false;
+        return TargetProbe.Exists(shortcut);
+    }
 
     /// <summary>把扫描结果写回缓存（后台线程调用）。手动加入启动台的条目存在配置里，不写进缓存。</summary>
     public static void SaveCache(IReadOnlyList<LaunchpadEntry> entries)
@@ -272,7 +283,7 @@ internal static class LaunchpadModel
                 if (IsHiddenName(name)) { skippedHidden++; continue; }
 
                 var target = targets.Target(file);
-                if (!IsApplication(target)) { skippedNotApp++; continue; }
+                if (!IsApplication(target) || !TargetProbe.Exists(file)) { skippedNotApp++; continue; }
                 if (IsSystemTool(target)) { skippedSystem++; continue; }
 
                 // 同一个程序在开始菜单里常有好几条（微信两份、Gmail 走 chrome_proxy……）：按目标合并。
@@ -334,6 +345,7 @@ internal static class LaunchpadModel
 
         var entries = byTarget.Values.ToList();
         entries.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
+        LaunchpadPins.PruneUnavailable();
         var mergedEntries = LaunchpadPins.Merge(entries);
         Log.Info($"Launchpad: {mergedEntries.Count} apps kept of {considered} shortcuts " +
                  $"(distro {skippedDistro}, noise {skippedNoise}, not-an-app {skippedNotApp}, " +
@@ -544,7 +556,7 @@ internal static class LaunchpadModel
             foreach (var entry in entries)
             {
                 if (token.IsCancellationRequested) return;
-                if (!string.IsNullOrEmpty(entry.Target)) continue;
+                if (entry.IsWebApp || !string.IsNullOrEmpty(entry.Target)) continue;
                 try
                 {
                     entry.Target = entry.IsShellItem ? entry.Shortcut : targets.Target(entry.Shortcut);
@@ -589,7 +601,7 @@ internal static class LaunchpadModel
     {
         try
         {
-            if (string.IsNullOrEmpty(entry.Target) && !entry.IsShellItem)
+            if (!entry.IsWebApp && string.IsNullOrEmpty(entry.Target) && !entry.IsShellItem)
             {
                 using var shortcuts = new ShortcutTargets();
                 entry.Target = shortcuts.Target(entry.Shortcut);
@@ -612,6 +624,14 @@ internal static class LaunchpadModel
     /// <remarks>只读 <paramref name="entry"/> 已解析好的 Target，不碰 COM —— 会在多线程里被并发调用。</remarks>
     internal static ImageSource? AdjustIcon(LaunchpadEntry entry, DockConfig config)
     {
+        if (entry.IsWebApp)
+        {
+            string url = entry.WebUrl!;
+            string path = !string.IsNullOrWhiteSpace(entry.IconPath) ? entry.IconPath! : WebApps.IconPathFor(url);
+            if (!System.IO.File.Exists(path)) path = WebApps.EnsureIcon(entry.Name, url);
+            if (!string.IsNullOrWhiteSpace(path) && Icons.FromFile(path, "raw", IconSize) is { } webIcon) return webIcon;
+            return Icons.FromFile(path, null, IconSize);
+        }
         // 打包应用的 Shortcut 本身就是解析名，就是它自己的"目标"；只有 .lnk 才需要解一次。
         if (string.IsNullOrEmpty(entry.Target))
             entry.Target = entry.IsShellItem ? entry.Shortcut : null;
@@ -621,8 +641,14 @@ internal static class LaunchpadModel
         var iconPath = icon?.IconPath ?? pinned?.IconPath;
         if (!string.IsNullOrWhiteSpace(iconPath) && Icons.FromFile(iconPath, style, IconSize) is { } custom)
             return custom;
-        // 走 Icons 的三层缓存（内存 / 磁盘 / 现解）；hint 用解析出来的目标，白底名单才匹配得上
-        return Icons.For(entry.Shortcut, style, IconSize, entry.Target ?? entry.Shortcut);
+        // 走 Icons 的三层缓存（内存 / 磁盘 / 现解）；hint 用解析出来的目标，白底名单才匹配得上。
+        // 打包/AppsFolder 条目如果和某个固定项是同一个应用（如 FilmCraft 的 shell 条目 vs 固定 exe），
+        // 用固定项的 exe 目标取图：和 Dock 完全同一份源图，不会一边 exe 资源图标、一边 AppsFolder 图标。
+        string target = entry.Shortcut;
+        if (entry.IsShellItem && pinned is not null && pinned.Target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(pinned.Target, entry.Shortcut, StringComparison.OrdinalIgnoreCase))
+            target = pinned.Target;
+        return Icons.For(target, style, IconSize, entry.Target ?? entry.Shortcut);
     }
 
     /// <summary>启动：交给 Launcher（它负责 shell: 路径、出错记日志），和 Dock 上的图标走同一条路。</summary>
@@ -631,6 +657,11 @@ internal static class LaunchpadModel
         if (string.IsNullOrEmpty(entry.Shortcut)) return;
         try
         {
+            if (entry.IsWebApp)
+            {
+                WebApps.Open(entry.WebUrl!);
+                return;
+            }
             // 带上应用设置：「以管理员身份运行」在启动台里点也要生效（那是应用属性，不是 Dock 固定项的）
             var app = DockConfig.LoadOrCreate();
             var config = new DockItemConfig { Name = entry.Name, Target = entry.Shortcut };

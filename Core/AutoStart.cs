@@ -51,8 +51,7 @@ internal static class AutoStart
             try
             {
                 using var run = Registry.CurrentUser.OpenSubKey(RunKey);
-                if (run?.GetValue(ValueName) is not string command
-                    || !string.Equals(command, Command, StringComparison.OrdinalIgnoreCase)) return false;
+                if (run?.GetValue(ValueName) is not string command || !IsOurCommand(command)) return false;
                 using var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey);
                 // Odd first byte = disabled in Task Manager.
                 return approved?.GetValue(ValueName) is not byte[] { Length: > 0 } flags || (flags[0] & 1) == 0;
@@ -64,6 +63,16 @@ internal static class AutoStart
             }
         }
     }
+
+    /// <summary>
+    /// 设置页的勾选读的是系统里真实登记的自启项。开发构建（bin\Debug|Release）自己不是登记的那份，
+    /// 只要 Run 键里是 MacDock 的 --autostart 命令也算"已开启"；装机版则要求指向当前 exe（路径可能被移动过）。
+    /// </summary>
+    static bool IsOurCommand(string command) =>
+        string.Equals(command, Command, StringComparison.OrdinalIgnoreCase)
+        || (IsDevBuild
+            && command.Contains("MacDock", StringComparison.OrdinalIgnoreCase)
+            && command.Contains(AutoStartArg, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// With the "start with Windows" setting on, keeps the Run entry pointing at this copy of MacDock

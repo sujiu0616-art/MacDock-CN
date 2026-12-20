@@ -266,7 +266,7 @@ internal static partial class NativeMethods
         return sb.ToString();
     }
 
-    // ───────── 通知区域（系统托盘）里那个"打游戏勿扰"图标，见 UI/DndTray.cs ─────────
+    // ───────── 通知区域（系统托盘）里的 MacDock 图标，见 UI/TrayIcon.cs ─────────
 
     public const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2;
     public const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4;
@@ -281,8 +281,8 @@ internal static partial class NativeMethods
     [DllImport("user32.dll")]
     public static extern int GetSystemMetricsForDpi(int index, uint dpi);
 
-    /// <summary>托盘图标的点击（回调消息里 lParam 带的就是这三个）。</summary>
-    public const int WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205, WM_CONTEXTMENU = 0x007B;
+    /// <summary>托盘图标的点击（回调消息里 lParam 带的就是这些）。</summary>
+    public const int WM_LBUTTONUP = 0x0202, WM_LBUTTONDBLCLK = 0x0203, WM_RBUTTONUP = 0x0205, WM_CONTEXTMENU = 0x007B;
 
     /// <summary>只用到 tip 为止的字段：cbSize 传这个结构的大小，Windows 按版本长度兼容。</summary>
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

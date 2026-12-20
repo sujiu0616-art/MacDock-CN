@@ -92,15 +92,20 @@ internal static class CommandLine
         return ok ? 0 : 1;
     }
 
-    public static string Version =>
-        typeof(CommandLine).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
-            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
+    public static string Version => AppInfo.Version;
 
     /// <summary>
     /// 诊断入口：启动完成后在固定位置弹一个样例菜单，只用于截图验收外观。
     /// 它不退出进程，所以不像其它命令那样在 <see cref="Run"/> 里分流，而是由 DockWindow 启动后读取。
     /// </summary>
     public static bool PreviewMenu => Environment.GetCommandLineArgs().Contains("--menu");
+
+    /// <summary>诊断入口：启动完成后直接打开设置窗口，只用于截图验收界面。</summary>
+    public static bool PreviewSettings => Environment.GetCommandLineArgs().Contains("--settings-preview");
+
+    /// <summary>诊断入口：启动完成后打开「添加应用到启动台」对话框。</summary>
+    public static bool PreviewAdd => Environment.GetCommandLineArgs().Contains("--add-preview");
+
 
     /// <summary>
     /// Appends the given files/shortcuts to the pinned list and tells the running dock to reload.
@@ -169,8 +174,14 @@ internal static class CommandLine
 
     static int SetAutostart(string? value)
     {
-        bool on = value is "on" or "1" or "true";
         var config = DockConfig.LoadOrCreate();
+        if (value is "keep")
+        {
+            // 静默更新：保留用户当前的「开机时自动启动」设置，只把自启路径对账到刚安装的新 exe。
+            AutoStart.Set(config.Settings.StartWithWindows);
+            return 0;
+        }
+        bool on = value is "on" or "1" or "true";
         config.Settings.StartWithWindows = on;
         config.Save();
         AutoStart.Set(on);
@@ -228,7 +239,7 @@ internal static class CommandLine
         });
         Check("layout", () =>
         {
-            var m = new DockMetrics(48, 80, DockEdge.Bottom);
+            var m = new DockMetrics(48, 80);
             var layout = new DockLayout();
             var slots = Enumerable.Repeat(new DockSlot(true, 1), 10).ToList();
             layout.Compute(m, slots, 1920, 960, 1);

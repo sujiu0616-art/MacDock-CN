@@ -4,15 +4,11 @@ using static MacDock.Interop.NativeMethods;
 namespace MacDock.UI;
 
 /// <summary>
-/// 通知区域（系统托盘）里的"打游戏勿扰"指示：常驻一个图标，月亮是紫的 = 勿扰开着，灰的 = 关着；
-/// 左键/右键点一下切换。用户不用去翻右键菜单也知道现在是什么状态。
-///
-/// 只放自己的一个图标：不转发其它程序的托盘图标，<c>Shell_NotifyIcon</c> 就够，
-/// 回调消息直接进 Dock 窗口的 WndProc。
-///
-/// 两张图标由 <c>app\tools\make-tray-icons.ps1</c> 生成，随输出目录发布。
+/// 通知区域（系统托盘）里的 MacDock 图标：左键打开设置，右键菜单里有设置和打游戏勿扰开关。
+/// 只放自己的一个图标（不转发其它程序的托盘图标），Shell_NotifyIcon 回调消息进 Dock 窗口 WndProc。
+/// 图标直接用随输出发布的 MacDock.ico（含按 DPI 需要的 16–48 多帧），不再单独维护月亮图标。
 /// </summary>
-internal sealed class DndTray : IDisposable
+internal sealed class TrayIcon : IDisposable
 {
     /// <summary>回调消息（WM_APP + 20）：DockWindow 的 WndProc 在这里接点击。lParam = 鼠标消息，wParam = 图标 id。</summary>
     public const int CallbackMessage = 0x8000 + 20;
@@ -23,21 +19,31 @@ internal sealed class DndTray : IDisposable
     IntPtr _icon;
     int _iconSize;
     bool _added;
-    bool _lastState;
-    bool _hasState;
 
-    public DndTray(IntPtr hwnd) => _hwnd = hwnd;
+    public TrayIcon(IntPtr hwnd) => _hwnd = hwnd;
 
-    /// <summary>按当前状态刷新图标与提示文字。重复调用无副作用（状态和图标尺寸都没变就直接返回）。</summary>
-    public void Update(bool on, string tip)
+    /// <summary>创建/刷新托盘图标与提示文字。重复调用无副作用。</summary>
+    public void Update(string tip)
     {
         int size = IconPixels();
-        if (_hasState && _lastState == on && _added && _iconSize == size) return;
-        _lastState = on;
-        _hasState = true;
-        _iconSize = size;
+        IntPtr next = Load("MacDock.ico", size);
+        if (_added && _icon != IntPtr.Zero && _iconSize == size && next != IntPtr.Zero)
+        {
+            // 图标帧和尺寸都没变，只更新提示文字。
+            DestroyIcon(next);
+            var tipData = new NOTIFYICONDATA
+            {
+                cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NOTIFYICONDATA>(),
+                hWnd = _hwnd,
+                uID = IconId,
+                uFlags = NIF_TIP,
+                szTip = tip.Length > 100 ? tip[..100] : tip,
+            };
+            Shell_NotifyIcon(NIM_MODIFY, ref tipData);
+            return;
+        }
 
-        IntPtr next = Load(on ? "MacDockDndOn.ico" : "MacDockDndOff.ico", size);
+        _iconSize = size;
         var data = new NOTIFYICONDATA
         {
             cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NOTIFYICONDATA>(),
@@ -59,9 +65,11 @@ internal sealed class DndTray : IDisposable
                 return;
             }
         }
-        else
+        else if (!Shell_NotifyIcon(NIM_MODIFY, ref data))
         {
-            if (!Shell_NotifyIcon(NIM_MODIFY, ref data)) Log.Info("Tray: Shell_NotifyIcon(NIM_MODIFY) failed");
+            // Explorer restarted: NIM_MODIFY fails on a stale registration, re-add it.
+            _added = Shell_NotifyIcon(NIM_ADD, ref data);
+            if (!_added) Log.Info("Tray: Shell_NotifyIcon re-add failed");
         }
 
         // 换下来的旧图标要自己释放（LoadImage 的每个句柄都得 DestroyIcon）。
@@ -69,8 +77,15 @@ internal sealed class DndTray : IDisposable
         if (next != IntPtr.Zero) _icon = next;
     }
 
+    /// <summary>Explorer 重启后广播 TaskbarCreated：重新注册图标（否则托盘图标会消失直到重启 MacDock）。</summary>
+    public void Readd()
+    {
+        _added = false;
+        Update(AppInfo.Name);
+    }
+
     /// <summary>
-    /// 托盘图标在任务栏上的实际像素边长。以前 <c>LoadImage(0,0)</c> 拿的是 SM_CXICON=32 的帧，
+    /// 托盘图标在任务栏上的实际像素边长。以前 LoadImage(0,0) 拿的是 SM_CXICON=32 的帧，
     /// Explorer 再缩到 24（150% DPI）显示 —— 重新采样一遍就糊了。按 DPI 精确取，1:1 不做缩放。
     /// </summary>
     int IconPixels()

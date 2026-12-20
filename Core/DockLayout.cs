@@ -5,11 +5,10 @@ namespace MacDock.Core;
 /// screen edge. Everything is in device-independent pixels and derived from the icon size, so the
 /// proportions stay the same at every size, like the macOS Dock.
 /// </summary>
-internal sealed class DockMetrics(double iconSize, double maxSize, DockEdge edge)
+internal sealed class DockMetrics(double iconSize, double maxSize)
 {
     public double IconSize { get; } = iconSize;
     public double MaxSize { get; } = maxSize;
-    public DockEdge Edge { get; } = edge;
 
     /// <summary>Gap between the screen edge and the dock plate.</summary>
     public double EdgeGap => Math.Round(IconSize * 0.09);
@@ -47,7 +46,7 @@ internal sealed class DockMetrics(double iconSize, double maxSize, DockEdge edge
     /// <summary>Highest an icon can reach: magnified, or resting and bouncing.</summary>
     public double TallestIcon => Math.Max(MaxSize, IconSize * 1.7);
     /// <summary>Room for the name label beyond the tallest icon.</summary>
-    public double LabelRoom => Edge is DockEdge.Bottom or DockEdge.Top ? 44 + IconSize * 1.6 : 260; // also room to drag an icon out of the dock
+    public double LabelRoom => 44 + IconSize * 1.6; // also room to drag an icon out of the dock
     public double WindowThickness => EdgeGap + Pad + TallestIcon + LabelRoom;
 }
 
@@ -212,7 +211,9 @@ internal sealed class DockLayout
     /// <summary>Index of the entry at <paramref name="u"/> (gaps belong to the nearer entry), or -1.</summary>
     public int ItemAt(double u)
     {
-        for (int i = 0; i < Starts.Length; i++)
+        // 放大时相邻图标可能局部重叠；后面的项在 Canvas 里后绘制、盖在上面，命中也要从后往前找，
+        // 否则点到视觉上位于顶层的图标却触发前一个。
+        for (int i = Starts.Length - 1; i >= 0; i--)
         {
             if (_magSlots[i] <= 0.01) continue;
             double gapAfter = _magSlots[i] - Sizes[i];
@@ -220,6 +221,48 @@ internal sealed class DockLayout
             if (u >= Starts[i] - gapBefore / 2 && u <= Starts[i] + Sizes[i] + gapAfter / 2) return i;
         }
         return -1;
+    }
+
+    /// <summary>
+    /// 图标多/尺寸大时的回退：如果按配置尺寸排出来的整排（静止 + 最坏悬停位置）会碰到/越过屏幕
+    /// 安全边距，就按比例缩小实际图标尺寸（放大比例不变），保证所有图标都在屏幕内、点击命中不跑偏。
+    /// 只在配置/图标数/可用长度变化时调用，不进逐帧渲染路径。
+    /// </summary>
+    public static DockMetrics FitMetrics(DockMetrics configured, IReadOnlyList<DockSlot> slots, double length, double safeMargin = 8)
+    {
+        if (slots.Count == 0 || length <= 0 || configured.IconSize <= 0) return configured;
+        double ratio = configured.IconSize > 0 ? configured.MaxSize / configured.IconSize : 1;
+        ratio = Math.Max(1, ratio);
+        DockMetrics Make(double icon) => new(icon, icon * ratio);
+        if (Fits(configured)) return configured;
+
+        double lo = 6, hi = configured.IconSize;
+        if (!Fits(Make(lo))) return Make(lo);
+        for (int step = 0; step < 18; step++)
+        {
+            double mid = (lo + hi) / 2;
+            if (Fits(Make(mid))) lo = mid;
+            else hi = mid;
+        }
+        return Make(lo);
+
+        bool Fits(DockMetrics m)
+        {
+            var probe = new DockLayout();
+            probe.Compute(m, slots, length, null, 0);
+            if (probe.PlateStart < safeMargin - 0.5 || probe.PlateEnd > length - safeMargin + 0.5) return false;
+            if (m.MaxSize <= m.IconSize + 0.01) return true;
+            var rest = probe.Starts;
+            var sizes = probe.Sizes;
+            for (int i = 0; i < rest.Length; i++)
+            {
+                if (sizes[i] <= 0.01) continue;
+                double centre = rest[i] + sizes[i] / 2;
+                probe.Compute(m, slots, length, centre, 1);
+                if (probe.PlateStart < safeMargin - 0.5 || probe.PlateEnd > length - safeMargin + 0.5) return false;
+            }
+            return true;
+        }
     }
 
     /// <summary>一个高斯放大 bump 在某个槽位上的增量（0 表示不在影响半径内）。</summary>
