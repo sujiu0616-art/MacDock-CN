@@ -30,8 +30,11 @@ internal sealed class DockSettings
     /// <summary>仅桌面常驻时，鼠标碰到屏幕边缘是否允许临时呼出 Dock。</summary>
     public bool DesktopEdgeReveal { get; set; } = true;
 
-    /// <summary>仅桌面常驻时 Dock 玻璃板离屏幕边缘的距离（DIU）；null = 沿用自动 EdgeGap。</summary>
+    /// <summary>Dock 玻璃板离屏幕边缘的距离（DIU，所有常驻/自动隐藏模式通用）；null = 沿用自动 EdgeGap。</summary>
     public double? DesktopEdgeGap { get; set; }
+
+    /// <summary>仅桌面常驻退场方式："slide"=滑动收回（动画期间临时置顶，收完降回普通层）；"instant"=直接隐藏（立刻降回普通层，无滑动）。</summary>
+    public string DesktopExitStyle { get; set; } = "slide";
 
     /// <summary>Start MacDock at sign-in (Run key).</summary>
     public bool StartWithWindows { get; set; } = true;
@@ -103,6 +106,12 @@ internal sealed class DockSettings
         _ => "auto",
     };
 
+    public static string NormalizeDesktopExitStyle(string? value) => (value ?? "").Trim().ToLowerInvariant() switch
+    {
+        "instant" => "instant",
+        _ => "slide",
+    };
+
     public static string NormalizeTheme(string? mode) => (mode ?? "").Trim().ToLowerInvariant() switch
     {
         "dark" => "dark",
@@ -115,6 +124,7 @@ internal sealed class DockSettings
         Theme = NormalizeTheme(Theme);
         Position = NormalizePosition(Position);
         IslandPosition = NormalizeIslandPosition(IslandPosition);
+        DesktopExitStyle = NormalizeDesktopExitStyle(DesktopExitStyle);
         if (DesktopEdgeGap is double gap) DesktopEdgeGap = Math.Clamp(gap, 0, 40);
         IconSize = Math.Clamp(IconSize, 16, 128);
         double ratio = MagnifiedSize > 0 ? MagnifiedSize / IconSize : DefaultMagnificationRatio;

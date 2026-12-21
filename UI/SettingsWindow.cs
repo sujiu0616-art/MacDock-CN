@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -50,17 +51,20 @@ internal sealed partial class SettingsWindow : Window
         AllowsTransparency = true;
         Background = Brushes.Transparent;
         ShowInTaskbar = true;
-        ResizeMode = ResizeMode.NoResize;
-        Width = 548;
-        SizeToContent = SizeToContent.Height;
-        MaxHeight = Math.Max(420, SystemParameters.WorkArea.Height - 24);
+        ResizeMode = ResizeMode.CanResize;
+        MinWidth = 640;
+        MinHeight = 480;
+        // 初始尺寸按工作区比例算，不写死；窗口可自由拖动边缘缩放，内容按宽度自适应单/双列。
+        var workArea = SystemParameters.WorkArea;
+        Width = Math.Min(1180, Math.Max(MinWidth, workArea.Width * 0.82));
+        Height = Math.Min(920, Math.Max(MinHeight, workArea.Height * 0.86));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = _font;
         Foreground = _text;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
         TextOptions.SetTextRenderingMode(this, TextRenderingMode.Grayscale);
 
-        var content = new StackPanel { Margin = new Thickness(20, 10, 24, 14) };
+        var content = new StackPanel { Margin = new Thickness(22, 8, 22, 20) };
 
         // ── 外观 ─────────────────────────────────────────────
         UIElement themeRow = BuildThemeRow();
@@ -95,10 +99,10 @@ internal sealed partial class SettingsWindow : Window
         });
 
         var appearance = Section(Loc.T("Appearance"), themeRow, iconRow, magnifyRow, ratioRow);
-        content.Children.Add(appearance);
 
         // ── Dock ─────────────────────────────────────────────
         Grid residentRow = null!, revealRow = null!, edgeGapRow = null!;
+        FrameworkElement exitStyleRow = null!;
         residentRow = BuildToggleRow(Loc.T("Keep resident when a window is maximized"),
             Loc.T("When Auto Hide is off: keep the Dock visible while windows are maximized and reserve its space. Turn off to keep it visible only on the desktop."),
             _settings.ResidentOnMaximized, v =>
@@ -111,19 +115,22 @@ internal sealed partial class SettingsWindow : Window
             _settings.DesktopEdgeReveal, v => _settings.DesktopEdgeReveal = v);
         double initialGap = _settings.DesktopEdgeGap ?? Math.Max(0, Math.Round(_settings.IconSize * 0.09));
         edgeGapRow = BuildSliderRow(Loc.T("Distance from screen edge"),
-            Loc.T("Only applies to desktop-only mode (with a same-edge taskbar: taskbar thickness + this distance)."),
+            Loc.T("Distance between the Dock plate and the screen edge (with a same-edge taskbar: taskbar thickness + this distance)."),
             0, 40, initialGap, "px", v =>
             {
                 _settings.DesktopEdgeGap = Math.Round(v);
                 ScheduleApply();
             }, out _, out _);
+        exitStyleRow = BuildDesktopExitStyleRow();
         void RefreshDockRows()
         {
             bool auto = _settings.AutoHide;
             residentRow.Visibility = auto ? Visibility.Collapsed : Visibility.Visible;
             bool desktopOnly = !auto && !_settings.ResidentOnMaximized;
             revealRow.Visibility = desktopOnly ? Visibility.Visible : Visibility.Collapsed;
-            edgeGapRow.Visibility = desktopOnly ? Visibility.Visible : Visibility.Collapsed;
+            exitStyleRow.Visibility = desktopOnly ? Visibility.Visible : Visibility.Collapsed;
+            // 离屏幕边缘距离在所有模式（自动隐藏 / 始终常驻 / 仅桌面常驻）都显示并可调。
+            edgeGapRow.Visibility = Visibility.Visible;
         }
         var dockRows = new List<UIElement>
         {
@@ -137,6 +144,7 @@ internal sealed partial class SettingsWindow : Window
             residentRow,
             revealRow,
             edgeGapRow,
+            exitStyleRow,
         };
         var displays = Displays.All();
         if (displays.Count > 1)
@@ -146,7 +154,7 @@ internal sealed partial class SettingsWindow : Window
                 _settings.FollowPointer, v => _settings.FollowPointer = v));
         }
         RefreshDockRows();
-        content.Children.Add(Section(Loc.T("Dock"), dockRows.ToArray()));
+        var dockSection = Section(Loc.T("Dock"), dockRows.ToArray());
 
         // ── 打游戏勿扰（两项收在同一分区，快捷键作为说明）──
         string shortcut = _settings.GameModeHotkey.Replace("+", " + ");
@@ -158,7 +166,7 @@ internal sealed partial class SettingsWindow : Window
             BuildToggleRow(Loc.T("Turn Game Mode on while a full-screen app is in front"), null,
                 _settings.GameModeAuto, v => _settings.GameModeAuto = v),
         };
-        content.Children.Add(Section(Loc.T("Game Mode"), gameModeRows));
+        var gameModeSection = Section(Loc.T("Game Mode"), gameModeRows);
 
         // ── 功能 ─────────────────────────────────────────────
         UIElement islandPositionRow = BuildIslandPositionRow();
@@ -170,18 +178,59 @@ internal sealed partial class SettingsWindow : Window
                 islandPositionRow.IsEnabled = v;
             });
         islandPositionRow.IsEnabled = _settings.MusicIsland;
-        content.Children.Add(Section(Loc.T("Features"), islandToggle, islandPositionRow));
+        var featuresSection = Section(Loc.T("Features"), islandToggle, islandPositionRow);
 
         // ── 系统 ─────────────────────────────────────────────
-        content.Children.Add(Section(Loc.T("System"),
+        var systemSection = Section(Loc.T("System"),
             BuildToggleRow(Loc.T("Start with Windows"), null, autoStart, v => _setAutoStart(v)),
-            BuildLanguageRow()));
+            BuildLanguageRow());
 
         // ── 快捷操作（与 Dock 空白处右键菜单一致）────────────
-        content.Children.Add(Section(Loc.T("Quick actions"),
-            ActionRow(Loc.T("Add app to Launchpad"), _addApp)));
+        var quickSection = Section(Loc.T("Quick actions"),
+            ActionRow(Loc.T("Add app to Launchpad"), _addApp));
 
-        // ── 关于：版本信息 / 软件更新 / 项目与组件 ──────────
+        // ── 响应式仪表盘卡片：宽窗口两列，窄窗口单列 ─────────
+        var cardsGrid = new Grid();
+        cardsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        cardsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var leftColumn = new StackPanel { Margin = new Thickness(0, 0, 7, 0) };
+        var rightColumn = new StackPanel { Margin = new Thickness(7, 0, 0, 0) };
+        Grid.SetColumn(rightColumn, 1);
+        cardsGrid.Children.Add(leftColumn);
+        cardsGrid.Children.Add(rightColumn);
+        FrameworkElement[] wideLeft = [dockSection, featuresSection, systemSection];
+        FrameworkElement[] wideRight = [appearance, gameModeSection, quickSection];
+        FrameworkElement[] narrowOrder = [dockSection, appearance, featuresSection, gameModeSection, systemSection, quickSection];
+        bool wideLayout = false;
+        void ArrangeCards(double availableWidth)
+        {
+            bool wide = availableWidth >= 860;
+            if (wide == wideLayout && leftColumn.Children.Count > 0) return;
+            wideLayout = wide;
+            leftColumn.Children.Clear();
+            rightColumn.Children.Clear();
+            if (!wide)
+            {
+                cardsGrid.ColumnDefinitions[1].Width = new GridLength(0);
+                rightColumn.Visibility = Visibility.Collapsed;
+                leftColumn.Margin = new Thickness(0);
+                foreach (var card in narrowOrder) leftColumn.Children.Add(card);
+            }
+            else
+            {
+                cardsGrid.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
+                rightColumn.Visibility = Visibility.Visible;
+                leftColumn.Margin = new Thickness(0, 0, 7, 0);
+                rightColumn.Margin = new Thickness(7, 0, 0, 0);
+                foreach (var card in wideLeft) leftColumn.Children.Add(card);
+                foreach (var card in wideRight) rightColumn.Children.Add(card);
+            }
+        }
+        cardsGrid.SizeChanged += (_, e) => { if (e.NewSize.Width > 0) ArrangeCards(e.NewSize.Width); };
+        ArrangeCards(Math.Max(0, Width - 80));
+        content.Children.Add(cardsGrid);
+
+        // ── 关于：版本信息 / 软件更新 / 项目与组件（通栏）─────
         content.Children.Add(AboutSection());
 
         // ── 页脚：版本号 + 退出 ──────────────────────────────
@@ -206,7 +255,7 @@ internal sealed partial class SettingsWindow : Window
             },
         };
         var layout = new Grid();
-        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(46) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(56) });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1) });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.Children.Add(BuildTitleBar());
@@ -215,6 +264,7 @@ internal sealed partial class SettingsWindow : Window
         layout.Children.Add(divider);
         Grid.SetRow(scroll, 2);
         layout.Children.Add(scroll);
+        AddResizeGrips(layout);
         frame.Child = layout;
         Content = frame;
 
@@ -245,7 +295,7 @@ internal sealed partial class SettingsWindow : Window
 
     UIElement BuildTitleBar()
     {
-        var bar = new Grid { Background = Brushes.Transparent, Height = 46 };
+        var bar = new Grid { Background = Brushes.Transparent, Height = 56 };
         bar.MouseLeftButtonDown += (_, e) =>
         {
             if (e.ButtonState == MouseButtonState.Pressed) DragMove();
@@ -253,18 +303,35 @@ internal sealed partial class SettingsWindow : Window
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+        var heading = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(24, 0, 0, 0),
+        };
         var title = new TextBlock
         {
-            Text = Title,
+            Text = Loc.T("Settings"),
             FontFamily = _font,
-            FontSize = 14,
+            FontSize = 21,
             FontWeight = FontWeights.SemiBold,
             Foreground = _theme.Text,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(20, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Bottom,
         };
         Typo.Crisp(title);
-        bar.Children.Add(title);
+        var subtitle = new TextBlock
+        {
+            Text = AppInfo.Name,
+            FontFamily = _font,
+            FontSize = 12,
+            Foreground = _theme.Muted,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(10, 0, 0, 4),
+        };
+        Typo.Crisp(subtitle);
+        heading.Children.Add(title);
+        heading.Children.Add(subtitle);
+        bar.Children.Add(heading);
 
         var glyph = new TextBlock
         {
@@ -341,34 +408,47 @@ internal sealed partial class SettingsWindow : Window
 
     // ── 分区与行 ─────────────────────────────────────────────
 
-    UIElement Section(string heading, params UIElement[] rows)
+    FrameworkElement Section(string heading, params UIElement[] rows)
     {
-        var section = new StackPanel { Margin = new Thickness(0, 0, 0, 11) };
+        var body = new StackPanel();
+        var headRow = new Grid { Margin = new Thickness(2, 0, 2, 9) };
+        headRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var head = new TextBlock
         {
             Text = heading,
             FontFamily = _font,
-            FontSize = 13,
+            FontSize = 14.5,
             FontWeight = FontWeights.SemiBold,
-            Foreground = _theme.Muted,
-            Margin = new Thickness(4, 0, 4, 5),
+            Foreground = _theme.Text,
+            VerticalAlignment = VerticalAlignment.Center,
         };
         Typo.Crisp(head);
-        section.Children.Add(head);
-
-        var body = new StackPanel();
+        headRow.Children.Add(head);
+        var accent = new SquircleSurface
+        {
+            Width = 22,
+            Height = 4,
+            Radius = 2,
+            Background = _theme.Accent,
+            Opacity = 0.75,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        Grid.SetColumn(accent, 1);
+        headRow.Children.Add(accent);
+        body.Children.Add(headRow);
         foreach (var row in rows) body.Children.Add(row);
-        var card = new SquircleSurface
+        return new SquircleSurface
         {
             Background = _theme.Card,
             BorderBrush = _theme.Border,
             BorderThickness = new Thickness(1),
-            Radius = 14,
-            Padding = new Thickness(16, 5, 16, 5),
+            Radius = 18,
+            Padding = new Thickness(18, 15, 18, 11),
+            Margin = new Thickness(0, 0, 0, 14),
             Child = body,
         };
-        section.Children.Add(card);
-        return section;
     }
 
     static StackPanel LabelStack(string title, string? description, FontFamily font, Brush text, Brush muted, double titleSize = 13.5)
@@ -561,6 +641,27 @@ internal sealed partial class SettingsWindow : Window
         return ControlRow(left, combo);
     }
 
+    FrameworkElement BuildDesktopExitStyleRow()
+    {
+        var left = LabelStack(Loc.T("Desktop exit style"),
+            Loc.T("Only applies to desktop-only mode: how the Dock leaves after a maximized window hides it or edge reveal ends."),
+            _font, _text, _subtle);
+        string[] styles = ["slide", "instant"];
+        var labels = new[] { Loc.T("Slide out"), Loc.T("Instant hide") };
+        int selected = Math.Max(0, Array.IndexOf(styles, DockSettings.NormalizeDesktopExitStyle(_settings.DesktopExitStyle)));
+        var combo = new SquircleCombo(_theme, 210);
+        combo.SetItems(labels, selected);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (_loading || combo.SelectedIndex < 0) return;
+            string style = styles[combo.SelectedIndex];
+            if (DockSettings.NormalizeDesktopExitStyle(_settings.DesktopExitStyle) == style) return;
+            _settings.DesktopExitStyle = style;
+            ScheduleApply();
+        };
+        return ControlRow(left, combo);
+    }
+
     UIElement BuildDockPositionRow()
     {
         var left = LabelStack(Loc.T("Dock position"), null, _font, _text, _subtle);
@@ -686,6 +787,59 @@ internal sealed partial class SettingsWindow : Window
             action();
         };
         return row;
+    }
+
+    // ── 窗口缩放（无边框透明窗口，手动边缘/角落拖动）────────
+
+    void AddResizeGrips(Grid host)
+    {
+        const double edge = 5, corner = 12;
+        Thumb Make(HorizontalAlignment h, VerticalAlignment v, Cursor cursor,
+            bool left, bool top, bool right, bool bottom, double width, double height)
+        {
+            var thumb = new Thumb
+            {
+                HorizontalAlignment = h,
+                VerticalAlignment = v,
+                Background = Brushes.Transparent,
+                Cursor = cursor,
+                Opacity = 0.01,
+            };
+            if (!double.IsNaN(width)) thumb.Width = width;
+            if (!double.IsNaN(height)) thumb.Height = height;
+            Grid.SetRowSpan(thumb, 3);
+            Panel.SetZIndex(thumb, 50);
+            thumb.DragDelta += (_, e) => ResizeBy(e.HorizontalChange, e.VerticalChange, left, top, right, bottom);
+            return thumb;
+        }
+
+        host.Children.Add(Make(HorizontalAlignment.Left, VerticalAlignment.Stretch, Cursors.SizeWE, true, false, false, false, edge, double.NaN));
+        host.Children.Add(Make(HorizontalAlignment.Right, VerticalAlignment.Stretch, Cursors.SizeWE, false, false, true, false, edge, double.NaN));
+        host.Children.Add(Make(HorizontalAlignment.Stretch, VerticalAlignment.Top, Cursors.SizeNS, false, true, false, false, double.NaN, edge));
+        host.Children.Add(Make(HorizontalAlignment.Stretch, VerticalAlignment.Bottom, Cursors.SizeNS, false, false, false, true, double.NaN, edge));
+        host.Children.Add(Make(HorizontalAlignment.Left, VerticalAlignment.Top, Cursors.SizeNWSE, true, true, false, false, corner, corner));
+        host.Children.Add(Make(HorizontalAlignment.Right, VerticalAlignment.Top, Cursors.SizeNESW, false, true, true, false, corner, corner));
+        host.Children.Add(Make(HorizontalAlignment.Left, VerticalAlignment.Bottom, Cursors.SizeNESW, true, false, false, true, corner, corner));
+        host.Children.Add(Make(HorizontalAlignment.Right, VerticalAlignment.Bottom, Cursors.SizeNWSE, false, false, true, true, corner, corner));
+    }
+
+    void ResizeBy(double dx, double dy, bool left, bool top, bool right, bool bottom)
+    {
+        if (WindowState != WindowState.Normal) return;
+        if (right) Width = Math.Max(MinWidth, Width + dx);
+        if (bottom) Height = Math.Max(MinHeight, Height + dy);
+        if (left)
+        {
+            double w = Math.Max(MinWidth, Width - dx);
+            Left += Width - w;
+            Width = w;
+        }
+        if (top)
+        {
+            double h = Math.Max(MinHeight, Height - dy);
+            Top += Height - h;
+            Height = h;
+        }
     }
 
     // ── 应用防抖 ─────────────────────────────────────────────

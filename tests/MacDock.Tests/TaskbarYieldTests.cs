@@ -69,6 +69,9 @@ public class TaskbarYieldTests
         Assert.Equal("top", DockSettings.NormalizeIslandPosition("TOP"));
         Assert.Equal("bottom", DockSettings.NormalizeIslandPosition(" bottom "));
         Assert.Equal("auto", DockSettings.NormalizeIslandPosition("left"));
+        Assert.Equal("slide", s.DesktopExitStyle);
+        Assert.Equal("instant", DockSettings.NormalizeDesktopExitStyle("INSTANT"));
+        Assert.Equal("slide", DockSettings.NormalizeDesktopExitStyle("fade"));
         s.IslandPosition = "left";
         s.Clamp();
         Assert.Equal("auto", s.IslandPosition);

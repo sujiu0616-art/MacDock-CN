@@ -116,31 +116,55 @@ internal sealed class DockWindow : Window
         return maximized;
     }
 
+    bool DesktopExitInstant => DockSettings.NormalizeDesktopExitStyle(_config.Settings.DesktopExitStyle) == "instant";
+
     /// <summary>
-    /// 仅桌面常驻（DesktopOnly）平时全程不置顶：显现/收回动画也在普通层跑，最大化时被窗口挡住就挡住；
-    /// 只有用户碰边缘临时强制呼出（_edgeForceTopmost）期间才短暂置顶，4 秒没动自动降回底层。
+    /// 仅桌面常驻（DesktopOnly）平时不置顶：显现动画在普通层跑，被窗口挡住就挡住；
+    /// 边缘强制呼出（_edgeForceTopmost）或滑动收回动画（_desktopExitTopmost）期间临时置顶，结束后降回普通层。
     /// </summary>
-    void SyncDockTopmost() => ApplyDockTopmost(!DesktopOnly || _edgeForceTopmost);
+    void SyncDockTopmost() => ApplyDockTopmost(!DesktopOnly || _edgeForceTopmost || _desktopExitTopmost);
+
+    /// <summary>仅桌面常驻滑动收回/边缘呼出退场收尾：滑动动画完全收完后再降回普通层。</summary>
+    void CheckDesktopOnlyExit()
+    {
+        if (!DesktopOnly)
+        {
+            if (_edgeForceTopmost || _desktopExitTopmost)
+            {
+                _edgeForceTopmost = false;
+                _desktopExitTopmost = false;
+                ApplyDockTopmost(false);
+            }
+            return;
+        }
+        if ((_edgeForceTopmost || _desktopExitTopmost) && _hideRequested && _hide >= 0.995)
+        {
+            _edgeForceTopmost = false;
+            _desktopExitTopmost = false;
+            ApplyDockTopmost(false);
+        }
+    }
 
     /// <summary>
     /// 仅桌面常驻 + 最大化窗口 + 开启边缘呼出：Dock 隐藏时用指针位置检测边缘热区（不靠窗口置顶也能触发），
-    /// 碰到就临时置顶强制呼出；呼出后指针 4 秒没动（或菜单/拖拽/岛交互）自动收起并降回普通层。
+    /// 碰到就临时置顶强制呼出；呼出后指针 4 秒没动（或菜单/拖拽/岛交互）自动收起；
+    /// 退场方式由 DesktopExitStyle 决定：slide 保持置顶滑动收回后再降层，instant 立刻隐藏降层。
     /// </summary>
     void CheckDesktopEdgeReveal()
     {
         if (!DesktopOnly || !EdgeRevealAllowed || _launchpadOpen || _hwnd == IntPtr.Zero)
         {
-            if (_edgeForceTopmost) { _edgeForceTopmost = false; ApplyDockTopmost(false); }
+            if (_edgeForceTopmost) { _edgeForceTopmost = false; ApplyDockTopmost(_desktopExitTopmost); }
             return;
         }
         bool maximized = MaximizedOnDockDisplay();
         long now = Environment.TickCount64;
-        if (!maximized || _hideRequested)
+        if (!maximized)
         {
-            if (_edgeForceTopmost) { _edgeForceTopmost = false; ApplyDockTopmost(false); }
-            // 隐藏态（或正在收回）才继续看要不要触发边缘呼出；非最大化直接结束。
-            if (!maximized) return;
+            if (_edgeForceTopmost) { _edgeForceTopmost = false; ApplyDockTopmost(_desktopExitTopmost); }
+            return;
         }
+        if (_edgeForceTopmost && _hideRequested) return; // 正在退场，由 CheckDesktopOnlyExit 统一收尾
         if (_edgeForceTopmost)
         {
             if (GetCursorPos(out var cur))
@@ -155,13 +179,11 @@ internal sealed class DockWindow : Window
                 _edgeIdleAt = now;
                 return;
             }
-            if (!_hideRequested && now - _edgeIdleAt >= EdgeRevealIdleMs)
+            if (now - _edgeIdleAt >= EdgeRevealIdleMs)
             {
-                Log.Info($"Desktop-only: edge reveal idle {EdgeRevealIdleMs}ms -> back to bottom layer");
-                _edgeForceTopmost = false;
+                Log.Info($"Desktop-only: edge reveal idle {EdgeRevealIdleMs}ms -> exit");
                 _lockOpen = false;
                 SetHideRequested(true, "edge-reveal-idle");
-                ApplyDockTopmost(false);
             }
             return;
         }
@@ -170,6 +192,7 @@ internal sealed class DockWindow : Window
         var edge = ToScreenRect(ToWindow(_layout.RestPlateStart, 0, _layout.RestPlateEnd - _layout.RestPlateStart, 2));
         if (pt.X < edge.Left || pt.X > edge.Right || pt.Y < edge.Top || pt.Y > edge.Bottom) return;
         _edgeForceTopmost = true;
+        _desktopExitTopmost = false;
         _edgeLastX = pt.X; _edgeLastY = pt.Y; _edgeIdleAt = now;
         Log.Info("Desktop-only: edge touched -> force reveal (temporary topmost)");
         ApplyDockTopmost(true);
@@ -247,6 +270,7 @@ internal sealed class DockWindow : Window
     IntPtr _desktopMaxHwnd;       // 上次判成最大化的窗口（Win+D 后确认它是不是真的被关了）
     long _maxWindowCheckAt;
     bool _edgeForceTopmost;       // 仅桌面常驻+最大化：碰边缘临时强制呼出并置顶，空闲后自动降回普通层
+    bool _desktopExitTopmost;     // 仅桌面常驻退出动画（滑动收回）期间临时置顶，收完降回普通层
     long _edgeIdleAt;
     int _edgeLastX, _edgeLastY;
     bool _dockTopmost = true;
@@ -479,6 +503,7 @@ internal sealed class DockWindow : Window
         _fullscreenCheck.Tick += (_, _) => CheckIslandOverlayGate();
         _fullscreenCheck.Tick += (_, _) => CheckLaunchProgress();
         _fullscreenCheck.Tick += (_, _) => EnsureMusicIslandOnTop();
+        _fullscreenCheck.Tick += (_, _) => CheckDesktopOnlyExit();
         _fullscreenCheck.Tick += (_, _) => CheckDesktopEdgeReveal();
         _fullscreenCheck.Tick += (_, _) => SyncDockTopmost();
         _fullscreenCheck.Tick += (_, _) => EnsurePlateTopmost();
@@ -674,7 +699,7 @@ internal sealed class DockWindow : Window
     DockMetrics BuildMetrics()
     {
         var s = _config.Settings;
-        double? gap = DesktopOnly ? s.DesktopEdgeGap : null;
+        double? gap = s.DesktopEdgeGap;
         return new DockMetrics(s.IconSize, s.Magnification ? Math.Max(s.MagnifiedSize, s.IconSize) : s.IconSize, gap);
     }
 
@@ -1778,8 +1803,12 @@ internal sealed class DockWindow : Window
         _wasDesktopMaximized = desktopMaximized;
         if (desktopOnly)
         {
-            if (!desktopMaximized) _edgeForceTopmost = false;
-            ApplyDockTopmost(_edgeForceTopmost);
+            if (!desktopMaximized)
+            {
+                _edgeForceTopmost = false;
+                _desktopExitTopmost = false;
+            }
+            ApplyDockTopmost(_edgeForceTopmost || _desktopExitTopmost);
         }
 
         // 回到桌面（Win+D / 点击显示桌面 / 最后一个窗口最小化或关闭）：Dock 和灵动岛显示出来并保持桌面展开。
@@ -3604,6 +3633,7 @@ internal sealed class DockWindow : Window
         _desktopMaxHwnd = IntPtr.Zero;
         _maxWindowCheckAt = 0;
         _edgeForceTopmost = false;
+        _desktopExitTopmost = false;
         SetHideRequested(settings.AutoHide || (DesktopOnly && MaximizedOnDockDisplay()), "settings");
         // 设置里刚改的两项（勿扰本身、自动勿扰）要立刻按新状态收掉正在呼吸的通知。
         if (NotifySuppressed) StopAttentionBounces("settings");
@@ -3709,6 +3739,25 @@ internal sealed class DockWindow : Window
         if (_hideRequested == hide) return;
         _hideRequested = hide;
         Log.Info($"Dock hideReq={hide} ({reason}) t={Environment.TickCount64} hide={_hide:0.000} hovered={_hovered} hold={_islandHoldsDock} {IslandHoldProbeText()}");
+        if (hide && DesktopOnly)
+        {
+            if (DesktopExitInstant)
+            {
+                // 直接隐藏：不等弹簧，立即收起并降回普通层。
+                _hideSpring.Snap(1);
+                _hide = 1;
+                _edgeForceTopmost = false;
+                _desktopExitTopmost = false;
+                ApplyDockTopmost(false);
+                UpdateFrame();
+            }
+            else
+            {
+                // 滑动收回：动画期间临时置顶（保证在最大化窗口前也能看见滑出），收完由 CheckDesktopOnlyExit 降层。
+                _desktopExitTopmost = true;
+                ApplyDockTopmost(true);
+            }
+        }
         EnsureAnimating();
     }
 
