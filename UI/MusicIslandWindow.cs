@@ -130,10 +130,16 @@ internal sealed class MusicIslandWindow : Window
     bool _expandBelowDock;
     // 岛所在屏有最大化/压在岛上的贴靠窗口：随顶部自动隐藏 Dock 显隐（见 IslandScreenState）。
     bool _screenCovered;
+    // 任务栏在顶部时（A1）：岛贴在 Dock 内侧，随 Dock 移动/显隐；expandUp = Dock 在底部、卡片向上展开。
+    bool _embedded;
+    bool _embeddedExpandUp;
+    int _embeddedCenterYPx;
+    bool _standaloneBottom;   // 设置强制屏幕底部：独立灵动岛贴屏幕底部居中、向上展开
     // 上次是因为覆盖才收起的：覆盖解除后从顶部滑出来，而不是在常驻位瞬间出现。
     bool _hiddenByCovered;
     // 点击必须按下和抬起都落在胶囊上（挡住“在别处按下、抬起时岛滑到光标下”的误触）。
     bool _pressedOnPill;
+    bool _topmost = true;
 
     IntPtr _hwnd;
     MediaTrack? _track;
@@ -916,14 +922,19 @@ internal sealed class MusicIslandWindow : Window
         // non-zero while a reversed Minimal exit grows back from a shrunk circle near the top edge.
         double exit = Math.Clamp(_exitSpring.Value, 0, 1);
         double exitOffset = exit * ExitDistanceDiu;
-        double yShift = exitOffset + TopMargin * _minimalSink;
+        bool expandUp = (_embedded && _embeddedExpandUp) || _standaloneBottom;
         var localPlate = new Rect((StageWidth - w) / 2, TopMargin, w, h);
-        var plate = new Rect(localPlate.X, TopMargin - yShift, w, h);
+        // 向上展开时板底固定在舞台下沿，高度增长时板顶往上长；内容层整体跟着板顶平移。
+        // 退场方向跟着贴附方向：顶部 Dock 向上滑出，底部 Dock 向下滑出。
+        double shiftY = expandUp
+            ? (StageHeight - TopMargin - h) - TopMargin + exitOffset
+            : -exitOffset - TopMargin * _minimalSink;
+        var plate = new Rect(localPlate.X, TopMargin + shiftY, w, h);
         _currentPlate = plate;
         _currentRadius = r;
         _glass.SetPlate(plate, r, 1);
         _contentLayer.Clip = Squircle.Create(localPlate, r);
-        _contentShift.Y = -yShift;
+        _contentShift.Y = shiftY;
         Canvas.SetLeft(_hitArea, plate.Left);
         Canvas.SetTop(_hitArea, plate.Top);
         _hitArea.Width = w;
@@ -959,7 +970,7 @@ internal sealed class MusicIslandWindow : Window
         // one equalizer 316.4,17 -> expanded 381,35 scale1.25. Yielding is purely vertical.
         double coverSize = 26 + 30 * progress;
         double coverLeft = 119 - 67 * progress;
-        double coverTop = 12 + 5 * progress - yShift;
+        double coverTop = 12 + 5 * progress + shiftY;
         if (_minimalReturning)
         {
             coverSize = IslandMinimal.CoverDiameterDiu * Math.Clamp(h / CompactHeight, 0, 1);
@@ -974,7 +985,7 @@ internal sealed class MusicIslandWindow : Window
         SetCoverClipRatio(0.225 + 0.275 * minimalness);
         SetCoverScaling(!_width.IsSettled || _minimalReturning);
         Canvas.SetLeft(_morphBars, 316.4 + 64.6 * progress);
-        Canvas.SetTop(_morphBars, 17 + 18 * progress - yShift);
+        Canvas.SetTop(_morphBars, 17 + 18 * progress + shiftY);
         double barsScale = 1 + 0.25 * progress;
         _morphBarsScale.ScaleX = _morphBarsScale.ScaleY = barsScale;
         // 从 Minimal 小圆长回胶囊时，等胶囊宽到能完整容纳声浪再淡入，别让声浪先浮在玻璃外面。
@@ -999,11 +1010,12 @@ internal sealed class MusicIslandWindow : Window
         GlassMaterial.NoteOwnChange();
     }
 
-    public void Update(MediaTrack? track, BitmapSource? art, bool allowShow, Display display, double topOffsetDiu, bool screenCovered)
+    public void Update(MediaTrack? track, BitmapSource? art, bool allowShow, Display display, double topOffsetDiu, bool screenCovered,
+        bool embedded = false, bool expandUp = false, int embeddedCenterYPx = 0, bool atBottom = false)
     {
         if (!Dispatcher.CheckAccess())
         {
-            Dispatcher.BeginInvoke(new Action(() => Update(track, art, allowShow, display, topOffsetDiu, screenCovered)));
+            Dispatcher.BeginInvoke(new Action(() => Update(track, art, allowShow, display, topOffsetDiu, screenCovered, embedded, expandUp, embeddedCenterYPx, atBottom)));
             return;
         }
         var now = DateTimeOffset.UtcNow;
@@ -1012,6 +1024,12 @@ internal sealed class MusicIslandWindow : Window
         _display = display;
         _topOffsetDiu = Math.Max(0, topOffsetDiu);
         _screenCovered = screenCovered;
+        _embedded = embedded;
+        _embeddedExpandUp = embedded && expandUp;
+        _embeddedCenterYPx = embeddedCenterYPx;
+        bool bottom = atBottom && !embedded;
+        bool bottomChanged = bottom != _standaloneBottom;
+        _standaloneBottom = bottom;
         bool trackChanged = !ReferenceEquals(_track, track);
         bool artChanged = !ReferenceEquals(_art, art);
         if (track is not null)
@@ -1034,7 +1052,8 @@ internal sealed class MusicIslandWindow : Window
             ApplyArtwork();
         }
         RefreshVisibility(now);
-        UpdatePlacement();
+        if (bottomChanged && _shown) ApplyFrame();
+        else UpdatePlacement();
     }
 
     void ApplyTrack(DateTimeOffset now)
@@ -1320,9 +1339,25 @@ internal sealed class MusicIslandWindow : Window
     /// <summary>Puts the pill back at the head of the topmost band without activating or moving it.</summary>
     public void EnsureTopmost()
     {
-        if (_hwnd == IntPtr.Zero || !IsShown) return;
+        if (!_topmost || _hwnd == IntPtr.Zero || !IsShown) return;
         uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+    }
+
+    /// <summary>Sets whether the island stays in the topmost band; embedded-in-Dock mode follows the Dock.</summary>
+    public void SetTopmost(bool topmost)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => SetTopmost(topmost)));
+            return;
+        }
+        if (_topmost == topmost) return;
+        _topmost = topmost;
+        Topmost = topmost;
+        if (_hwnd != IntPtr.Zero)
+            SetWindowPos(_hwnd, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 
     /// <summary>
@@ -1331,14 +1366,20 @@ internal sealed class MusicIslandWindow : Window
     /// genuinely covered, instead of blindly calling SetWindowPos every heartbeat.
     /// </summary>
     /// <summary>Where the top-centred pill will be, even before the window is shown; used only for conflict prediction.</summary>
-    public static RECT CompactScreenRect(Display display, double topOffsetDiu = 0)
+    public static RECT CompactScreenRect(Display display, double topOffsetDiu = 0, bool atBottom = false)
     {
         double scale = display.Scale > 0 ? display.Scale : 1;
         int stageW = (int)Math.Round(StageWidth * scale), stageH = (int)Math.Round(StageHeight * scale);
-        int left = display.Bounds.Left + (display.Bounds.Width - stageW) / 2;
-        int top = display.Work.Top + (int)Math.Round(topOffsetDiu * scale);
+        int left = atBottom
+            ? display.Work.Left + (display.Work.Width - stageW) / 2
+            : display.Bounds.Left + (display.Bounds.Width - stageW) / 2;
+        int top = atBottom
+            ? display.Work.Bottom - stageH
+            : display.Work.Top + (int)Math.Round(topOffsetDiu * scale);
         int x = left + (int)Math.Round((StageWidth - CompactWidth) / 2 * scale);
-        int y = top + (int)Math.Round(TopMargin * scale);
+        int y = atBottom
+            ? top + (int)Math.Round((StageHeight - TopMargin - CompactHeight) * scale)
+            : top + (int)Math.Round(TopMargin * scale);
         return new RECT(x, y, x + (int)Math.Round(CompactWidth * scale), y + (int)Math.Round(CompactHeight * scale));
     }
 
@@ -1347,7 +1388,7 @@ internal sealed class MusicIslandWindow : Window
     {
         // While hidden (e.g. already yielding to a popup), predict its returning compact rect so the
         // overlap decision remains stable instead of flapping visible -> hidden -> visible.
-        if (!_shown) return CompactScreenRect(_display, _topOffsetDiu);
+        if (!_shown) return CompactScreenRect(_display, _topOffsetDiu, _standaloneBottom);
         if (_hwnd == IntPtr.Zero || !GetWindowRect(_hwnd, out var window) || window.Width <= 0 || window.Height <= 0) return default;
         int left = window.Left + (int)Math.Floor(_currentPlate.Left * window.Width / StageWidth);
         int top = window.Top + (int)Math.Floor(_currentPlate.Top * window.Height / StageHeight);
@@ -1364,7 +1405,7 @@ internal sealed class MusicIslandWindow : Window
     /// </summary>
     public RECT ScreenConflictRectPx()
     {
-        var home = CompactScreenRect(_display, _topOffsetDiu);
+        var home = CompactScreenRect(_display, _topOffsetDiu, _standaloneBottom);
         if (!_shown) return home;
         var pill = ScreenPillRectPx();
         if (pill.Width <= 0 || pill.Height <= 0) return home;
@@ -1375,11 +1416,11 @@ internal sealed class MusicIslandWindow : Window
 
     /// <summary>置顶标志还在不在：会被外部的 HWND_NOTOPMOST 摘掉（截图脚本干过），掉了就得由 Dock 重申。</summary>
     public bool LostTopmost =>
-        _hwnd != IntPtr.Zero && ((long)GetWindowLongPtr(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
+        _topmost && _hwnd != IntPtr.Zero && ((long)GetWindowLongPtr(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
 
     public bool IsCoveredByOtherTopmost()
     {
-        if (_hwnd == IntPtr.Zero || !IsShown) return false;
+        if (!_topmost || _hwnd == IntPtr.Zero || !IsShown) return false;
         var pill = ScreenPillRectPx();
         if (pill.Width <= 0 || pill.Height <= 0) return false;
         int left = pill.Left, top = pill.Top, right = pill.Right, bottom = pill.Bottom;
@@ -1403,7 +1444,7 @@ internal sealed class MusicIslandWindow : Window
     /// </summary>
     public bool HasOtherTopmostAbove()
     {
-        if (_hwnd == IntPtr.Zero || !IsShown) return false;
+        if (!_topmost || _hwnd == IntPtr.Zero || !IsShown) return false;
         uint self = (uint)Environment.ProcessId;
         for (var h = MacDock.Interop.NativeMethods.GetWindow(_hwnd, GW_HWNDPREV); h != IntPtr.Zero; h = MacDock.Interop.NativeMethods.GetWindow(h, GW_HWNDPREV))
         {
@@ -1423,6 +1464,30 @@ internal sealed class MusicIslandWindow : Window
     /// staying horizontally centred under the Dock. When the Dock retracts it glides back up and is a
     /// complete normal capsule again. No side satellite and no horizontal displacement.
     /// </summary>
+    /// <summary>任务栏在顶部（A1）：把胶囊钉在 Dock 内侧；Dock 每帧滑动时由 Dock 调用更新锚点。</summary>
+    public void SetEmbeddedPlacement(bool embedded, bool expandUp, int centerYPx)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => SetEmbeddedPlacement(embedded, expandUp, centerYPx)));
+            return;
+        }
+        bool expand = embedded && expandUp;
+        bool changed = embedded != _embedded || expand != _embeddedExpandUp || (embedded && Math.Abs(centerYPx - _embeddedCenterYPx) > 0);
+        if (!changed) return;
+        _embedded = embedded;
+        _embeddedExpandUp = expand;
+        _embeddedCenterYPx = centerYPx;
+        if (embedded)
+        {
+            _dockAmount = 0;
+            _dockYieldCenterYPx = 0;
+            _expandBelowDock = false;
+        }
+        if (_shown) ApplyFrame();
+        else _placementKey = "";
+    }
+
     public void SetDockYield(double amount, double yieldCenterYPx, bool allowExpandBelowDock)
     {
         if (!Dispatcher.CheckAccess())
@@ -1484,14 +1549,29 @@ internal sealed class MusicIslandWindow : Window
         double normalCenterX = _display.Bounds.Left + _display.Bounds.Width / 2.0;
         double normalCenterY = _display.Work.Top + (_topOffsetDiu + TopMargin + CompactHeight / 2) * scale;
         double centerX = normalCenterX, centerY = normalCenterY;
-        if (_dockAmount > 0)
+        double localCenterY = TopMargin + CompactHeight / 2;
+        if (_embedded)
+        {
+            // 贴 Dock 内侧：X 用 Dock 所在工作区中心（左右任务栏时 Dock 也按 WorkArea 居中）。
+            centerX = _display.Work.Left + _display.Work.Width / 2.0;
+            centerY = _embeddedCenterYPx;
+            if (_embeddedExpandUp) localCenterY = StageHeight - TopMargin - CompactHeight / 2;
+        }
+        else if (_standaloneBottom)
+        {
+            // 强制屏幕底部：工作区底边上方 7 DIU，胶囊贴舞台下沿、卡片向上展开。
+            centerX = _display.Work.Left + _display.Work.Width / 2.0;
+            centerY = _display.Work.Bottom - (_topOffsetDiu + TopMargin + CompactHeight / 2) * scale;
+            localCenterY = StageHeight - TopMargin - CompactHeight / 2;
+        }
+        else if (_dockAmount > 0)
         {
             // Only Y changes. X remains the display centre. Dock passes the live required centre Y
             // (current plate bottom + gap + half pill); never go higher than the normal top position.
             centerY = Math.Max(normalCenterY, _dockYieldCenterYPx);
         }
         int left = (int)Math.Round(centerX - StageWidth / 2 * scale);
-        int top = (int)Math.Round(centerY - (TopMargin + CompactHeight / 2) * scale);
+        int top = (int)Math.Round(centerY - localCenterY * scale);
         string key = width + "x" + height + "@" + left + "," + top;
         if (!force && key == _placementKey) return;
         _placementKey = key;

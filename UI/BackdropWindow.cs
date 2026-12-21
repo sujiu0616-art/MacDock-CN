@@ -118,16 +118,17 @@ internal sealed class BackdropWindow : Window
     /// 只改内容变换，窗口矩形保持静止 —— 每帧改分层窗口的尺寸都要重建整块表面，
     /// 那是收起动画一顿一顿的来源。
     /// </summary>
-    public void SetPlate(RECT platePx, int radiusPx, bool edges, double slideDiu)
+    public void SetPlate(RECT platePx, int radiusPx, bool edges, double slideDiu, bool slideDown = false)
     {
         if (Handle == IntPtr.Zero) return;
         bool show = platePx.Width > 0 && platePx.Height > 0;
         double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
         if (scale <= 0) scale = 1;
 
-        // 滑动量每帧都在变，必须放在几何缓存之前 —— 缓存只拦"重排"，不拦平移。Dock 固定在顶部，只向上滑出。
+        // 滑动量每帧都在变，必须放在几何缓存之前 —— 缓存只拦"重排"，不拦平移。
+        // 顶部 Dock 向上滑出，底部 Dock 向下滑出。
         _slide.X = 0;
-        _slide.Y = -slideDiu;
+        _slide.Y = slideDown ? slideDiu : -slideDiu;
 
         // 窗口要装下柔和阴影：四边都留出 ShadowExtent + ShadowDrop。顶部向上留的边同时让板收起时能滑出窗口，
         // 不会被窗口上沿先截掉一截。
@@ -249,6 +250,15 @@ internal sealed class BackdropWindow : Window
             slide.BeginAnimation(TranslateTransform.YProperty, null);
         };
         slide.BeginAnimation(TranslateTransform.YProperty, motion);
+    }
+
+    /// <summary>Sets whether the glass window stays in the topmost band (desktop-only mode lets normal windows cover it).</summary>
+    public void SetTopmost(bool topmost)
+    {
+        if (Handle == IntPtr.Zero) return;
+        Topmost = topmost;
+        SetWindowPos(Handle, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 
     public void SetVisible(bool visible)

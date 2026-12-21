@@ -10,6 +10,9 @@ internal readonly record struct Display(IntPtr Handle, string DeviceName, RECT B
     /// <summary>Whether another monitor continues the screen above the top edge at <paramref name="p"/>.</summary>
     public bool HasNeighbourAbove(POINT p) =>
         MonitorFromPoint(new POINT { X = p.X, Y = Bounds.Top - 1 }, MONITOR_DEFAULTTONULL) != IntPtr.Zero;
+
+    public bool HasNeighbourBelow(POINT p) =>
+        MonitorFromPoint(new POINT { X = p.X, Y = Bounds.Bottom + 1 }, MONITOR_DEFAULTTONULL) != IntPtr.Zero;
 }
 
 /// <summary>The connected monitors, in the order Windows enumerates them (the primary first).</summary>

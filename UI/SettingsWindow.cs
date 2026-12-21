@@ -98,10 +98,45 @@ internal sealed partial class SettingsWindow : Window
         content.Children.Add(appearance);
 
         // ── Dock ─────────────────────────────────────────────
+        Grid residentRow = null!, revealRow = null!, edgeGapRow = null!;
+        residentRow = BuildToggleRow(Loc.T("Keep resident when a window is maximized"),
+            Loc.T("When Auto Hide is off: keep the Dock visible while windows are maximized and reserve its space. Turn off to keep it visible only on the desktop."),
+            _settings.ResidentOnMaximized, v =>
+            {
+                _settings.ResidentOnMaximized = v;
+                RefreshDockRows();
+            });
+        revealRow = BuildToggleRow(Loc.T("Allow edge reveal while only on desktop"),
+            Loc.T("Only applies to desktop-only mode: hovering the screen edge temporarily shows the Dock above windows without reserving space."),
+            _settings.DesktopEdgeReveal, v => _settings.DesktopEdgeReveal = v);
+        double initialGap = _settings.DesktopEdgeGap ?? Math.Max(0, Math.Round(_settings.IconSize * 0.09));
+        edgeGapRow = BuildSliderRow(Loc.T("Distance from screen edge"),
+            Loc.T("Only applies to desktop-only mode (with a same-edge taskbar: taskbar thickness + this distance)."),
+            0, 40, initialGap, "px", v =>
+            {
+                _settings.DesktopEdgeGap = Math.Round(v);
+                ScheduleApply();
+            }, out _, out _);
+        void RefreshDockRows()
+        {
+            bool auto = _settings.AutoHide;
+            residentRow.Visibility = auto ? Visibility.Collapsed : Visibility.Visible;
+            bool desktopOnly = !auto && !_settings.ResidentOnMaximized;
+            revealRow.Visibility = desktopOnly ? Visibility.Visible : Visibility.Collapsed;
+            edgeGapRow.Visibility = desktopOnly ? Visibility.Visible : Visibility.Collapsed;
+        }
         var dockRows = new List<UIElement>
         {
-            BuildToggleRow(Loc.T("Hide automatically"), Loc.T("Keep the Dock hidden until the pointer reaches the top edge"),
-                _settings.AutoHide, v => _settings.AutoHide = v),
+            BuildDockPositionRow(),
+            BuildToggleRow(Loc.T("Hide automatically"), Loc.T("Keep the Dock hidden until the pointer reaches the screen edge"),
+                _settings.AutoHide, v =>
+                {
+                    _settings.AutoHide = v;
+                    RefreshDockRows();
+                }),
+            residentRow,
+            revealRow,
+            edgeGapRow,
         };
         var displays = Displays.All();
         if (displays.Count > 1)
@@ -110,6 +145,7 @@ internal sealed partial class SettingsWindow : Window
             dockRows.Add(BuildToggleRow(Loc.T("Follow the pointer to the top edge of another display"), null,
                 _settings.FollowPointer, v => _settings.FollowPointer = v));
         }
+        RefreshDockRows();
         content.Children.Add(Section(Loc.T("Dock"), dockRows.ToArray()));
 
         // ── 打游戏勿扰（两项收在同一分区，快捷键作为说明）──
@@ -125,10 +161,16 @@ internal sealed partial class SettingsWindow : Window
         content.Children.Add(Section(Loc.T("Game Mode"), gameModeRows));
 
         // ── 功能 ─────────────────────────────────────────────
-        content.Children.Add(Section(Loc.T("Features"),
-            BuildToggleRow(Loc.T("Show the music island while something is playing"),
-                Loc.T("Show a compact now-playing island at the top while media is playing"),
-                _settings.MusicIsland, v => _settings.MusicIsland = v)));
+        UIElement islandPositionRow = BuildIslandPositionRow();
+        var islandToggle = BuildToggleRow(Loc.T("Show the music island while something is playing"),
+            Loc.T("Show a compact now-playing island at the top while media is playing"),
+            _settings.MusicIsland, v =>
+            {
+                _settings.MusicIsland = v;
+                islandPositionRow.IsEnabled = v;
+            });
+        islandPositionRow.IsEnabled = _settings.MusicIsland;
+        content.Children.Add(Section(Loc.T("Features"), islandToggle, islandPositionRow));
 
         // ── 系统 ─────────────────────────────────────────────
         content.Children.Add(Section(Loc.T("System"),
@@ -498,6 +540,44 @@ internal sealed partial class SettingsWindow : Window
         s.Margin = new Thickness(0, 2, 0, 0);
         right.Children.Add(s);
         return ControlRow(left, right);
+    }
+
+    UIElement BuildIslandPositionRow()
+    {
+        var left = LabelStack(Loc.T("Music island position"), null, _font, _text, _subtle);
+        string[] positions = ["auto", "top", "bottom"];
+        var labels = new[] { Loc.T("Auto (follow Dock)"), Loc.T("Top"), Loc.T("Bottom") };
+        int selected = Math.Max(0, Array.IndexOf(positions, DockSettings.NormalizeIslandPosition(_settings.IslandPosition)));
+        var combo = new SquircleCombo(_theme, 210);
+        combo.SetItems(labels, selected);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (_loading || combo.SelectedIndex < 0) return;
+            string pos = positions[combo.SelectedIndex];
+            if (DockSettings.NormalizeIslandPosition(_settings.IslandPosition) == pos) return;
+            _settings.IslandPosition = pos;
+            ScheduleApply();
+        };
+        return ControlRow(left, combo);
+    }
+
+    UIElement BuildDockPositionRow()
+    {
+        var left = LabelStack(Loc.T("Dock position"), null, _font, _text, _subtle);
+        string[] positions = ["top", "bottom"];
+        var labels = new[] { Loc.T("Top"), Loc.T("Bottom") };
+        int selected = Math.Max(0, Array.IndexOf(positions, DockSettings.NormalizePosition(_settings.Position)));
+        var combo = new SquircleCombo(_theme, 210);
+        combo.SetItems(labels, selected);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (_loading || combo.SelectedIndex < 0) return;
+            string pos = positions[combo.SelectedIndex];
+            if (DockSettings.NormalizePosition(_settings.Position) == pos) return;
+            _settings.Position = pos;
+            ScheduleApply();
+        };
+        return ControlRow(left, combo);
     }
 
     UIElement BuildThemeRow()

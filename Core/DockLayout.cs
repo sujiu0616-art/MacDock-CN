@@ -5,13 +5,14 @@ namespace MacDock.Core;
 /// screen edge. Everything is in device-independent pixels and derived from the icon size, so the
 /// proportions stay the same at every size, like the macOS Dock.
 /// </summary>
-internal sealed class DockMetrics(double iconSize, double maxSize)
+internal sealed class DockMetrics(double iconSize, double maxSize, double? edgeGapOverride = null)
 {
     public double IconSize { get; } = iconSize;
     public double MaxSize { get; } = maxSize;
+    public double? EdgeGapOverride { get; } = edgeGapOverride;
 
     /// <summary>Gap between the screen edge and the dock plate.</summary>
-    public double EdgeGap => Math.Round(IconSize * 0.09);
+    public double EdgeGap => EdgeGapOverride is double gap and >= 0 ? gap : Math.Round(IconSize * 0.09);
     /// <summary>Plate padding around the icons.</summary>
     /// <summary>
     /// 玻璃板上下（垂直于 Dock 走向的两侧）的内边距。
@@ -233,7 +234,7 @@ internal sealed class DockLayout
         if (slots.Count == 0 || length <= 0 || configured.IconSize <= 0) return configured;
         double ratio = configured.IconSize > 0 ? configured.MaxSize / configured.IconSize : 1;
         ratio = Math.Max(1, ratio);
-        DockMetrics Make(double icon) => new(icon, icon * ratio);
+        DockMetrics Make(double icon) => new(icon, icon * ratio, configured.EdgeGapOverride);
         if (Fits(configured)) return configured;
 
         double lo = 6, hi = configured.IconSize;

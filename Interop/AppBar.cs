@@ -13,6 +13,7 @@ internal sealed class AppBar : IDisposable
     readonly IntPtr _hwnd;
     bool _registered;
     RECT _lastRect;
+    uint _lastEdge;
     bool _hasLastRect;
 
     public AppBar(IntPtr hwnd)
@@ -49,24 +50,27 @@ internal sealed class AppBar : IDisposable
     public void ForgetPosition() => _hasLastRect = false;
 
     /// <summary>
-    /// Reserves <paramref name="thickness"/> pixels along the top edge of <paramref name="monitor"/>
+    /// Reserves <paramref name="thickness"/> pixels along the top or bottom edge of <paramref name="monitor"/>
     /// (0 = reserve nothing, used by auto-hide) and returns the rectangle the shell granted.
-    /// Dock 固定在顶部：直接按显示器边界要位置，不采信 Explorer 按任务栏预留推回来的坐标。
+    /// 直接按显示器边界要位置，不采信 Explorer 按任务栏预留推回来的坐标。
     /// </summary>
-    public RECT SetPosition(RECT monitor, int thickness)
+    public RECT SetPosition(RECT monitor, int thickness, bool top = true)
     {
         var data = NewData();
-        data.uEdge = ABE_TOP;
+        data.uEdge = top ? ABE_TOP : ABE_BOTTOM;
         data.rc = monitor;
-        data.rc.Bottom = data.rc.Top + thickness;
+        if (top) data.rc.Bottom = data.rc.Top + thickness;
+        else data.rc.Top = data.rc.Bottom - thickness;
         if (!_registered) return data.rc;
         // Skip SETPOS when nothing changed: it would ping every other app bar and could loop.
-        if (_hasLastRect && data.rc.Equals(_lastRect)) return data.rc;
+        if (_hasLastRect && data.rc.Equals(_lastRect) && _lastEdge == data.uEdge) return data.rc;
 
         SHAppBarMessage(ABM_SETPOS, ref data);
         data.rc = monitor;
-        data.rc.Bottom = data.rc.Top + thickness;
+        if (top) data.rc.Bottom = data.rc.Top + thickness;
+        else data.rc.Top = data.rc.Bottom - thickness;
         _lastRect = data.rc;
+        _lastEdge = data.uEdge;
         _hasLastRect = true;
         return data.rc;
     }

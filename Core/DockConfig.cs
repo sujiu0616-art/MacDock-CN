@@ -18,6 +18,21 @@ internal sealed class DockSettings
     public double MagnifiedSize { get; set; } = DefaultMagnifiedSize;
     public bool AutoHide { get; set; } = false;
 
+    /// <summary>Dock edge: "top" (default) or "bottom".</summary>
+    public string Position { get; set; } = "top";
+
+    /// <summary>
+    /// 自动隐藏关闭（常驻）时：true = 窗口最大化也保持常驻（现状）；
+    /// false = 仅桌面常驻（有应用窗口就收起，不预留工作区）。
+    /// </summary>
+    public bool ResidentOnMaximized { get; set; } = true;
+
+    /// <summary>仅桌面常驻时，鼠标碰到屏幕边缘是否允许临时呼出 Dock。</summary>
+    public bool DesktopEdgeReveal { get; set; } = true;
+
+    /// <summary>仅桌面常驻时 Dock 玻璃板离屏幕边缘的距离（DIU）；null = 沿用自动 EdgeGap。</summary>
+    public double? DesktopEdgeGap { get; set; }
+
     /// <summary>Start MacDock at sign-in (Run key).</summary>
     public bool StartWithWindows { get; set; } = true;
 
@@ -48,6 +63,9 @@ internal sealed class DockSettings
     /// <summary>有 Windows SMTC 媒体会话时，在屏幕顶部显示通用的正在播放灵动岛；不针对任何播放器做深度适配。</summary>
     public bool MusicIsland { get; set; } = true;
 
+    /// <summary>灵动岛位置："auto"=任务栏在顶部时贴程序坞内侧（旧 A1），否则屏幕顶部；"top"=强制屏幕顶部；"bottom"=强制屏幕底部。</summary>
+    public string IslandPosition { get; set; } = "auto";
+
     /// <summary>Interface language: "" follows Windows, otherwise "en" or "it".</summary>
     public string Language { get; set; } = "";
 
@@ -72,6 +90,19 @@ internal sealed class DockSettings
         MagnifiedSize = Math.Round(IconSize * ratio);
     }
 
+    public static string NormalizePosition(string? value) => (value ?? "").Trim().ToLowerInvariant() switch
+    {
+        "bottom" => "bottom",
+        _ => "top",
+    };
+
+    public static string NormalizeIslandPosition(string? value) => (value ?? "").Trim().ToLowerInvariant() switch
+    {
+        "top" => "top",
+        "bottom" => "bottom",
+        _ => "auto",
+    };
+
     public static string NormalizeTheme(string? mode) => (mode ?? "").Trim().ToLowerInvariant() switch
     {
         "dark" => "dark",
@@ -82,6 +113,9 @@ internal sealed class DockSettings
     public void Clamp()
     {
         Theme = NormalizeTheme(Theme);
+        Position = NormalizePosition(Position);
+        IslandPosition = NormalizeIslandPosition(IslandPosition);
+        if (DesktopEdgeGap is double gap) DesktopEdgeGap = Math.Clamp(gap, 0, 40);
         IconSize = Math.Clamp(IconSize, 16, 128);
         double ratio = MagnifiedSize > 0 ? MagnifiedSize / IconSize : DefaultMagnificationRatio;
         if (double.IsNaN(ratio) || double.IsInfinity(ratio) || ratio < MinMagnificationRatio || ratio > MaxMagnificationRatio)

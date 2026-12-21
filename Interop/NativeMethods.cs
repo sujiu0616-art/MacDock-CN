@@ -126,6 +126,7 @@ internal static partial class NativeMethods
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_NOOWNERZORDER = 0x0200;
     public static readonly IntPtr HWND_TOPMOST = new(-1);
+    public static readonly IntPtr HWND_NOTOPMOST = new(-2);
     public const int SW_HIDE = 0;
     public const int SW_SHOWNOACTIVATE = 4;
 
@@ -149,7 +150,10 @@ internal static partial class NativeMethods
     public const uint ABM_REMOVE = 0x1;
     public const uint ABM_QUERYPOS = 0x2;
     public const uint ABM_SETPOS = 0x3;
+    public const uint ABM_GETSTATE = 0x4;
+    public const uint ABM_GETTASKBARPOS = 0x5;
     public const uint ABM_WINDOWPOSCHANGED = 0x9;
+    public const uint ABS_AUTOHIDE = 0x1;
     public const int ABN_POSCHANGED = 0x1;
     public const int ABN_FULLSCREENAPP = 0x2;
     public const uint ABE_LEFT = 0;

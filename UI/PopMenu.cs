@@ -285,7 +285,7 @@ internal sealed class PopMenu : IDisposable
     /// <paramref name="flipAnchorLeft"/> 是"右边放不下、翻到左侧"时用的锚点（屏幕像素）：
     /// 子菜单传父菜单的左边界，翻过去后落在父菜单左边，而不是盖在父菜单上。
     /// </summary>
-    public void Show(int x, int y, int avoidTop = int.MinValue, int flipAnchorLeft = int.MinValue)
+    public void Show(int x, int y, int avoidTop = int.MinValue, int flipAnchorLeft = int.MinValue, int avoidBottom = int.MinValue)
     {
         // 子菜单收起后还会复用同一个实例再弹：不清掉上一轮的"指针进来过 / 在外计数"，
         // 新菜单会带着旧状态开场，第一拍就可能被判成"指针离开"。
@@ -304,8 +304,9 @@ internal sealed class PopMenu : IDisposable
         if (left + w > work.Right - 6) left = (int)((flipAnchorLeft != int.MinValue ? flipAnchorLeft : x) - w - 2);
         if (top + h > work.Bottom - 6) top = (int)(work.Bottom - h - 6);
         if (top < work.Top + 6) top = work.Top + 6;
-        // avoidTop：Dock 贴在屏幕顶部时，菜单不能压住 Dock（否则会盖掉图标）
+        // avoidTop / avoidBottom：Dock 贴在屏幕顶部/底部时，菜单不能压住 Dock（否则会盖掉图标）
         if (avoidTop != int.MinValue && top < avoidTop) top = avoidTop;
+        if (avoidBottom != int.MinValue && top + h > avoidBottom) top = (int)Math.Max(work.Top + 6, avoidBottom - h);
         if (left < work.Left + 6) left = work.Left + 6;
 
         NativeMethods.SetWindowPos(_window.Handle(), HWND_TOPMOST, left, top, 0, 0,
