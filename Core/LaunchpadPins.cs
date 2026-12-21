@@ -123,6 +123,53 @@ internal static class LaunchpadPins
         return true;
     }
 
+    /// <summary>网页应用是否已经固定在程序坞里。</summary>
+    public static bool IsWebAppInDock(string? url)
+    {
+        if (!WebApps.TryNormalizeUrl(url, out string normalized)) return false;
+        var config = DockConfig.LoadOrCreate();
+        return config.Items.Any(i => WebApps.SameUrl(WebApps.UrlOf(i), normalized));
+    }
+
+    /// <summary>把启动台里的网页应用固定到程序坞（保留启动台条目，图标用已缓存的网站图标）。</summary>
+    public static bool PinWebAppToDock(LaunchpadEntry entry) =>
+        PinWebAppToDock(entry.Name, entry.WebUrl, entry.IconPath);
+
+    /// <summary>按名称/网址直接固定网页应用到程序坞（添加对话框的“同时添加到拓展坞”用）。</summary>
+    public static bool PinWebAppToDock(string? name, string? url, string? iconPath = null)
+    {
+        if (!WebApps.TryNormalizeUrl(url, out string normalized)) return false;
+        if (IsWebAppInDock(normalized)) return false;
+        var config = DockConfig.LoadOrCreate();
+        string display = !string.IsNullOrWhiteSpace(name) ? name.Trim() : normalized;
+        string icon = !string.IsNullOrWhiteSpace(iconPath) ? iconPath! : WebApps.IconPathFor(normalized);
+        config.Items.Add(new DockItemConfig
+        {
+            Name = display,
+            Target = normalized,
+            Url = normalized,
+            IconPath = icon,
+            IconStyle = "raw",
+        });
+        if (!config.Save()) return false;
+        Log.Info($"Web app pinned to Dock: {display} -> {normalized}");
+        CommandLine.RequestReload();
+        return true;
+    }
+
+    /// <summary>只从程序坞移除网页应用固定项（保留启动台条目和图标缓存）。</summary>
+    public static bool UnpinWebAppFromDock(string? url)
+    {
+        if (!WebApps.TryNormalizeUrl(url, out string normalized)) return false;
+        var config = DockConfig.LoadOrCreate();
+        int removed = config.Items.RemoveAll(i => WebApps.SameUrl(WebApps.UrlOf(i), normalized));
+        if (removed == 0) return false;
+        if (!config.Save()) return false;
+        Log.Info($"Web app unpinned from Dock: {normalized}");
+        CommandLine.RequestReload();
+        return true;
+    }
+
     /// <summary>网页应用是否已经在启动台/旧 Dock 配置里（按网址去重）。</summary>
     public static bool WebAppExists(string? url)
     {

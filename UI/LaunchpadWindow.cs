@@ -720,6 +720,11 @@ internal sealed class LaunchpadWindow : Window
         menu.Add(Loc.T("Open"), () => Launch(entry));
         if (entry.IsWebApp)
         {
+            string webUrl = entry.WebUrl ?? entry.Shortcut;
+            if (LaunchpadPins.IsWebAppInDock(webUrl))
+                menu.Add("从拓展坞移除", () => { LaunchpadPins.UnpinWebAppFromDock(webUrl); FocusSearch(); });
+            else
+                menu.Add("添加到拓展坞", () => { LaunchpadPins.PinWebAppToDock(entry); FocusSearch(); });
             menu.Add("从启动台移除", () => RemoveFromLaunchpad(entry));
             _menu = menu;
             menu.Closed += () =>

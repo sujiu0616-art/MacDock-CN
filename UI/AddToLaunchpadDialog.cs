@@ -28,6 +28,7 @@ internal sealed class AddToLaunchpadDialog : Window
     readonly SquircleSurface _webTab;
     readonly SquircleSurface _addButton;
     readonly SquircleSurface _cancelButton;
+    readonly SquircleToggle _addToDock;
     readonly TextBlock _addLabel;
     bool _webMode;
     bool _busy;
@@ -106,6 +107,42 @@ internal sealed class AddToLaunchpadDialog : Window
         _webPanel.Children.Add(FieldHost(_webUrl, new Thickness(10, 0, 10, 0)));
         _webPanel.Children.Add(Hint("首次添加会联网获取一次网站图标并缓存到本地；点击时用 Chrome/Edge 以独立应用窗口打开（没有时用默认浏览器）。"));
         body.Children.Add(_webPanel);
+
+        // 同时加入顶部 Dock（默认不勾选，由用户自己决定）
+        _addToDock = new SquircleToggle(_theme, false)
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(14, 0, 0, 0),
+        };
+        var dockText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var dockTitle = new TextBlock
+        {
+            Text = "同时添加到拓展坞",
+            FontFamily = _font,
+            FontSize = 12.5,
+            Foreground = _theme.Text,
+        };
+        Typo.Crisp(dockTitle);
+        var dockHint = new TextBlock
+        {
+            Text = "勾选后应用也会固定到顶部 Dock",
+            FontFamily = _font,
+            FontSize = 11.5,
+            Foreground = _theme.Muted,
+            Margin = new Thickness(0, 2, 0, 0),
+        };
+        Typo.Crisp(dockHint);
+        dockText.Children.Add(dockTitle);
+        dockText.Children.Add(dockHint);
+        var dockRow = new Grid { Margin = new Thickness(2, 14, 2, 0) };
+        dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        dockRow.Children.Add(dockText);
+        Grid.SetColumn(_addToDock, 1);
+        dockRow.Children.Add(_addToDock);
+        dockRow.Cursor = Cursors.Hand;
+        dockRow.MouseLeftButtonUp += (_, e) => { e.Handled = true; _addToDock.IsChecked = !_addToDock.IsChecked; };
+        body.Children.Add(dockRow);
 
         _status = new TextBlock
         {
@@ -399,6 +436,7 @@ internal sealed class AddToLaunchpadDialog : Window
     {
         if (_busy) return;
         _status.Text = "";
+        bool alsoDock = _addToDock.IsChecked;
         if (!_webMode)
         {
             string path = Environment.ExpandEnvironmentVariables(_localPath.Text.Trim().Trim('"'));
@@ -420,9 +458,19 @@ internal sealed class AddToLaunchpadDialog : Window
             _status.Text = "正在添加到启动台…";
             try
             {
-                int added = await Task.Run(() => LaunchpadPins.Pin([path], out int existing));
-                if (added > 0) { DialogResult = true; Close(); return; }
-                _status.Text = added == 0 ? "该应用已在启动台中" : added == -1 ? "保存配置失败" : "请选择有效的 .exe 或 .lnk 文件";
+                var result = await Task.Run(() =>
+                {
+                    int n = LaunchpadPins.Pin([path], out int existing);
+                    if (alsoDock && (n > 0 || existing > 0)) PinnedEntries.Pin([path]);
+                    return (Added: n, Existing: existing);
+                });
+                if (result.Added > 0 || (result.Added == 0 && result.Existing > 0 && alsoDock))
+                {
+                    DialogResult = true;
+                    Close();
+                    return;
+                }
+                _status.Text = result.Added == 0 ? "该应用已在启动台中" : result.Added == -1 ? "保存配置失败" : "请选择有效的 .exe 或 .lnk 文件";
             }
             catch (Exception ex)
             {
@@ -453,6 +501,13 @@ internal sealed class AddToLaunchpadDialog : Window
         }
         if (LaunchpadPins.WebAppExists(url))
         {
+            if (alsoDock)
+            {
+                await Task.Run(() => LaunchpadPins.PinWebAppToDock(name, url, WebApps.IconPathFor(url)));
+                DialogResult = true;
+                Close();
+                return;
+            }
             _status.Text = "该网址已在启动台中";
             return;
         }
@@ -466,7 +521,13 @@ internal sealed class AddToLaunchpadDialog : Window
         {
             string iconPath = await Task.Run(() => WebApps.EnsureIcon(name, url));
             int added = LaunchpadPins.AddWebApp(name, url, iconPath, out bool duplicated);
-            if (added > 0) { DialogResult = true; Close(); return; }
+            if (added > 0 || (duplicated && alsoDock))
+            {
+                if (alsoDock) await Task.Run(() => LaunchpadPins.PinWebAppToDock(name, url, iconPath));
+                DialogResult = true;
+                Close();
+                return;
+            }
             _status.Text = duplicated ? "该网址已在启动台中" : added == -1 ? "保存配置失败" : "网址无效";
         }
         catch (Exception ex)

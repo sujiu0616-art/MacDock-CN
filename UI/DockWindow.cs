@@ -995,7 +995,7 @@ internal sealed class DockWindow : Window
         foreach (var item in _pinned.Concat(_folders))
         {
             if (item.IsGhost || item.IsStart || item.IsTrash) continue;
-            bool present = item.IsRunning || TargetProbe.Exists(item.Target);
+            bool present = item.IsWebApp || item.IsRunning || TargetProbe.Exists(item.Target);
             double want = present ? 1 : 0;
             bool stateChanged = Math.Abs(item.TargetPresence - want) > 0.001;
             bool presenceChanged = immediate && Math.Abs(item.Presence - want) > 0.001;
@@ -2455,6 +2455,13 @@ internal sealed class DockWindow : Window
     void ActivateWindow(IntPtr hwnd) => WindowActions.Activate(hwnd);
     void Launch(DockItem item)
     {
+        if (item.IsWebApp)
+        {
+            try { WebApps.Open(item.WebUrl!); }
+            catch (Exception ex) { Log.Error(ex, $"Opening web app {item.WebUrl}"); }
+            Log.Info($"Launch: {item.Name} -> started (web app {item.WebUrl})");
+            return;
+        }
         // "默认以管理员启动"：开了就一律走提权路径（UAC 确认框由系统弹）
         // 点开时就跳一下（macOS 的启动弹跳）。genie 动画删掉之后，这里是唯一的"点开反馈"。
         bool bounce = !item.IsStart && !item.IsTrash && !item.IsFolder;
@@ -3318,10 +3325,11 @@ internal sealed class DockWindow : Window
             return;
         }
         if (!_pinned.Remove(item)) return;
-        string? webUrl = WebApps.UrlOf(item.Config);
+        bool web = WebApps.UrlOf(item.Config) is not null;
         _config.Items.Remove(item.Config);
         _config.Save();
-        if (webUrl is not null) LaunchpadPins.RemoveWebApp(webUrl);
+        // 网页应用从程序坞移除只去掉 Dock 固定项，启动台里的条目保留，等用户从启动台右键彻底删除。
+        if (web) Log.Info($"Dock: web app unpinned from Dock ({item.Name})");
         SyncWindows();
     }
 

@@ -37,6 +37,18 @@ internal sealed class DockItem
             if (string.IsNullOrWhiteSpace(config.Name)) config.Name = "Start";
             return;
         }
+        var webUrl = WebApps.UrlOf(config);
+        if (webUrl is not null)
+        {
+            WebUrl = webUrl;
+            Identity = AppIdentity.None; // 浏览器窗口不属于这条固定项
+            _style = app?.IconStyle ?? config.IconStyle;
+            _iconPath = app?.IconPath ?? config.IconPath;
+            if (string.IsNullOrWhiteSpace(config.Name))
+                config.Name = Uri.TryCreate(webUrl, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri.Host : webUrl;
+            Icon = LoadWebIcon(webUrl, _iconPath, _style);
+            return;
+        }
         var expanded = Environment.ExpandEnvironmentVariables(config.Target);
         IsFolder = Directory.Exists(expanded);
         var style = app?.IconStyle ?? config.IconStyle;
@@ -98,6 +110,9 @@ internal sealed class DockItem
 
     public DockItemKind Kind { get; }
     public bool Pinned { get; }
+    /// <summary>网页应用（Dock 里点击按浏览器 --app 打开；Identity 不属于任何窗口）。</summary>
+    public string? WebUrl { get; }
+    public bool IsWebApp => WebUrl is not null;
     /// <summary>A placeholder that opens a gap while something is dragged over the dock.</summary>
     public bool IsGhost { get; set; }
     /// <summary>The Start menu button rather than an app.</summary>
@@ -124,10 +139,18 @@ internal sealed class DockItem
     {
         if (Kind == DockItemKind.Separator || IsTrash) return;
         if (IsStart) { Icon = StartMenu.Icon; return; }
+        if (IsWebApp) { Icon = LoadWebIcon(WebUrl!, _iconPath, _style); return; }
         var target = Config.Target;
         Icon = !string.IsNullOrWhiteSpace(_iconPath)
             ? Icons.FromFile(_iconPath, _style)
             : target.Length > 0 ? Icons.For(target, _style, hint: Identity.ExePath ?? Identity.Aumid ?? target) : null;
+    }
+
+    static ImageSource? LoadWebIcon(string url, string? iconPath, string? style)
+    {
+        string path = !string.IsNullOrWhiteSpace(iconPath) ? iconPath! : WebApps.IconPathFor(url);
+        if (!File.Exists(path)) return null;
+        return Icons.FromFile(path, string.IsNullOrWhiteSpace(style) ? "raw" : style) ?? Icons.FromFile(path, null);
     }
 
     /// <summary>Open windows of this app, most recently used first.</summary>

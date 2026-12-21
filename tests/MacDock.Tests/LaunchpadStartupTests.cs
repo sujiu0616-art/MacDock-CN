@@ -36,3 +36,37 @@ public class LaunchpadStartupTests
         finally { Directory.Delete(dir, recursive: true); }
     }
 }
+
+public class DockWebAppItemTests
+{
+    [Fact]
+    public void Dock_item_recognizes_a_pinned_web_app()
+    {
+        var item = new DockItem(new DockItemConfig
+        {
+            Name = "Example",
+            Target = "https://example.com",
+            Url = "https://example.com",
+            IconStyle = "raw",
+        });
+
+        Assert.True(item.IsWebApp);
+        Assert.Equal("https://example.com/", item.WebUrl);
+        Assert.Equal("Example", item.Name);
+        Assert.False(item.IsRunning);
+    }
+
+    [Fact]
+    public void Dock_web_item_falls_back_to_host_name()
+    {
+        var item = new DockItem(new DockItemConfig
+        {
+            Target = "https://example.com/",
+            Url = "https://example.com/",
+            IconStyle = "raw",
+        });
+
+        Assert.True(item.IsWebApp);
+        Assert.Equal("example.com", item.Name);
+    }
+}
