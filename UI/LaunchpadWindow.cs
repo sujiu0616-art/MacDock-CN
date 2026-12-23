@@ -227,15 +227,15 @@ internal sealed class LaunchpadWindow : Window
 
         _root.Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
         _root.Opacity = 0;
-        // 铺满的空白底板：点它就是"点空白处"，格子与搜索框在它上面，点击根本到不了这里。
-        var backdrop = new Border { Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)) };
-        backdrop.MouseLeftButtonDown += (_, args) =>
+        void OnBlankPressed()
         {
-            args.Handled = true;
             // 从 Dock 图标点开时，这次点击的落点会落到刚出现的启动台上：宽限期内不当作"点空白"。
             if ((DateTime.UtcNow - _openedAt).TotalMilliseconds < 400) return;
             Close();
-        };
+        }
+        // 铺满的空白底板：点它就是"点空白处"，格子与搜索框在它上面，点击根本到不了这里。
+        var backdrop = new Border { Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)) };
+        backdrop.MouseLeftButtonDown += (_, args) => { args.Handled = true; OnBlankPressed(); };
         Grid.SetRowSpan(backdrop, 3);
         _root.Children.Add(backdrop);
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                     // 搜索框
@@ -258,7 +258,12 @@ internal sealed class LaunchpadWindow : Window
 
         _root.RenderTransformOrigin = new Point(0.5, 0.5);
         _root.RenderTransform = new TransformGroup { Children = { new ScaleTransform(_fit, _fit), _entrance } };
-        Content = _root;
+        // 缩放后的 _root 只覆盖屏幕中间 (fit) 那一块：外圈留白也必须能接住"点空白处"，
+        // 否则点屏幕边缘的空白不会关闭启动台（用户报"有时候单击空白处退不出去"）。
+        var shell = new Grid { Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)) };
+        shell.MouseLeftButtonDown += (_, args) => { args.Handled = true; OnBlankPressed(); };
+        shell.Children.Add(_root);
+        Content = shell;
 
         _closeWatchdog.Tick += (_, _) =>
         {
@@ -337,16 +342,30 @@ internal sealed class LaunchpadWindow : Window
     void Place()
     {
         if (_hwnd == IntPtr.Zero) return;
-        // 铺满整块屏（ScreenRect 取显示器全边界），Dock 那条带也要盖住（Dock 此时已隐藏），
+        // 铺满整块屏（ScreenRect 取显示器全边界），Dock 那条带也要盖住，
         // 否则启动台底下会露出一条没模糊的桌面。
         var rect = ScreenRect();
         SetWindowPos(_hwnd, HWND_TOPMOST, rect.Left, rect.Top, rect.Width, rect.Height, SWP_NOACTIVATE);
+    }
+
+    /// <summary>
+    /// 把玻璃和内容两扇窗都钉回置顶带最上面：启动台只靠这一下固定在最上层，
+    /// 不改 Dock 的置顶状态（Dock 留在下面、不隐藏）。
+    /// </summary>
+    void PinTopmost()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        Place();
+        if (_glass.Handle != IntPtr.Zero)
+            SetWindowPos(_glass.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
     protected override void OnContentRendered(EventArgs e)
     {
         base.OnContentRendered(e);
         _shown = true;
+        PinTopmost();
         AnimateIn();
         FocusSearch();
     }
@@ -449,6 +468,18 @@ internal sealed class LaunchpadWindow : Window
             if (changed)
             {
                 Log.Info($"Launchpad: refreshed from scan ({_all.Count} -> {scanned.Count})");
+                // 把已有图标按 Shortcut 带过去：列表变了也不用先空一帧再补图。
+                var previous = new Dictionary<string, LaunchpadEntry>(StringComparer.OrdinalIgnoreCase);
+                foreach (var old in _all) previous[old.Shortcut] = old;
+                foreach (var entry in scanned)
+                {
+                    if (entry.Icon is not null) continue;
+                    if (previous.TryGetValue(entry.Shortcut, out var old) && old.Icon is not null)
+                    {
+                        entry.Icon = old.Icon;
+                        entry.Target ??= old.Target;
+                    }
+                }
                 _all = scanned;
                 ApplyFilter();
                 LoadIcons(token);
@@ -476,7 +507,21 @@ internal sealed class LaunchpadWindow : Window
     {
         var token = _cancel.Token;
 
-        // 先用上次的扫描结果把界面撑起来（几十毫秒），再在后台重新扫一遍。
+        // 先复用上次已带图标的条目：首帧同步把图标填好，零空图；后台再刷新图标与扫描列表。
+        var warm = LaunchpadModel.LoadWarm();
+        if (warm is { Count: > 0 } && !token.IsCancellationRequested)
+        {
+            Log.Info($"Launchpad: showing {warm.Count} warm apps");
+            _all = warm;
+            _scanning = false;
+            ApplyFilter();
+            ShowLaunchpad();
+            LoadIcons(token);
+            _ = RefreshFromScanAsync(token);
+            return;
+        }
+
+        // 没有热条目时退回上次的扫描结果（只有名字/快捷方式，图标随后后台补），再在后台重新扫一遍。
         var cached = LaunchpadModel.LoadCached();
         if (cached is not null && !token.IsCancellationRequested)
         {
@@ -532,6 +577,8 @@ internal sealed class LaunchpadWindow : Window
             _glass.SetBounds(rect);
             _glass.FadeIn(EntranceMs);
             Show();
+            // 显示后再钉一次置顶：启动台要固定在 Dock/其他置顶窗之上（用户要求）。
+            PinTopmost();
             Log.Info($"Launchpad: window shown in {Environment.TickCount64 - _openStartTick}ms (backdrop {capture.ElapsedMilliseconds}ms, process {Environment.TickCount64 - _startedAt}ms)");
         }
         catch (Exception ex)

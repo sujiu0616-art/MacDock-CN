@@ -52,11 +52,15 @@ internal sealed class DockMetrics(double iconSize, double maxSize, double? edgeG
 }
 
 /// <summary>One entry of the strip: an icon (magnifies) or a separator (fixed width).</summary>
-internal readonly record struct DockSlot(bool IsIcon, double Presence);
+internal readonly record struct DockSlot(bool IsIcon, double Presence, bool Fixed = false);
 
 internal sealed class DockLayout
 {
     double[] _restStarts = [], _restSlots = [], _magSlots = [];
+    double _fixedLeft = double.PositiveInfinity, _fixedRight = double.NegativeInfinity;
+
+    /// <summary>指针是否落在固定项（Start）的静止区间内（含左侧板边留白）；用静止几何，不受放大动画影响。</summary>
+    public bool OverFixed(double u) => _fixedRight >= _fixedLeft && u >= _fixedLeft && u <= _fixedRight;
 
     /// <summary>Start of each entry along the dock.</summary>
     public double[] Starts { get; private set; } = [];
@@ -115,11 +119,20 @@ internal sealed class DockLayout
         double distance2 = m.Range * rangeScale2;
 
         double pos = restStart;
+        _fixedLeft = double.PositiveInfinity;
+        _fixedRight = double.NegativeInfinity;
         for (int i = 0; i < n; i++)
         {
             _restStarts[i] = pos;
             Sizes[i] = (slots[i].IsIcon ? s : m.SeparatorWidth) * slots[i].Presence;
             Starts[i] = pos;
+            if (slots[i].Fixed && slots[i].IsIcon && slots[i].Presence > 0)
+            {
+                // 固定项（Start）的静止命中区间：从整块板左沿（含 SidePad）到图标右沿 + 半个间隙。
+                // 用静止坐标算，不随放大动画变化，避免指针停在左缘时放大/静止来回切导致抖动。
+                _fixedLeft = Math.Min(_fixedLeft, restStart - m.SidePad);
+                _fixedRight = Math.Max(_fixedRight, pos + s * slots[i].Presence + g * 0.5);
+            }
             pos += _restSlots[i];
         }
 
@@ -148,14 +161,17 @@ internal sealed class DockLayout
 
             double scale = 1;
             double centre = centreRest;
+            // 固定项（Dock 最左的 Start/启动台图标）：自己不吃悬停放大、不参与呼吸缩放，
+            // 但和别的图标一样按位移积分让位，旁边的图标放大时布局照样优雅地推开它。
+            bool fixedSlot = slots[i].Fixed;
             if (magnifying)
             {
                 double delta = centreRest - (pointer!.Value - restStart);
-                scale += gain * Falloff(delta, distance);
+                if (!fixedSlot) scale += gain * Falloff(delta, distance);
                 centre += gain * (FalloffIntegral(delta, distance) - shift);
             }
 
-            if (breathing)
+            if (breathing && !fixedSlot)
             {
                 // 幅度满幅 BreatheScale（18%），乘 amount2（0..1 的呼吸曲线）才有起伏。
                 // 位置一概不动（不改 centre），所以呼吸期间整排零位移。

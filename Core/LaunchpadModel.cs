@@ -244,13 +244,22 @@ internal static class LaunchpadModel
         || System.IO.File.Exists(shortcut)
         || System.IO.Directory.Exists(shortcut);
 
+    // 上次已把 Target/Icon 解好的条目：下次打开启动台先同步复用，首帧就有图标，后台再刷新。
+    static List<LaunchpadEntry>? _warm;
+
+    /// <summary>已带图标的条目（可能为 null）。只读使用，调用方不要修改里面的字段顺序。</summary>
+    public static List<LaunchpadEntry>? LoadWarm() => _warm;
+
     /// <summary>应用启动后在后台预热启动台用到的表/配置/快捷方式解析，第一次打开不用在 UI 线程现算。</summary>
     public static void Prewarm()
     {
         try
         {
             PinyinIndex.Warmup();
-            LoadCached();
+            var cached = LoadCached();
+            // 顺便把缓存条目的 Target 和图标都预先解好（Icons 内存/磁盘缓存命中时很快），
+            // 第一次点开启动台也能直接拿到带图标的条目。
+            if (cached is { Count: > 0 }) LoadIcons(cached, _ => { }, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -603,6 +612,9 @@ internal static class LaunchpadModel
         {
             return;
         }
+        // 全部解完才替换 warm 快照（取消/半途退出不会覆盖上一次完整的带图标条目）。
+        if (!token.IsCancellationRequested)
+            _warm = entries as List<LaunchpadEntry> ?? entries.ToList();
         Log.Info($"Launchpad: icons loaded for {entries.Count} apps");
     }
 

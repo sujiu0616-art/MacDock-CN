@@ -201,6 +201,8 @@ internal sealed class DockWindow : Window
 
     void ApplyDockTopmost(bool want)
     {
+        // 启动台开着时不改 Dock 的 z 序：启动台自己固定在置顶带最上面，Dock 不去抢。
+        if (_launchpadOpen) return;
         if (_dockTopmost == want) return;
         _dockTopmost = want;
         Log.Info(want ? "Dock: topmost on" : "Dock: topmost off (desktop-only; normal windows can cover it)");
@@ -728,7 +730,7 @@ internal sealed class DockWindow : Window
         }
         var slots = new List<DockSlot>(_entries.Count);
         foreach (var entry in _entries)
-            slots.Add(new DockSlot(entry.Kind != DockItemKind.Separator, entry.TargetPresence > 0 ? 1 : 0));
+            slots.Add(new DockSlot(entry.Kind != DockItemKind.Separator, entry.TargetPresence > 0 ? 1 : 0, entry.IsStart));
         _fitMetrics = DockLayout.FitMetrics(configured, slots, _length);
         _fitKey = key;
         _m = _fitMetrics;
@@ -957,7 +959,10 @@ internal sealed class DockWindow : Window
         }
     }
 
-    /// <summary>Launchpad covers the whole screen: step aside, and come back when it closes.</summary>
+    /// <summary>
+    /// 启动台打开时 Dock 不隐藏也不动 z 序（启动台自己固定在最上层，见 LaunchpadWindow）；
+    /// Dock 只停掉悬停放大与呼吸，关掉后恢复。
+    /// </summary>
     void OnLaunchpadOpenChanged(bool open)
     {
         try
@@ -965,13 +970,10 @@ internal sealed class DockWindow : Window
             _launchpadOpen = open;
             if (open)
             {
-                _backdrop?.SetVisible(false);
-                Hide();
+                SetHovered(false);
             }
             else
             {
-                Show();
-                _backdrop?.SetVisible(true);
                 SchedulePlace();
                 // 启动台一关就把 77 个图标位图早点还掉（实测从 214MB 回落到 120MB 私有内存）
                 Dispatcher.BeginInvoke(new Action(CompactInBackground), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
@@ -979,7 +981,7 @@ internal sealed class DockWindow : Window
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "Hiding the dock for the launchpad");
+            Log.Error(ex, "Adjusting the dock for the launchpad");
         }
     }
 
@@ -1712,7 +1714,10 @@ internal sealed class DockWindow : Window
         _lastTick = now;
         ReapDeadAttentionBounces(now);
 
-        double magnifyTarget = _hovered && _hide < 0.02 && !_menuOpen && !_dragging ? 1 : 0;
+        // 指针停在 Start（启动台）上或其左侧板边时整排都不放大：Start 自身固定，旁边图标也不跟着放大。
+        // 用静止几何 `OverFixed` 判断，不用随放大动画变化的命中结果，否则指针在左缘会放大/静止来回抖。
+        bool pointerOnStart = _hovered && _pointer is double hoverPtr && _layout.OverFixed(hoverPtr);
+        double magnifyTarget = _hovered && !pointerOnStart && _hide < 0.02 && !_menuOpen && !_dragging && !_launchpadOpen ? 1 : 0;
         _magnify = Approach(_magnify, magnifyTarget, dt, magnifyTarget > _magnify ? 0.045 : 0.075);
         // 顶部呼吸的平滑：Bounce 是条抛物线，直接把原始值喂给布局，相邻图标每帧都会跳一下，
         // 而且 pointer 跟着跳会让整排左右晃。这里先指数逼近成 _breath / _breathPtr 再交给帧。
@@ -1740,7 +1745,7 @@ internal sealed class DockWindow : Window
             // ±10% 的 attention pulse 配套曲线：三角波过 smoothstep，等价 easeInOut，
             // 周期 900ms（animate_kit 的 PulseAnimation 默认值）。
             // 之前用的 Dock 弹跳关键帧是给"位移"设计的，套到缩放上会显得跳动。
-            if (anyBouncing)
+            if (anyBouncing && !_launchpadOpen)
             {
                 double phase = now / 0.9;
                 phase -= Math.Floor(phase);
@@ -1960,7 +1965,7 @@ internal sealed class DockWindow : Window
         foreach (var view in _views.Values) view.SetIconBase(_m.MaxSize);
 
         _slots.Clear();
-        foreach (var item in _entries) _slots.Add(new DockSlot(item.Kind == DockItemKind.App, item.Presence));
+        foreach (var item in _entries) _slots.Add(new DockSlot(item.Kind == DockItemKind.App, item.Presence, item.IsStart));
         // 悬停用 smoothui 那套（_pointer / _magnify）；呼吸作为第二组 bump 传进去。
         // 呼吸传的是**图标索引**而不是坐标：坐标来自上一帧放大后的 Starts，和布局内部的
         // 静止坐标系差得远，Falloff 会直接归零（表现就是"呼吸完全看不到"）。
@@ -2094,7 +2099,7 @@ internal sealed class DockWindow : Window
     /// </summary>
     void EnsurePlateTopmost()
     {
-        if (_hwnd == IntPtr.Zero || !_dockTopmost) return;
+        if (_hwnd == IntPtr.Zero || !_dockTopmost || _launchpadOpen) return;
         bool mainLost = ((long)GetWindowLongPtr(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
         IntPtr plate = _backdrop?.Handle ?? IntPtr.Zero;
         bool plateLost = plate != IntPtr.Zero && ((long)GetWindowLongPtr(plate, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
@@ -4077,7 +4082,7 @@ internal sealed class DockWindow : Window
     /// 各写一半（后者看 `_suppressedByNativeTaskbar`、前两者不看对方），于是出现过
     /// "Dock 和原生任务栏同时显示"（2026-11-29 审计）。
     /// </summary>
-    bool ShouldShowDock() => !_launchpadOpen && !_fullscreen && !_suppressedByNativeTaskbar;
+    bool ShouldShowDock() => !_fullscreen && !_suppressedByNativeTaskbar;
 
     /// <summary>按 <see cref="ShouldShowDock"/> 同步窗口与玻璃板的可见性；<paramref name="reason"/> 只进日志。</summary>
     void ApplyVisibility(string reason)
