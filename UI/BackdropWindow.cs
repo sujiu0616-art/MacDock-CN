@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using MacDock.Core;
 using MacDock.Interop;
 using static MacDock.Interop.NativeMethods;
@@ -44,6 +45,7 @@ internal sealed class BackdropWindow : Window
     readonly PlateVisual _plate = new();
 
     bool _visible = true;
+    bool _hidePending;
     bool _edgesShown;
     /// <summary>板已经整块藏起来了。收起后 UpdateFrame 仍可能被动画驱动，这条短路省掉每帧的可见性写入。</summary>
     bool _hidden;
@@ -264,15 +266,38 @@ internal sealed class BackdropWindow : Window
     public void SetVisible(bool visible)
     {
         if (Handle == IntPtr.Zero) return;
-        // Win+D / Explorer“显示桌面”会从外部把窗口藏起来，_visible 仍记着 true；只按自己的缓存短路
-        // 会永远不再 ShowWindow（用户截图：Dock 图标在、玻璃板整块不见）。以真实可见性为准。
-        bool actual = IsWindowVisible(Handle);
-        if (visible == _visible && visible == actual) return;
-        _visible = visible;
-        if (visible && !actual) ShowWindow(Handle, SW_SHOWNOACTIVATE);
-        else if (!visible && actual) ShowWindow(Handle, SW_HIDE);
-        if (visible) { if (!_hidden) _material.Activate(); }
+        if (visible)
+        {
+            _hidePending = false;
+            bool actual = IsWindowVisible(Handle);
+            _visible = true;
+            if (!actual) ShowWindow(Handle, SW_SHOWNOACTIVATE);
+            if (!_hidden) _material.Activate();
+            return;
+        }
+        _visible = false;
+        // 先折叠板并停玻璃副本，保证接下来画出来的是透明表面。
+        if (!_hidden)
+        {
+            _hidden = true;
+            _material.Deactivate();
+            _plate.Visibility = Visibility.Collapsed;
+        }
         else _material.Deactivate();
+        if (_hidePending || !IsWindowVisible(Handle)) return;
+        // 不能在同一帧直接 SW_HIDE：即时隐藏时 WPF 还没把“透明后的表面”提交给分层窗口，
+        // 下次边缘呼出 ShowWindow 会先亮出旧缓存里那块玻璃板一帧（用户 2026-12-22 报
+        // “最大化窗口时呼出 Dock 玻璃板闪一下”）。等一帧渲染完再真正隐藏窗口。
+        _hidePending = true;
+        var timer = new DispatcherTimer(DispatcherPriority.ContextIdle) { Interval = TimeSpan.FromMilliseconds(32) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (!_hidePending || _visible) return;
+            _hidePending = false;
+            if (IsWindowVisible(Handle)) ShowWindow(Handle, SW_HIDE);
+        };
+        timer.Start();
     }
 
     /// <summary>Kept for the dock's "come back from sleep" path; a layered window has no frame to refresh.</summary>
