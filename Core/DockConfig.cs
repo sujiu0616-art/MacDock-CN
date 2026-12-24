@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -11,7 +13,7 @@ internal sealed class DockSettings
     public const double MinMagnificationRatio = 1.0;
     public const double MaxMagnificationRatio = 2.0;
 
-    /// <summary>Resting icon size, in device-independent pixels (56 = the Dock of macOS Tahoe).</summary>
+    /// <summary>Resting icon size, in device-independent pixels.</summary>
     public double IconSize { get; set; } = DefaultIconSize;
     public bool Magnification { get; set; } = true;
     /// <summary>绝对放大尺寸（历史字段）；界面按 <see cref="MagnificationRatio"/> 相对比例编辑。</summary>
@@ -23,7 +25,7 @@ internal sealed class DockSettings
 
     /// <summary>
     /// 自动隐藏关闭（常驻）时：true = 窗口最大化也保持常驻（现状）；
-    /// false = 仅桌面常驻（有应用窗口就收起，不预留工作区）。
+    /// false = 仅桌面常驻（有最大化窗口时收起，普通窗口上方直接覆盖）。
     /// </summary>
     public bool ResidentOnMaximized { get; set; } = true;
 
@@ -69,7 +71,7 @@ internal sealed class DockSettings
     /// <summary>灵动岛位置："auto"=任务栏在顶部时贴程序坞内侧（旧 A1），否则屏幕顶部；"top"=强制屏幕顶部；"bottom"=强制屏幕底部。</summary>
     public string IslandPosition { get; set; } = "auto";
 
-    /// <summary>Interface language: "" follows Windows, otherwise "en" or "it".</summary>
+    /// <summary>Interface language: "" follows Windows, otherwise "zh-CN", "en" or "it".</summary>
     public string Language { get; set; } = "";
 
     /// <summary>Appearance: "system" follows Windows, "light" or "dark" forces the theme.</summary>
@@ -131,6 +133,39 @@ internal sealed class DockSettings
         if (double.IsNaN(ratio) || double.IsInfinity(ratio) || ratio < MinMagnificationRatio || ratio > MaxMagnificationRatio)
             ratio = DefaultMagnificationRatio;
         MagnifiedSize = Math.Clamp(Math.Round(IconSize * ratio), IconSize, Math.Round(IconSize * MaxMagnificationRatio));
+        GameApps ??= [];
+        GameApps = GameApps.Where(g => !string.IsNullOrWhiteSpace(g)).ToList();
+    }
+
+    /// <summary>
+    /// 原位复制设置值（不改 <see cref="DockSettings"/> 实例本身的引用）。
+    /// 设置窗口一直持有同一个 Settings 引用：ReloadPinned 若把 _config 整体换掉，
+    /// 设置窗口再改就会写进已经脱钩的旧对象。
+    /// </summary>
+    public void CopyFrom(DockSettings other)
+    {
+        IconSize = other.IconSize;
+        Magnification = other.Magnification;
+        MagnifiedSize = other.MagnifiedSize;
+        AutoHide = other.AutoHide;
+        Position = other.Position;
+        ResidentOnMaximized = other.ResidentOnMaximized;
+        DesktopEdgeReveal = other.DesktopEdgeReveal;
+        DesktopEdgeGap = other.DesktopEdgeGap;
+        DesktopExitStyle = other.DesktopExitStyle;
+        StartWithWindows = other.StartWithWindows;
+        AutoCheckUpdates = other.AutoCheckUpdates;
+        GameMode = other.GameMode;
+        GameModeAuto = other.GameModeAuto;
+        GameApps = new List<string>(other.GameApps ?? []);
+        GameModeHotkey = other.GameModeHotkey;
+        LaunchpadKey = other.LaunchpadKey;
+        MusicIsland = other.MusicIsland;
+        IslandPosition = other.IslandPosition;
+        Language = other.Language;
+        Theme = other.Theme;
+        Display = other.Display;
+        FollowPointer = other.FollowPointer;
     }
 }
 
@@ -196,6 +231,7 @@ internal sealed class DockItemConfig
 internal sealed class DockConfig
 {
     const int CurrentVersion = 2;
+    const int MaxCorruptBackups = 5;
 
     public int Version { get; set; } = CurrentVersion;
     public DockSettings Settings { get; set; } = new();
@@ -229,17 +265,33 @@ internal sealed class DockConfig
     static bool SameTarget(string pinned, string target) => AppTargets.Same(pinned, target);
 
     /// <summary>
-    /// 数据目录：默认 <c>%APPDATA%\MacDock</c>，启动器可用 <c>MACDOCK_HOME</c> 覆盖
-    /// （本机安装在 <c>D:\MacDock\data</c>，见 <see cref="AppPaths"/>）。
+    /// 测试专用数据目录覆盖。默认是 <see cref="AppPaths.Home"/>（<c>%APPDATA%\MacDock</c> 或 <c>MACDOCK_HOME</c>）。
+    /// 正式代码不要写这个字段；测试只在 <c>[Collection("ConfigIo")]</c> 内设置并在 Dispose 还原。
     /// </summary>
-    public static string Folder { get; } = AppPaths.Home;
+    internal static string? HomeOverrideForTests;
+
+    /// <summary>数据目录：默认 <c>%APPDATA%\MacDock</c>，可用环境变量 <c>MACDOCK_HOME</c> 覆盖。</summary>
+    public static string Folder => HomeOverrideForTests ?? AppPaths.Home;
 
     public static string FilePath => Path.Combine(Folder, "config.json");
 
     /// <summary>
-    /// The data folder of the first versions (called WinDock): its configuration is taken over once, so an
-    /// existing dock keeps its apps and settings. Nothing is deleted there.
+    /// 当原配置文件因被独占锁定、权限不足等 IO 原因读不出来时为 true：
+    /// 内存里允许先用默认骨架让 UI 起来，但 <see cref="Save"/> 必须拒绝覆盖原文件。
     /// </summary>
+    internal bool IsDegradedUnsaved;
+
+    /// <summary>用另一份配置的值原位更新本对象（保持本对象和 Settings 的实例引用都不变）。</summary>
+    internal void CopyFrom(DockConfig other)
+    {
+        Version = other.Version;
+        Settings.CopyFrom(other.Settings);
+        Items = new List<DockItemConfig>(other.Items);
+        Folders = new List<DockItemConfig>(other.Folders);
+        AppOverrides = new List<AppOverride>(other.AppOverrides);
+        LaunchpadItems = new List<DockItemConfig>(other.LaunchpadItems);
+    }
+
     static void MigrateLegacyFolder()
     {
         try
@@ -265,36 +317,167 @@ internal sealed class DockConfig
 
     public static DockConfig LoadOrCreate()
     {
-        MigrateLegacyFolder();
+        Mutex? gate = AcquireConfigLockQuietly(TimeSpan.FromSeconds(5));
         try
         {
-            if (File.Exists(FilePath))
+            // 没拿到锁（极端情况下别的进程卡在写盘）也只读一次当前磁盘内容，绝不盲写默认配置。
+            var config = LoadOrCreateCore(out bool needsSave);
+            if (gate is not null && !config.IsDegradedUnsaved && needsSave) SaveCore(config);
+            return config;
+        }
+        finally { ReleaseConfigLock(gate); }
+    }
+
+    /// <summary>
+    /// 跨进程、跨线程统一的“锁内读最新 → 改切片 → 原子写回”入口。
+    /// <paramref name="mutate"/> 返回 true 表示需要写盘；返回 false 表示无需修改（若加载时跑了迁移仍会自动保存迁移结果）。
+    /// 返回 true 表示已落盘（或无需写盘）；返回 false 表示锁超时、原文件被占用/无权限读取或写盘失败，原文件保持不动。
+    /// </summary>
+    internal static bool TryUpdate(Func<DockConfig, bool> mutate, TimeSpan? timeout = null)
+    {
+        Mutex? gate = AcquireConfigLockQuietly(timeout ?? TimeSpan.FromSeconds(5));
+        if (gate is null)
+        {
+            Log.Info("Configuration update skipped: lock timeout");
+            return false;
+        }
+        try
+        {
+            var config = LoadOrCreateCore(out bool needsSave);
+            if (config.IsDegradedUnsaved) return false; // 原文件读取失败：绝不拿内存默认配置去覆盖它
+            bool changed;
+            try { changed = mutate(config); }
+            catch (Exception ex)
             {
-                // 旧版的任务栏 / 菜单栏字段已删除；System.Text.Json 默认忽略未知成员，旧配置仍可读，
-                // 下次保存时这些键自然消失。
-                var loaded = JsonSerializer.Deserialize<DockConfig>(File.ReadAllText(FilePath), JsonOptions);
-                if (loaded is not null)
-                {
-                    loaded.Settings ??= new();
-                    loaded.Settings.GameApps ??= [];
-                    loaded.Items ??= [];
-                    loaded.Folders ??= [];
-                    loaded.AppOverrides ??= [];
-                    loaded.LaunchpadItems ??= [];
-                    loaded.Settings.Clamp();
-                    if (loaded.Migrate()) loaded.Save();
-                    return loaded;
-                }
+                Log.Error(ex, "Applying a configuration change");
+                return false;
             }
+            if (!changed && !needsSave) return true;
+            return SaveCore(config);
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "Reading the configuration");
+            Log.Error(ex, "Updating the configuration");
+            return false;
+        }
+        finally { ReleaseConfigLock(gate); }
+    }
+
+    /// <summary>锁内读取与归一化，不写盘；保存决策交给外层（LoadOrCreate 或 TryUpdate）。</summary>
+    static DockConfig LoadOrCreateCore(out bool needsSave)
+    {
+        needsSave = false;
+        MigrateLegacyFolder();
+
+        // 不要用 File.Exists 预判“文件是否存在”：被独占锁住时它可能返回 false，导致误判成首次运行。
+        // 直接以 FileMode.Open 的结果区分 FileNotFound（真不存在）与其他 IO/权限错误（文件存在但当前读不了）。
+        Exception? lastIoError = null;
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            try
+            {
+                byte[] raw;
+                using (var stream = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var ms = new MemoryStream())
+                {
+                    stream.CopyTo(ms);
+                    raw = ms.ToArray();
+                }
+                var loaded = JsonSerializer.Deserialize<DockConfig>(raw, JsonOptions);
+                if (loaded is null) return RecoverCorruptConfiguration(new JsonException("Configuration root is null"), out needsSave);
+
+                loaded.Settings ??= new();
+                loaded.Settings.GameApps ??= [];
+                loaded.Items = CleanItems(loaded.Items);
+                loaded.Folders = CleanItems(loaded.Folders);
+                loaded.LaunchpadItems = CleanItems(loaded.LaunchpadItems);
+                loaded.AppOverrides = CleanOverrides(loaded.AppOverrides);
+                loaded.Settings.Clamp();
+                needsSave = loaded.Migrate();
+                return loaded;
+            }
+            catch (FileNotFoundException)
+            {
+                // 首次运行：没有原文件，直接生成默认配置并交给外层保存。
+                var fresh = CreateDefaultConfig();
+                needsSave = true;
+                return fresh;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                var fresh = CreateDefaultConfig();
+                needsSave = true;
+                return fresh;
+            }
+            catch (JsonException ex)
+            {
+                return RecoverCorruptConfiguration(ex, out needsSave);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                lastIoError = ex;
+                if (attempt < 3) Thread.Sleep(30 * (attempt + 1));
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Reading the configuration (unexpected error, file left untouched)");
+                return CreateUnreadableDefault();
+            }
         }
 
-        var config = new DockConfig { Items = DefaultApps.Discover() };
-        config.Save();
+        Log.Error(lastIoError ?? new IOException("Unknown configuration read error"), "Reading the configuration (file left untouched)");
+        return CreateUnreadableDefault();
+    }
+
+    static List<DockItemConfig> CleanItems(List<DockItemConfig>? items) =>
+        items is null ? [] : items.Where(i => i is not null).ToList();
+
+    static List<AppOverride> CleanOverrides(List<AppOverride>? items) =>
+        items is null ? [] : items.Where(i => i is not null).ToList();
+
+    static DockConfig CreateDefaultConfig() => new() { Items = DefaultApps.Discover() };
+
+    static DockConfig CreateUnreadableDefault()
+    {
+        var config = CreateDefaultConfig();
+        config.IsDegradedUnsaved = true;
         return config;
+    }
+
+    static DockConfig RecoverCorruptConfiguration(Exception cause, out bool needsSave)
+    {
+        Log.Error(cause, "Configuration JSON is corrupt");
+        needsSave = false;
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            string backup = Path.Combine(Folder, $"config.corrupt-{stamp}.json");
+            int seq = 1;
+            while (File.Exists(backup)) backup = Path.Combine(Folder, $"config.corrupt-{stamp}-{seq++}.json");
+            File.Copy(FilePath, backup, overwrite: false);
+            if (!File.Exists(backup) || new FileInfo(backup).Length != new FileInfo(FilePath).Length)
+                throw new IOException("Corrupt configuration backup could not be verified.");
+
+            // 只保留最近 5 份损坏备份，避免长期积累占满磁盘。
+            foreach (string old in Directory.GetFiles(Folder, "config.corrupt-*.json")
+                         .OrderByDescending(f => File.GetLastWriteTimeUtc(f))
+                         .Skip(MaxCorruptBackups))
+            {
+                try { File.Delete(old); } catch (Exception ex) { Log.Info($"Old corrupt backup cleanup failed: {ex.Message}"); }
+            }
+
+            Log.Info($"Corrupt configuration backed up to {backup}");
+            var fresh = CreateDefaultConfig();
+            needsSave = true;
+            return fresh;
+        }
+        catch (Exception ex)
+        {
+            // 备份都写不进去（磁盘满/无权限）时，绝不能拿默认配置去覆盖原文件。
+            Log.Error(ex, "Backing up corrupt configuration failed; original left untouched");
+            return CreateUnreadableDefault();
+        }
     }
 
     /// <summary>Brings a configuration written by an older version up to date; true if it changed.</summary>
@@ -313,11 +496,6 @@ internal sealed class DockConfig
         return changed;
     }
 
-    /// <summary>
-    /// 旧版把图标样式/自定义图标写在固定项上；启动台改的是 AppOverrides，两套字段并存时
-    /// "跟随默认"回落到固定项旧值、在 Dock 改完清掉 override 又会丢其它应用设置，导致两边图标不一致。
-    /// 统一迁到 AppOverrides（已有显式 override 优先），然后清掉固定项上的旧字段。
-    /// </summary>
     bool MigrateLegacyIconOverrides()
     {
         bool changed = false;
@@ -341,15 +519,11 @@ internal sealed class DockConfig
         return changed;
     }
 
-    /// <summary>
-    /// 同一个应用可能因为历史别名（exe 与 shell:AppsFolder 条目、MSI .lnk）各存了一条 AppOverride；
-    /// 统一合并后只保留最后写入的那条（列表里更靠后 = 更晚追加/修改），保证“最后修改生效”。
-    /// </summary>
     bool DedupeAppOverrides()
     {
         if (AppOverrides.Count < 2) return false;
-        // 每次 LoadOrCreate 都会跑一遍迁移：先一次性解析身份，再用 SameCore 两两比较。
-        // 以前逐对调用 AppTargets.Same，36 条覆盖要重复读几百次快捷方式，光加载配置就 130ms。
+        // 每次 LoadOrCreate 都会跑一遍迁移：先一次性解析身份，再用 SameCore 两两比较，
+        // 避免逐对调用 AppTargets.Same 反复解析快捷方式。
         var ids = new List<AppIdentity>(AppOverrides.Count);
         foreach (var item in AppOverrides) ids.Add(AppIdentity.FromTarget(item.Target));
         var kept = new List<int>();
@@ -377,18 +551,118 @@ internal sealed class DockConfig
 
     public bool Save()
     {
+        if (IsDegradedUnsaved)
+        {
+            Log.Info("Configuration save refused: original file was not readable and remains untouched");
+            return false;
+        }
+        Mutex? gate = AcquireConfigLockQuietly(TimeSpan.FromSeconds(5));
+        if (gate is null) return false;
+        try { return SaveCore(this); }
+        finally { ReleaseConfigLock(gate); }
+    }
+
+    /// <summary>唯一临时文件 + 落盘刷新 + 原子替换；只在持有配置锁或单线程初始化时调用。</summary>
+    static bool SaveCore(DockConfig config)
+    {
+        string tmp = "";
+        bool moved = false;
         try
         {
             Directory.CreateDirectory(Folder);
-            var tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOptions));
-            File.Move(tmp, FilePath, overwrite: true);
-            return true;
+            tmp = Path.Combine(Folder, $"config.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp");
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(config, JsonOptions);
+            using (var stream = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tmp, FilePath, overwrite: true);
+                    moved = true;
+                    return true;
+                }
+                catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 3)
+                {
+                    Thread.Sleep(20 * (attempt + 1));
+                }
+            }
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Saving the configuration");
             return false;
         }
+        finally
+        {
+            if (!moved && tmp.Length > 0)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); }
+                catch (Exception ex) { Log.Info($"Temporary config cleanup failed: {ex.Message}"); }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 锁名带规范化数据目录的 SHA-256 前缀：不同 MACDOCK_HOME 互不阻塞；
+    /// 同一数据目录的 Dock、--launchpad、--add-to-dock、--set-autostart 共享同一把锁。
+    /// 不能用 string.GetHashCode()（.NET 每进程随机种子，跨进程不一致）。
+    /// </summary>
+    static string ConfigMutexName()
+    {
+        string normalized = Path.GetFullPath(Folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToUpperInvariant();
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
+        return @"Local\MacDock.ConfigLock." + Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
+    }
+
+    static Mutex? AcquireConfigLockQuietly(TimeSpan timeout)
+    {
+        Mutex? mutex = null;
+        try
+        {
+            mutex = new Mutex(false, ConfigMutexName());
+            bool owned;
+            try { owned = mutex.WaitOne(timeout); }
+            catch (AbandonedMutexException) { owned = true; }
+            if (!owned)
+            {
+                mutex.Dispose();
+                return null;
+            }
+            CleanupStaleTempFiles();
+            return mutex;
+        }
+        catch (Exception ex)
+        {
+            mutex?.Dispose();
+            Log.Error(ex, "Acquiring the configuration lock");
+            return null;
+        }
+    }
+
+    static void ReleaseConfigLock(Mutex? mutex)
+    {
+        if (mutex is null) return;
+        try { mutex.ReleaseMutex(); }
+        catch (Exception ex) { Log.Error(ex, "Releasing the configuration lock"); }
+        finally { mutex.Dispose(); }
+    }
+
+    static void CleanupStaleTempFiles()
+    {
+        try
+        {
+            var cutoff = DateTime.UtcNow.AddDays(-1);
+            foreach (string file in Directory.GetFiles(Folder, "config.*.tmp"))
+            {
+                try { if (File.GetLastWriteTimeUtc(file) < cutoff) File.Delete(file); }
+                catch { /* best effort */ }
+            }
+        }
+        catch { /* folder may not exist yet */ }
     }
 }

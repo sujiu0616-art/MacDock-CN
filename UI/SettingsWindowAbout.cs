@@ -1,22 +1,25 @@
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
-using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using MacDock.Core;
 
 namespace MacDock.UI;
 
-/// <summary>设置页「关于」分区：版本信息 / 软件更新 / 自动检查更新 / GitHub 仓库。</summary>
+/// <summary>设置页「关于」分区：版本信息 / 软件更新 / 自动检查更新 / GitHub 仓库 / 退出。</summary>
 internal sealed partial class SettingsWindow
 {
     TextBlock _updateStatus = null!;
     TextBlock _updateNotes = null!;
-    SquircleSurface _updateButton = null!;
+    SquircleButton _updateButton = null!;
     TextBlock _updateLabel = null!;
     CancellationTokenSource? _updateCts;
     UpdateInfo? _availableUpdate;
     bool _busyUpdate;
+    bool _downloading;
 
     UIElement AboutSection() => Section(Loc.T("About"),
         BuildVersionRow(),
@@ -24,7 +27,8 @@ internal sealed partial class SettingsWindow
         BuildToggleRow(Loc.T("Check for updates automatically"),
             Loc.T("Check in the background when the app opens, and only notify when a new version is available"),
             _settings.AutoCheckUpdates, v => _settings.AutoCheckUpdates = v),
-        BuildRepoRow());
+        BuildRepoRow(),
+        ActionRow(Loc.T("Quit {0}", AppInfo.Name), _quit));
 
     static ImageSource? LoadAppIcon()
     {
@@ -63,9 +67,9 @@ internal sealed partial class SettingsWindow
         Typo.Crisp(name);
         var version = new TextBlock
         {
-            Text = Loc.T("Version {0}", AppInfo.Version) + " · .NET 10 · WPF",
+            Text = Loc.T("Version {0}", AppInfo.Version),
             FontFamily = _font,
-            FontSize = 11.5,
+            FontSize = 12,
             Foreground = _subtle,
             Margin = new Thickness(0, 2, 0, 0),
         };
@@ -83,27 +87,38 @@ internal sealed partial class SettingsWindow
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var copy = new SquircleSurface
+        var copy = new SquircleButton(_theme)
         {
-            Width = 30,
-            Height = 30,
+            Width = 32,
+            Height = 32,
             Radius = 8,
             Background = Brushes.Transparent,
-            Cursor = Cursors.Hand,
+            NormalBackground = Brushes.Transparent,
+            HoverBackground = _theme.CloseHover,
+            PressedBackground = _theme.RowPressed,
             VerticalAlignment = VerticalAlignment.Center,
             ToolTip = Loc.T("Copy version information"),
             Child = copyGlyph,
         };
-        copy.MouseEnter += (_, _) => copy.Background = _theme.CloseHover;
-        copy.MouseLeave += (_, _) => copy.Background = Brushes.Transparent;
-        copy.MouseLeftButtonUp += (_, e) =>
+        AutomationProperties.SetName(copy, Loc.T("Copy version information"));
+        copy.Click += (_, _) =>
         {
-            e.Handled = true;
-            try { Clipboard.SetText($"{AppInfo.Name} {AppInfo.Version} · .NET 10 · WPF"); }
+            try
+            {
+                Clipboard.SetText($"{AppInfo.Name} {AppInfo.Version} · .NET 10 · WPF");
+                copyGlyph.Text = "\uE73E";
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+                timer.Tick += (_, _) =>
+                {
+                    timer.Stop();
+                    copyGlyph.Text = "\uE8C8";
+                };
+                timer.Start();
+            }
             catch (Exception ex) { Log.Error(ex, "Copying version information"); }
         };
 
-        var grid = new Grid { Margin = new Thickness(0, 6, 0, 6) };
+        var grid = new Grid { MinHeight = 64, Margin = new Thickness(16, 0, 16, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.Children.Add(left);
@@ -115,18 +130,19 @@ internal sealed partial class SettingsWindow
     UIElement BuildUpdateRow()
     {
         var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var title = new TextBlock { Text = Loc.T("Software Update"), FontFamily = _font, FontSize = 13.5, Foreground = _text };
+        var title = new TextBlock { Text = Loc.T("Software Update"), FontFamily = _font, FontSize = 14, Foreground = _text };
         Typo.Crisp(title);
         _updateStatus = new TextBlock
         {
             Text = Loc.T("Check for and install new versions"),
             FontFamily = _font,
-            FontSize = 11.5,
+            FontSize = 12,
             Foreground = _subtle,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 2, 0, 0),
         };
         Typo.Crisp(_updateStatus);
+        AutomationProperties.SetLiveSetting(_updateStatus, AutomationLiveSetting.Polite);
         left.Children.Add(title);
         left.Children.Add(_updateStatus);
 
@@ -134,33 +150,34 @@ internal sealed partial class SettingsWindow
         {
             Text = Loc.T("Check for updates"),
             FontFamily = _font,
-            FontSize = 12.5,
+            FontSize = 14,
             FontWeight = FontWeights.SemiBold,
-            Foreground = Brushes.White,
+            // 深色主题的强调色偏亮，白字只有 3.44:1；用主题给的 AccentText（深字 6.15:1）。
+            Foreground = _theme.AccentText,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
         };
         Typo.Crisp(_updateLabel);
-        _updateButton = new SquircleSurface
+        _updateButton = new SquircleButton(_theme)
         {
             Background = _theme.Accent,
-            Radius = 9,
-            Padding = new Thickness(13, 7, 13, 7),
-            MinWidth = 76,
+            NormalBackground = _theme.Accent,
+            HoverBackground = _theme.AccentHover,
+            PressedBackground = _theme.AccentPressed,
+            FocusRingBrush = _theme.FocusRing,
+            Radius = 8,
+            Width = 104,
+            Height = 32,
+            Padding = new Thickness(10, 0, 10, 0),
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(16, 0, 0, 0),
-            Cursor = Cursors.Hand,
             Child = _updateLabel,
         };
-        _updateButton.MouseEnter += (_, _) => { if (_updateButton.IsEnabled) _updateButton.Opacity = 0.86; };
-        _updateButton.MouseLeave += (_, _) => _updateButton.Opacity = _updateButton.IsEnabled ? 1 : 0.5;
-        _updateButton.MouseLeftButtonUp += async (_, e) =>
-        {
-            e.Handled = true;
-            await OnUpdateButtonAsync();
-        };
+        AutomationProperties.SetName(_updateButton, _updateLabel.Text);
+        _updateButton.Click += async (_, _) => await OnUpdateButtonAsync();
 
-        var grid = new Grid { Margin = new Thickness(0, 6, 0, 2) };
+        var grid = new Grid { MinHeight = 64, Margin = new Thickness(16, 0, 16, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.Children.Add(left);
@@ -170,11 +187,11 @@ internal sealed partial class SettingsWindow
         _updateNotes = new TextBlock
         {
             FontFamily = _font,
-            FontSize = 11.5,
+            FontSize = 12,
             Foreground = _subtle,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = 16,
-            Margin = new Thickness(0, 2, 0, 6),
+            LineHeight = 17,
+            Margin = new Thickness(16, 0, 16, 10),
             Visibility = Visibility.Collapsed,
         };
         Typo.Crisp(_updateNotes);
@@ -198,21 +215,22 @@ internal sealed partial class SettingsWindow
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var button = new SquircleSurface
+        var button = new SquircleButton(_theme)
         {
-            Width = 30,
-            Height = 30,
+            Width = 32,
+            Height = 32,
             Radius = 8,
             Background = Brushes.Transparent,
-            Cursor = Cursors.Hand,
+            NormalBackground = Brushes.Transparent,
+            HoverBackground = _theme.CloseHover,
+            PressedBackground = _theme.RowPressed,
             ToolTip = AppInfo.RepositoryUrl,
             Child = glyph,
         };
-        button.MouseEnter += (_, _) => button.Background = _theme.CloseHover;
-        button.MouseLeave += (_, _) => button.Background = Brushes.Transparent;
-        button.MouseLeftButtonUp += (_, e) =>
+        AutomationProperties.SetName(button, Loc.T("GitHub Repository"));
+        AutomationProperties.SetHelpText(button, Loc.T("View source code"));
+        button.Click += (_, _) =>
         {
-            e.Handled = true;
             try
             {
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppInfo.RepositoryUrl) { UseShellExecute = true })?.Dispose();
@@ -226,8 +244,8 @@ internal sealed partial class SettingsWindow
     {
         _updateButton.IsEnabled = enabled;
         _updateButton.Opacity = enabled ? 1 : 0.5;
-        _updateButton.Cursor = enabled ? Cursors.Hand : Cursors.Arrow;
         _updateLabel.Text = text;
+        AutomationProperties.SetName(_updateButton, text);
     }
 
     void ApplyUpdateResult(UpdateCheckResult result)
@@ -273,7 +291,7 @@ internal sealed partial class SettingsWindow
         {
             _updateNotes.Visibility = Visibility.Collapsed;
             _updateStatus.Text = Loc.T("Checking for updates…");
-            SetUpdateButton(false, Loc.T("Checking for updates…"));
+            SetUpdateButton(false, Loc.T("Checking…"));
             var result = await UpdateChecker.CheckAsync(force: true, token);
             if (!IsLoaded) return;
             ApplyUpdateResult(result);
@@ -301,29 +319,34 @@ internal sealed partial class SettingsWindow
     async Task DownloadAndInstallAsync(UpdateInfo info)
     {
         _busyUpdate = true;
+        _downloading = true;
         _updateCts?.Cancel();
         _updateCts = new CancellationTokenSource();
         var token = _updateCts.Token;
         try
         {
             _updateStatus.Text = Loc.T("Downloading update… {0}%", 0);
-            SetUpdateButton(false, Loc.T("Downloading update… {0}%", 0));
+            SetUpdateButton(false, Loc.T("Downloading…"));
             var progress = new Progress<double>(value =>
             {
                 if (!IsLoaded) return;
                 int pct = value >= 0 ? (int)Math.Round(value * 100) : 0;
-                string text = Loc.T("Downloading update… {0}%", pct);
-                _updateStatus.Text = text;
-                _updateLabel.Text = text;
+                _updateStatus.Text = Loc.T("Downloading update… {0}%", pct);
             });
             string setup = await UpdateChecker.DownloadAsync(info, progress, token);
-            if (!IsLoaded) return;
-            _updateStatus.Text = Loc.T("Starting installer…");
-            SetUpdateButton(false, Loc.T("Starting installer…"));
+            if (IsLoaded)
+            {
+                _updateStatus.Text = Loc.T("Starting installer…");
+                SetUpdateButton(false, Loc.T("Installing…"));
+            }
             if (!UpdateChecker.TryStartInstaller(setup, out string error))
             {
-                _updateStatus.Text = Loc.T("Update check failed: {0}", error);
-                SetUpdateButton(true, Loc.T("Retry"));
+                Log.Error(new InvalidOperationException(error), "Starting update installer");
+                if (IsLoaded)
+                {
+                    _updateStatus.Text = Loc.T("Update check failed: {0}", error);
+                    SetUpdateButton(true, Loc.T("Retry"));
+                }
                 return;
             }
             // 安装包已启动：退出当前进程；安装器完成后经 /RELAUNCH=1 重新拉起 MacDock。
@@ -345,6 +368,7 @@ internal sealed partial class SettingsWindow
         finally
         {
             _busyUpdate = false;
+            _downloading = false;
         }
     }
 }

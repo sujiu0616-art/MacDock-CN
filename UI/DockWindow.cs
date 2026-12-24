@@ -385,7 +385,10 @@ internal sealed class DockWindow : Window
     bool _gameCandidate;        // 去抖期间的候选状态：稳定 1 秒才写进 _gameInFront
     bool _gameStateKnown;       // 启动时第一次判定直接生效，不走去抖
     string? _gameExeName;   // 前台游戏的文件名（通知里写"检测到游戏窗口：yysls.exe"用）
-    bool _announcedGameMode;    // 上次用通知说过的勿扰状态（防重复弹）
+    readonly GameModeNoticeTracker _gameNoticeTracker = new(); // 只有通知真正发出成功才记账，失败按退避重试
+    int _gameNoticeFailures;
+    DispatcherTimer? _noticeRetryTimer;
+    bool _noticeRetryHandlerAttached;
     bool _dndAnnounceReady;     // 启动阶段不弹（先算一遍当前状态再说）
     (double U0, double U1, double V0, double V1) _zone;
 
@@ -758,6 +761,7 @@ internal sealed class DockWindow : Window
         _explorerPid = TaskbarState.ExplorerProcessId();
         _displayLayout = Displays.Layout();
         Place();
+        PresetStartupSlide();
 
         StartTrashWatch();
         // 只管启动台热键（F4）：全屏应用在前台时不响应；Esc 由钩子兜底关启动台
@@ -779,7 +783,7 @@ internal sealed class DockWindow : Window
         RefreshForegroundGame(); // 启动时前台可能就是一个窗口化的游戏
         // 通知身份与图标先备好（AUMID 注册 + ico→png），但启动这一刻不弹：把当前状态记成"已通知过"。
         DndNotifier.EnsureRegistered();
-        _announcedGameMode = NotifySuppressed;
+        _gameNoticeTracker.Seed(NotifySuppressed);
         _dndAnnounceReady = true;
         // 通知区域托盘图标：左键打开设置，右键菜单带打游戏勿扰开关。
         _tray = new TrayIcon(_hwnd);
@@ -795,7 +799,7 @@ internal sealed class DockWindow : Window
 
         Log.Info($"StartupTiming: windows={afterTracker}ms placedEarly=yes");
         UpdateFollowTimer();
-        if (Environment.GetCommandLineArgs().Contains(AutoStart.AutoStartArg)) LaunchOpenAtStartItems();
+        if (AutoStart.IsAutoStartLaunch) LaunchOpenAtStartItems();
 
         // 启动台铺满整屏时 Dock 让位（macOS 的启动台会盖住 Dock），关掉再露出来。
         LaunchpadWindow.OpenChanged += OnLaunchpadOpenChanged;
@@ -805,6 +809,20 @@ internal sealed class DockWindow : Window
     /// <summary>开机自启时"从下往上滑出"的时长（日常打开 Dock 没有任何动画）。</summary>
     const int StartupSlideMs = 380;
 
+    /// <summary>
+    /// 开机自启时，在窗口首次渲染前把 Dock 画布和背板预置到"屏幕外侧"的滑入起点。
+    /// 否则首帧会先在终点位置显示几十毫秒，等 OnContentRendered 才跳到屏外滑入（即"开机闪一下"）。
+    /// </summary>
+    void PresetStartupSlide()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        if (!AutoStart.IsAutoStartLaunch) return;
+        double from = _m.EdgeGap + _m.PlateThickness;
+        double offset = EdgeTop ? -from : from;
+        _canvas.RenderTransform = new TranslateTransform(0, offset);
+        _backdrop.PresetSlideIn(EdgeTop ? from : -from);
+    }
+
     void SlideInAtStartup()
     {
         try
@@ -812,7 +830,7 @@ internal sealed class DockWindow : Window
             // 起始位置：整块 Dock 停在屏幕外侧，然后滑进来（底部 Dock 从下方滑入）。
             double from = _m.EdgeGap + _m.PlateThickness;
             double offset = EdgeTop ? -from : from;
-            var slide = new TranslateTransform(0, offset);
+            var slide = _canvas.RenderTransform as TranslateTransform ?? new TranslateTransform(0, offset);
             _canvas.RenderTransform = slide;
             var motion = new System.Windows.Media.Animation.DoubleAnimation(offset, 0, TimeSpan.FromMilliseconds(StartupSlideMs))
             {
@@ -837,7 +855,7 @@ internal sealed class DockWindow : Window
     protected override void OnContentRendered(EventArgs e)
     {
         base.OnContentRendered(e);
-        if (Environment.GetCommandLineArgs().Contains(AutoStart.AutoStartArg)) SlideInAtStartup();
+        if (AutoStart.IsAutoStartLaunch) SlideInAtStartup();
         Place();
 
         // hideTarget 取决于"屏幕上有没有窗口"，这个条件的变化不一定伴随我们自己的渲染。
@@ -876,9 +894,10 @@ internal sealed class DockWindow : Window
             }
             if (result.Status != UpdateStatus.Available || result.Update is not { } info) return;
             Log.Info($"Update: {info.Version} available (current {AppInfo.Version})");
-            if (!NotifySuppressed)
-                DndNotifier.Show(Loc.T("Update available"),
-                    Loc.T("{0} {1} is available — open Settings → About to install.", AppInfo.Name, info.Version));
+            if (!NotifySuppressed
+                && !DndNotifier.Show(Loc.T("Update available"),
+                    Loc.T("{0} {1} is available — open Settings → About to install.", AppInfo.Name, info.Version)))
+                Log.Info($"Update: toast reminder not shown ({DndNotifier.LastError})");
         }
         catch (Exception ex)
         {
@@ -921,6 +940,7 @@ internal sealed class DockWindow : Window
         _gameDebounce.Stop();
         _hideWatchdog?.Stop();
         _hideWatchdog = null;
+        _noticeRetryTimer?.Stop();
         _updateCheckTimer?.Stop();
         _updateCheckTimer = null;
         if (_animating)
@@ -1204,9 +1224,9 @@ internal sealed class DockWindow : Window
         try
         {
             var config = DockConfig.LoadOrCreate();
-            // 换成刚读到的那份：否则 items 来自新配置、_config 还指着旧的，
-            // 菜单里的勾选状态和实际保存的配置会对不上（2026-11-29 审计）。
-            _config = config;
+            // 原位同步到同一个 _config 和 Settings 实例上：设置窗口一直持有 _config.Settings，
+            // 若在这里换掉 _config 引用，设置窗口后续改动会写进已经脱钩的旧对象。
+            _config.CopyFrom(config);
             _pinned.Clear();
             _running.Clear();
             foreach (var itemConfig in config.Items)
@@ -1558,7 +1578,7 @@ internal sealed class DockWindow : Window
     {
         if (_config.Settings.GameMode == on) return;
         _config.Settings.GameMode = on;
-        _config.Save();
+        SaveConfigDelta(c => { c.Settings.GameMode = on; return true; }, "game mode");
         Log.Info($"DND: game mode {(on ? "on" : "off")}");
         if (on) StopAttentionBounces("game mode on");
         AnnounceGameMode(manual: true);
@@ -1570,12 +1590,49 @@ internal sealed class DockWindow : Window
     /// </summary>
     void AnnounceGameMode(bool manual)
     {
-        bool on = NotifySuppressed;
-        if (!manual && on == _announcedGameMode) return;   // 手动切换是经过状态判断才走到这里的
-        _announcedGameMode = on;
-        if (!_dndAnnounceReady) return;   // 启动阶段只记账，不弹
-        DndNotifier.Show(Loc.T("Game Mode"),
-            on ? Loc.T("On · {0}", GameModeReason()) : Loc.T("Off · notification bouncing is back"));
+        if (!_dndAnnounceReady) { _gameNoticeTracker.Seed(NotifySuppressed); return; }
+        if (!_gameNoticeTracker.ShouldNotify(manual, NotifySuppressed)) return;
+        if (manual)
+        {
+            _gameNoticeFailures = 0;
+            _noticeRetryTimer?.Stop();
+        }
+        SendGameModeNotice(NotifySuppressed);
+    }
+
+    void SendGameModeNotice(bool on)
+    {
+        string body = on ? Loc.T("On · {0}", GameModeReason()) : Loc.T("Off · notification bouncing is back");
+        if (DndNotifier.Show(Loc.T("Game Mode"), body))
+        {
+            _gameNoticeTracker.RecordSuccess(on);
+            _gameNoticeFailures = 0;
+            _noticeRetryTimer?.Stop();
+            return;
+        }
+
+        _gameNoticeFailures++;
+        var delay = GameModeNoticeTracker.NextRetryDelay(_gameNoticeFailures);
+        Log.Info(delay is null
+            ? "DND toast failed; will retry on next state change"
+            : $"DND toast failed; retry #{_gameNoticeFailures} in {delay.Value.TotalSeconds:0}s");
+        if (delay is null) return;
+
+        _noticeRetryTimer ??= new DispatcherTimer();
+        if (!_noticeRetryHandlerAttached)
+        {
+            _noticeRetryTimer.Tick += OnGameNoticeRetryTick;
+            _noticeRetryHandlerAttached = true;
+        }
+        _noticeRetryTimer.Stop();
+        _noticeRetryTimer.Interval = delay.Value;
+        _noticeRetryTimer.Start();
+    }
+
+    void OnGameNoticeRetryTick(object? sender, EventArgs e)
+    {
+        _noticeRetryTimer?.Stop();
+        AnnounceGameMode(manual: false);
     }
 
     /// <summary>创建/刷新通知区域托盘图标（静态 MacDock 图标，不再按勿扰状态换颜色）。</summary>
@@ -2427,11 +2484,27 @@ internal sealed class DockWindow : Window
     /// <summary>Writes the pinned items, in their current order, to config.json.</summary>
     void CommitPinnedOrder()
     {
-        _config.Items.Clear();
-        _config.Items.AddRange(_pinned.Where(p => !p.IsGhost).Select(p => p.Config));
-        _config.Folders.Clear();
-        _config.Folders.AddRange(_folders.Where(p => !p.IsGhost).Select(p => p.Config));
-        _config.Save();
+        var items = _pinned.Where(p => !p.IsGhost).Select(p => p.Config).ToList();
+        var folders = _folders.Where(p => !p.IsGhost).Select(p => p.Config).ToList();
+        // 只替换 Items/Folders 切片：保留锁内磁盘上最新的 Settings、AppOverrides 和 LaunchpadItems。
+        SaveConfigDelta(c =>
+        {
+            c.Items = new List<DockItemConfig>(items);
+            c.Folders = new List<DockItemConfig>(folders);
+            return true;
+        }, "pinned order");
+        _config.Items = items;
+        _config.Folders = folders;
+    }
+
+    /// <summary>
+    /// 把单一设置或列表切片的改动经跨进程锁写回磁盘最新配置（不把内存里可能已过期的其他切片盖回去）。
+    /// </summary>
+    bool SaveConfigDelta(Func<DockConfig, bool> mutate, string context)
+    {
+        bool ok = DockConfig.TryUpdate(mutate, TimeSpan.FromSeconds(3));
+        if (!ok) Log.Error(new InvalidOperationException("config write did not complete"), $"Saving {context}");
+        return ok;
     }
 
     /// <summary>The little cloud that replaces an icon dragged off the dock.</summary>
@@ -2849,7 +2922,8 @@ internal sealed class DockWindow : Window
                     {
                         if (manual) _config.Settings.GameApps.RemoveAll(g => string.Equals(g, gameExe, StringComparison.OrdinalIgnoreCase));
                         else _config.Settings.GameApps.Add(gameExe);
-                        _config.Save();
+                        var gameApps = new List<string>(_config.Settings.GameApps);
+                        SaveConfigDelta(c => { c.Settings.GameApps = new List<string>(gameApps); return true; }, "game apps");
                         GameLibrary.Invalidate();
                         Log.Info($"DND: manual game list {(manual ? "removed" : "added")} {gameExe}");
                         RefreshForegroundGame(immediate: true);   // 用户刚点了"当作游戏"：立刻生效
@@ -3096,7 +3170,7 @@ internal sealed class DockWindow : Window
     void SetStartWithWindows(bool on)
     {
         _config.Settings.StartWithWindows = on;
-        _config.Save();
+        SaveConfigDelta(c => { c.Settings.StartWithWindows = on; return true; }, "start with windows");
         AutoStart.Set(on);
     }
 
@@ -3620,12 +3694,15 @@ internal sealed class DockWindow : Window
         PlaceDockAboveIsland();
     }
 
-    /// <summary>Puts the settings into effect and saves them (called by the settings window after every change).</summary>
-    void ApplySettings()
+    /// <summary>Puts the settings into effect and saves them (called by the settings window after every change). Returns false when the config could not be written.</summary>
+    bool ApplySettings()
     {
         var settings = _config.Settings;
         settings.Clamp();
-        _config.Save();
+        var snapshot = new DockSettings();
+        snapshot.CopyFrom(settings);
+        // 只把 Settings 切片写回锁内最新配置：外部刚通过 --add-to-dock 加的固定项不会被这里的旧 _config 覆盖。
+        bool saved = SaveConfigDelta(c => { c.Settings.CopyFrom(snapshot); return true; }, "settings");
         Theme.SetMode(settings.Theme);
         Loc.Init(settings.Language);
         _m = BuildMetrics();
@@ -3642,8 +3719,8 @@ internal sealed class DockWindow : Window
         SetHideRequested(settings.AutoHide || (DesktopOnly && MaximizedOnDockDisplay()), "settings");
         // 设置里刚改的两项（勿扰本身、自动勿扰）要立刻按新状态收掉正在呼吸的通知。
         if (NotifySuppressed) StopAttentionBounces("settings");
-        // 勾选/取消勿扰算手动操作：状态真变了就弹一条；拖滑块的其它设置不会走到这里。
-        if (NotifySuppressed != _announcedGameMode) AnnounceGameMode(manual: true);
+        // 勾选/取消勿扰状态真变了就弹一条；若上次发送失败也会在这里重试，拖滑块不动勿扰则不触发。
+        if (!_gameNoticeTracker.IsInSync(NotifySuppressed)) AnnounceGameMode(manual: false);
         Place();
         UpdateFrame();
         EnsureAnimating();
@@ -3652,6 +3729,7 @@ internal sealed class DockWindow : Window
         // Edge / AutoHide 可能刚改过：重算覆盖并让 SyncMusicIsland 按新的耦合方式应用。
         _islandCoverage.Reset();
         UpdateIslandCoverage(forceSync: true);
+        return saved;
     }
 
     /// <summary>
@@ -3683,14 +3761,31 @@ internal sealed class DockWindow : Window
         if (_folders.Remove(item))
         {
             _config.Folders.Remove(item.Config);
-            _config.Save();
+            string folderTarget = item.Target;
+            string folderName = item.Name;
+            SaveConfigDelta(c =>
+            {
+                c.Folders.RemoveAll(f => !string.IsNullOrEmpty(folderTarget)
+                    ? string.Equals(f.Target, folderTarget, StringComparison.OrdinalIgnoreCase)
+                    : string.Equals(f.Name, folderName, StringComparison.Ordinal));
+                return true;
+            }, "unpin folder");
             RebuildEntries();
             return;
         }
         if (!_pinned.Remove(item)) return;
         bool web = WebApps.UrlOf(item.Config) is not null;
         _config.Items.Remove(item.Config);
-        _config.Save();
+        string target = item.Target;
+        string? url = item.Config.Url;
+        string name = item.Name;
+        SaveConfigDelta(c =>
+        {
+            c.Items.RemoveAll(i => !string.IsNullOrEmpty(target)
+                ? string.Equals(i.Target, target, StringComparison.OrdinalIgnoreCase) && string.Equals(i.Url, url, StringComparison.OrdinalIgnoreCase)
+                : string.Equals(i.Name, name, StringComparison.Ordinal));
+            return true;
+        }, "unpin item");
         // 网页应用从程序坞移除只去掉 Dock 固定项，启动台里的条目保留，等用户从启动台右键彻底删除。
         if (web) Log.Info($"Dock: web app unpinned from Dock ({item.Name})");
         SyncWindows();
@@ -4739,6 +4834,8 @@ internal sealed class DockWindow : Window
         foreach (var view in _views.Values) view.Refresh();
         _backdrop.ApplyTheme();
         _musicIsland?.ApplyTheme();
+        if (_settingsWindow is { IsVisible: true } settingsWindow && Theme.Mode == "system")
+            settingsWindow.OnSystemThemeChanged();
     }
 
     /// <summary>图标解码尺寸变了：后台按新尺寸重载当前图标，完成后 UI 线程换掉 Image.Source。</summary>

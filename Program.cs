@@ -59,14 +59,14 @@ internal sealed class App : Application
         };
 
         // Started at sign-in, possibly before Explorer has its taskbar: the notification icon and the Dock's app bar need it.
-        if (Environment.GetCommandLineArgs().Contains(AutoStart.AutoStartArg)) WaitForExplorer();
+        if (AutoStart.IsAutoStartLaunch) WaitForExplorer();
 
         Theme.Refresh();
         var config = DockConfig.LoadOrCreate();
         Theme.SetMode(config.Settings.Theme);
         Loc.Init(config.Settings.Language);
-        // 自启的真相在设置里：开着就补 Run 键/登录任务，关着就把残留清掉（安装包会无条件写入）。
-        AutoStart.Reconcile(config.Settings.StartWithWindows);
+        // 自启的真相在设置里：开着就补 Run 键/登录任务，关着就把残留清掉。后台对账，不阻塞首帧窗口。
+        AutoStart.ReconcileAsync(config.Settings.StartWithWindows);
 
         // 玻璃是压在图标下面的一扇分层窗口（液态副本 + 墨水层）：先显示背板，主窗口拿它当 owner 压在它上面。
         var backdrop = new BackdropWindow();

@@ -234,13 +234,19 @@ internal sealed class BackdropWindow : Window
     }
 
     /// <summary>
+    /// 开机首帧之前预置滑入起始位移：避免背板在终点位置先画出来，等 OnContentRendered 才瞬移回屏外。
+    /// </summary>
+    public void PresetSlideIn(double fromDiu) => _outer.RenderTransform = new TranslateTransform(0, fromDiu);
+
+    /// <summary>
     /// 开机时用：整块玻璃（含阴影）从屏幕底边下方滑上来（fromDiu = 起始下移距离）。
     /// 只动 RenderTransform，不触发布局；日常没有任何动画。
     /// </summary>
     public void SlideIn(int ms, double fromDiu)
     {
         // 挂在 _outer 上：_plate 的变换归日常的收起/展开滑动（_slide）所有，两者不能共用一个实例。
-        var slide = new TranslateTransform(0, fromDiu);
+        // 若首帧前已 PresetSlideIn，沿用同一个变换（起始值相同，不产生跳变）。
+        var slide = _outer.RenderTransform as TranslateTransform ?? new TranslateTransform(0, fromDiu);
         _outer.RenderTransform = slide;
         var motion = new System.Windows.Media.Animation.DoubleAnimation(fromDiu, 0, TimeSpan.FromMilliseconds(ms))
         {

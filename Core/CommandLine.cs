@@ -47,6 +47,8 @@ internal static class CommandLine
                 return AddToDock(args.Skip(1));
             case "--add-to-launchpad":
                 return AddToLaunchpad(args.Skip(1));
+            case "--add-web-app":
+                return AddWebAppCommand(args.Skip(1).ToList());
             case "--set-autostart":
                 return SetAutostart(args.ElementAtOrDefault(1));
             case "--selftest":
@@ -124,6 +126,11 @@ internal static class CommandLine
         if (targets.Count == 0) return 2;
 
         int added = PinnedEntries.Pin(targets);
+        if (added < 0)
+        {
+            Print("failed to save the dock configuration");
+            return 3;
+        }
         if (added == 0) return 0;   // 已经在里面：不算失败，只是没事可做
 
         Print($"added {added} item(s) to the dock");
@@ -141,6 +148,147 @@ internal static class CommandLine
         if (added < 0) return 3;     // 配置保存失败：磁盘上的旧配置不动
         if (added > 0) Print($"added {added} item(s) to the launchpad");
         else if (existing > 0) Print("already in the launchpad");
+        return 0;
+    }
+
+    /// <summary>解析 --add-web-app 的参数（纯函数，可单测）。</summary>
+    internal static bool TryParseAddWebAppArgs(IReadOnlyList<string> args, out string url, out string name, out string icon, out string browser, out string error)
+    {
+        url = name = icon = browser = "";
+        error = "";
+        for (int i = 0; i < args.Count; i++)
+        {
+            string a = args[i];
+            if (a is "--name" or "--icon" or "--browser")
+            {
+                if (i + 1 >= args.Count) { error = $"missing value for {a}"; return false; }
+                string v = args[++i];
+                if (a == "--name") name = v;
+                else if (a == "--icon") icon = v;
+                else browser = v;
+            }
+            else if (a.StartsWith("--", StringComparison.Ordinal))
+            {
+                error = "unknown option: " + a;
+                return false;
+            }
+            else if (url.Length == 0)
+            {
+                url = a;
+            }
+            else
+            {
+                error = "unexpected extra argument: " + a;
+                return false;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(url)) { error = "missing url"; return false; }
+        return true;
+    }
+
+    /// <summary>
+    /// 命令行添加网页应用到程序坞（供 tools/add-webapp.ps1 包装调用）：
+    /// 走 <see cref="DockConfig.TryUpdate"/> 跨进程锁内原子写并广播热重载，不再由脚本直接改写 config.json。
+    /// 默认（--browser auto）写现代 Url 字段；显式指定浏览器时写旧版 Target=浏览器 + Arguments="--app=URL" 格式以保留选浏览器行为。
+    /// </summary>
+    static int AddWebAppCommand(IReadOnlyList<string> args)
+    {
+        if (!TryParseAddWebAppArgs(args, out string rawUrl, out string name, out string icon, out string browser, out string error))
+        {
+            Print("add-web-app: " + error);
+            return 2;
+        }
+        if (!WebApps.TryNormalizeUrl(rawUrl, out string normalized))
+        {
+            Print("add-web-app: invalid url: " + rawUrl);
+            return 2;
+        }
+        string display = !string.IsNullOrWhiteSpace(name)
+            ? name.Trim()
+            : (Uri.TryCreate(normalized, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri.Host : normalized);
+
+        string? iconPath = null;
+        if (!string.IsNullOrWhiteSpace(icon))
+        {
+            string expanded;
+            try { expanded = Path.GetFullPath(Environment.ExpandEnvironmentVariables(icon.Trim().Trim('"'))); }
+            catch
+            {
+                Print("add-web-app: invalid icon path: " + icon);
+                return 2;
+            }
+            if (!File.Exists(expanded))
+            {
+                Print("add-web-app: icon file not found: " + expanded);
+                return 2;
+            }
+            iconPath = expanded;
+        }
+
+        string browserPref = (browser ?? "").Trim();
+        bool explicitBrowser = browserPref.Length > 0 && !browserPref.Equals("auto", StringComparison.OrdinalIgnoreCase);
+        string? browserExe = null;
+        if (explicitBrowser)
+        {
+            browserExe = WebApps.FindBrowserByName(browserPref);
+            if (browserExe is null)
+            {
+                Print("add-web-app: browser not found: " + browserPref);
+                return 2;
+            }
+        }
+
+        bool already = false;
+        bool added = false;
+        bool ok = DockConfig.TryUpdate(config =>
+        {
+            if (config.Items.Any(i => WebApps.SameUrl(WebApps.UrlOf(i), normalized)))
+            {
+                already = true;
+                return false;
+            }
+            if (explicitBrowser && browserExe is not null)
+            {
+                config.Items.Add(new DockItemConfig
+                {
+                    Name = display,
+                    Target = browserExe,
+                    Arguments = $"--app=\"{normalized}\"",
+                    IconPath = iconPath,
+                    IconStyle = iconPath is null ? null : "raw",
+                });
+            }
+            else
+            {
+                config.Items.Add(new DockItemConfig
+                {
+                    Name = display,
+                    Target = normalized,
+                    Url = normalized,
+                    IconPath = iconPath,
+                    IconStyle = iconPath is null ? null : "raw",
+                });
+            }
+            added = true;
+            return true;
+        }, TimeSpan.FromSeconds(5));
+
+        if (!ok)
+        {
+            Print("add-web-app: failed to save the dock configuration");
+            return 3;
+        }
+        if (already)
+        {
+            Print("add-web-app: already pinned: " + normalized);
+            return 0;
+        }
+        if (added)
+        {
+            Log.Info($"Web app added via CLI: {display} -> {normalized}");
+            RequestReload();
+            Print($"added web app: {display} -> {normalized}");
+        }
         return 0;
     }
 
@@ -174,16 +322,15 @@ internal static class CommandLine
 
     static int SetAutostart(string? value)
     {
-        var config = DockConfig.LoadOrCreate();
         if (value is "keep")
         {
             // 静默更新：保留用户当前的「开机时自动启动」设置，只把自启路径对账到刚安装的新 exe。
-            AutoStart.Set(config.Settings.StartWithWindows);
+            AutoStart.Set(DockConfig.LoadOrCreate().Settings.StartWithWindows);
             return 0;
         }
         bool on = value is "on" or "1" or "true";
-        config.Settings.StartWithWindows = on;
-        config.Save();
+        if (!DockConfig.TryUpdate(config => { config.Settings.StartWithWindows = on; return true; }))
+            return 3;
         AutoStart.Set(on);
         return 0;
     }

@@ -192,6 +192,8 @@ internal static class UpdateChecker
         string safeVersion = string.Concat(info.Version.Select(c => char.IsLetterOrDigit(c) || c is '.' or '-' ? c : '_'));
         string path = Path.Combine(AppPaths.Home, "updates", $"MacDock-Setup-{safeVersion}.exe");
         string part = path + ".part";
+        // 只保留当前要下载/启动的那一份安装包，清掉以前版本留下的约 50MB/份的缓存（运行中或被占用的跳过）。
+        PruneOldUpdateFiles(Path.GetDirectoryName(path) ?? Path.Combine(AppPaths.Home, "updates"), path, TimeSpan.FromHours(1));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromMinutes(15));
         token = deadline.Token;
@@ -228,6 +230,49 @@ internal static class UpdateChecker
             try { if (File.Exists(part)) File.Delete(part); } catch (Exception) { /* ignore */ }
             throw;
         }
+    }
+
+    /// <summary>
+    /// 清理 updates 目录里旧的更新安装包和超过 <paramref name="partMinAge"/> 的残留 .part 文件。
+    /// 只碰该专用目录下以 MacDock-Setup- 开头的文件；<paramref name="keepPath"/> 当前目标保留。
+    /// </summary>
+    internal static int PruneOldUpdateFiles(string folder, string keepPath, TimeSpan partMinAge)
+    {
+        int removed = 0;
+        try
+        {
+            if (!Directory.Exists(folder)) return 0;
+            string rootFull = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string keepFull = Path.GetFullPath(keepPath);
+            foreach (string file in Directory.GetFiles(folder))
+            {
+                string full;
+                try { full = Path.GetFullPath(file); } catch { continue; }
+                if (!full.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(full, keepFull, StringComparison.OrdinalIgnoreCase)) continue;
+                string name = Path.GetFileName(full);
+                if (!name.StartsWith("MacDock-Setup-", StringComparison.OrdinalIgnoreCase)) continue;
+                bool oldExe = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+                bool stalePart = name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)
+                                 && DateTime.UtcNow - File.GetLastWriteTimeUtc(full) > partMinAge;
+                if (!oldExe && !stalePart) continue;
+                try
+                {
+                    File.Delete(full);
+                    removed++;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // 被占用（例如安装器正在运行）或没权限：跳过，下次下载再试
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Info($"Update: pruning old update files failed ({ex.Message})");
+        }
+        if (removed > 0) Log.Info($"Update: pruned {removed} old update file(s)");
+        return removed;
     }
 
     /// <summary>启动已下载的 Inno 安装包（静默、关闭旧进程、安装完成后经 /RELAUNCH=1 拉起）。调用方随后退出当前进程。</summary>

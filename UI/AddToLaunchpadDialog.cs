@@ -461,9 +461,16 @@ internal sealed class AddToLaunchpadDialog : Window
                 var result = await Task.Run(() =>
                 {
                     int n = LaunchpadPins.Pin([path], out int existing);
-                    if (alsoDock && (n > 0 || existing > 0)) PinnedEntries.Pin([path]);
-                    return (Added: n, Existing: existing);
+                    bool dockFailed = false;
+                    if (alsoDock && (n > 0 || existing > 0))
+                        dockFailed = PinnedEntries.Pin([path]) < 0;
+                    return (Added: n, Existing: existing, DockFailed: dockFailed);
                 });
+                if (result.DockFailed)
+                {
+                    _status.Text = "已加入启动台，但固定到程序坞时保存配置失败";
+                    return;
+                }
                 if (result.Added > 0 || (result.Added == 0 && result.Existing > 0 && alsoDock))
                 {
                     DialogResult = true;

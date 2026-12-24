@@ -80,17 +80,29 @@ internal static class WebApps
         return Path.Combine(CacheFolder, Convert.ToHexString(hash, 0, 8).ToLowerInvariant() + ".png");
     }
 
-    public static string? FindBrowser()
+    static IEnumerable<string> ChromeCandidates()
     {
-        string[] candidates =
-        {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "Chrome", "Application", "chrome.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google", "Chrome", "Application", "chrome.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Google", "Chrome", "Application", "chrome.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft", "Edge", "Application", "msedge.exe"),
-        };
-        foreach (var candidate in candidates) if (File.Exists(candidate)) return candidate;
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "Chrome", "Application", "chrome.exe");
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google", "Chrome", "Application", "chrome.exe");
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Google", "Chrome", "Application", "chrome.exe");
+    }
+
+    static IEnumerable<string> EdgeCandidates()
+    {
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe");
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft", "Edge", "Application", "msedge.exe");
+    }
+
+    public static string? FindBrowser() => ChromeCandidates().Concat(EdgeCandidates()).FirstOrDefault(File.Exists);
+
+    /// <summary>按名称（chrome / edge）或显式 exe 路径查找浏览器；找不到返回 null。</summary>
+    internal static string? FindBrowserByName(string preference)
+    {
+        string p = (preference ?? "").Trim().Trim('"');
+        if (p.Length == 0) return null;
+        if (p.Equals("chrome", StringComparison.OrdinalIgnoreCase)) return ChromeCandidates().FirstOrDefault(File.Exists);
+        if (p.Equals("edge", StringComparison.OrdinalIgnoreCase)) return EdgeCandidates().FirstOrDefault(File.Exists);
+        try { if (File.Exists(p)) return Path.GetFullPath(p); } catch { }
         return null;
     }
 

@@ -58,4 +58,24 @@ public class WebAppsTests
         Assert.True(png.Length > 50);
         Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, png[..4]);
     }
+
+    [Fact]
+    public void Add_web_app_cli_arguments_are_parsed()
+    {
+        Assert.True(CommandLine.TryParseAddWebAppArgs(
+            ["https://example.com", "--name", "Example", "--icon", @"C:\icons\a.png", "--browser", "edge"],
+            out string url, out string name, out string icon, out string browser, out string error));
+        Assert.Equal("https://example.com", url);
+        Assert.Equal("Example", name);
+        Assert.Equal(@"C:\icons\a.png", icon);
+        Assert.Equal("edge", browser);
+        Assert.Equal("", error);
+
+        Assert.False(CommandLine.TryParseAddWebAppArgs(["--name", "MissingUrl"], out _, out _, out _, out _, out string err1));
+        Assert.Contains("missing url", err1);
+        Assert.False(CommandLine.TryParseAddWebAppArgs(["https://example.com", "--name"], out _, out _, out _, out _, out string err2));
+        Assert.Contains("missing value", err2);
+        Assert.False(CommandLine.TryParseAddWebAppArgs(["https://example.com", "--bogus", "x"], out _, out _, out _, out _, out string err3));
+        Assert.Contains("unknown option", err3);
+    }
 }

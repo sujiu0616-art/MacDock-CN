@@ -22,8 +22,11 @@
 
 ## 第三方组件
 
-当前应用工程没有第三方运行时 NuGet 依赖，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。早先由上游引入的
-**ManagedShell**（托盘/菜单栏阶段）与 **Vortice.Windows**（genie 动画）都已随对应功能移除。
+当前应用工程没有第三方运行时 NuGet 依赖；自包含发布包会捆绑 .NET 10 运行时与 Windows SDK WinRT 投影
+（`Microsoft.Windows.SDK.NET.dll`、`WinRT.Runtime.dll`），分别按 Microsoft .NET Library License 与
+Microsoft Windows SDK License 分发，许可原文随程序放在 `licenses/`（见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)
+与 [licenses/README.md](licenses/README.md)）。早先由上游引入的 **ManagedShell**（托盘/菜单栏阶段）与
+**Vortice.Windows**（genie 动画）都已随对应功能移除。
 
 ## 商标与美术
 

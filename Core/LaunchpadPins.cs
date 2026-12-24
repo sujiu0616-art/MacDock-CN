@@ -3,11 +3,8 @@ namespace MacDock.Core;
 /// <summary>
 /// 手动加入启动台（Explorer 右键「添加到启动台」→ <c>--add-to-launchpad</c>）的持久化与去重。
 ///
-/// 启动台默认内容来自开始菜单 / 打包应用 / 注册表扫描；这里只把用户额外加入的条目存进
-/// <see cref="DockConfig.LaunchpadItems"/>，展示时再由 <see cref="Merge"/> 合并到扫描结果里。
-/// 合并和加入都按「目标字符串相同或 <see cref="AppIdentity"/> 相同」判重：同一个程序已经在
-/// 启动台里（开始菜单扫出来的、打包应用、或之前手动加过）就不再添加，避免出现重复格子。
-/// 写入走配置自身的原子保存；保存失败时不广播重载、不留下半截条目。
+/// 所有写盘统一走 <see cref="DockConfig.TryUpdate"/>（跨进程锁内读最新 → 改 → 原子保存），
+/// 保存失败时不广播重载；昂贵的启动台扫描和 shell 名字解析放在拿锁之前做。
 /// </summary>
 internal static class LaunchpadPins
 {
@@ -22,10 +19,6 @@ internal static class LaunchpadPins
     public static LaunchpadEntry? Find(IEnumerable<LaunchpadEntry> entries, string target) =>
         entries.FirstOrDefault(e => SameEntry(e, target));
 
-    /// <summary>
-    /// 把配置里手动加入的启动台条目合并进扫描结果：按目标/应用身份跳过已经存在的；
-    /// 目标已经不在磁盘上的条目忽略（应用被卸载后不再挂着一个打不开的格子）。
-    /// </summary>
     public static List<LaunchpadEntry> Merge(IReadOnlyList<LaunchpadEntry> entries, IReadOnlyList<DockItemConfig>? pinned = null, bool fast = false)
     {
         pinned ??= DockConfig.LoadOrCreate().LaunchpadItems;
@@ -78,8 +71,7 @@ internal static class LaunchpadPins
         }
         if (targets.Count == 0) return -2;
 
-        // 当前启动台实际会显示的内容（开始菜单 / 打包应用 / 注册表 + 已加入的自定义项）：
-        // 已经在里面的直接跳过，不要重复加。扫描出错时退回到只查手动加入项，至少不重复加已有的。
+        // 当前启动台实际会显示的内容用于查重；扫描较慢，放在拿配置锁之前完成。
         List<LaunchpadEntry> current;
         try { current = LaunchpadModel.Scan(); }
         catch (Exception ex)
@@ -87,26 +79,53 @@ internal static class LaunchpadPins
             Log.Error(ex, "Scanning the Launchpad before pinning");
             current = Merge([]);
         }
-        var config = DockConfig.LoadOrCreate();
-        int added = 0;
+
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var candidateEntries = new Dictionary<string, LaunchpadEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var target in targets)
         {
-            if (Find(current, target) is not null)
-            {
-                existing++;
-                Log.Info($"Launchpad pin skipped (already present): {target}");
-                continue;
-            }
             var name = PinnedEntries.DisplayName(target);
             if (string.IsNullOrWhiteSpace(name)) name = target;
-            var entry = CreateEntry(name, target, custom: true);
-            current.Add(entry);
-            config.LaunchpadItems.Add(new DockItemConfig { Name = name, Target = target });
-            Log.Info($"Launchpad pinned: {target}");
-            added++;
+            names[target] = name;
+            candidateEntries[target] = CreateEntry(name, target, custom: true);
         }
-        if (added == 0) return 0;
-        if (!config.Save()) return -1;
+
+        int added = 0;
+        int skipped = 0;
+        var pinnedNames = new List<string>();
+        bool ok = DockConfig.TryUpdate(config =>
+        {
+            foreach (var target in targets)
+            {
+                // 拿锁期间别的进程也可能刚加进 LaunchpadItems：一并按字符串/目标查重，防止并发重复。
+                bool alreadyManual = config.LaunchpadItems.Any(item =>
+                    string.IsNullOrWhiteSpace(item.Url) && SameTarget(NormalizeStoredTarget(item.Target), target));
+                if (alreadyManual || Find(current, target) is not null)
+                {
+                    skipped++;
+                    continue;
+                }
+                config.LaunchpadItems.Add(new DockItemConfig { Name = names[target], Target = target });
+                current.Add(candidateEntries[target]);
+                added++;
+                pinnedNames.Add(target);
+            }
+            return added > 0;
+        });
+
+        existing = skipped;
+        if (!ok)
+        {
+            Log.Info("Launchpad pin failed to save configuration");
+            return -1;
+        }
+        if (added == 0)
+        {
+            foreach (var target in targets)
+                if (Find(current, target) is not null) Log.Info($"Launchpad pin skipped (already present): {target}");
+            return 0;
+        }
+        foreach (var target in pinnedNames) Log.Info($"Launchpad pinned: {target}");
         CommandLine.RequestReload();
         return added;
     }
@@ -114,10 +133,13 @@ internal static class LaunchpadPins
     /// <summary>移除一条手动加入启动台的条目（只动手动加入的，不碰开始菜单扫描结果）。</summary>
     public static bool Unpin(string target)
     {
-        var config = DockConfig.LoadOrCreate();
-        int removed = config.LaunchpadItems.RemoveAll(item => SameTarget(NormalizeStoredTarget(item.Target), target));
-        if (removed == 0) return false;
-        if (!config.Save()) return false;
+        int removed = 0;
+        bool ok = DockConfig.TryUpdate(config =>
+        {
+            removed = config.LaunchpadItems.RemoveAll(item => SameTarget(NormalizeStoredTarget(item.Target), target));
+            return removed > 0;
+        });
+        if (!ok || removed == 0) return false;
         Log.Info($"Launchpad unpinned: {target}");
         CommandLine.RequestReload();
         return true;
@@ -139,19 +161,25 @@ internal static class LaunchpadPins
     public static bool PinWebAppToDock(string? name, string? url, string? iconPath = null)
     {
         if (!WebApps.TryNormalizeUrl(url, out string normalized)) return false;
-        if (IsWebAppInDock(normalized)) return false;
-        var config = DockConfig.LoadOrCreate();
         string display = !string.IsNullOrWhiteSpace(name) ? name.Trim() : normalized;
         string icon = !string.IsNullOrWhiteSpace(iconPath) ? iconPath! : WebApps.IconPathFor(normalized);
-        config.Items.Add(new DockItemConfig
+
+        bool added = false;
+        bool ok = DockConfig.TryUpdate(config =>
         {
-            Name = display,
-            Target = normalized,
-            Url = normalized,
-            IconPath = icon,
-            IconStyle = "raw",
+            if (config.Items.Any(i => WebApps.SameUrl(WebApps.UrlOf(i), normalized))) return false;
+            config.Items.Add(new DockItemConfig
+            {
+                Name = display,
+                Target = normalized,
+                Url = normalized,
+                IconPath = icon,
+                IconStyle = "raw",
+            });
+            added = true;
+            return true;
         });
-        if (!config.Save()) return false;
+        if (!ok || !added) return false;
         Log.Info($"Web app pinned to Dock: {display} -> {normalized}");
         CommandLine.RequestReload();
         return true;
@@ -161,10 +189,13 @@ internal static class LaunchpadPins
     public static bool UnpinWebAppFromDock(string? url)
     {
         if (!WebApps.TryNormalizeUrl(url, out string normalized)) return false;
-        var config = DockConfig.LoadOrCreate();
-        int removed = config.Items.RemoveAll(i => WebApps.SameUrl(WebApps.UrlOf(i), normalized));
-        if (removed == 0) return false;
-        if (!config.Save()) return false;
+        int removed = 0;
+        bool ok = DockConfig.TryUpdate(config =>
+        {
+            removed = config.Items.RemoveAll(i => WebApps.SameUrl(WebApps.UrlOf(i), normalized));
+            return removed > 0;
+        });
+        if (!ok || removed == 0) return false;
         Log.Info($"Web app unpinned from Dock: {normalized}");
         CommandLine.RequestReload();
         return true;
@@ -186,55 +217,77 @@ internal static class LaunchpadPins
         duplicated = false;
         if (!WebApps.TryNormalizeUrl(url, out string normalized)) return -2;
         name = WebAppDisplayName(name, normalized);
-        if (WebAppExists(normalized)) { duplicated = true; return 0; }
-        var config = DockConfig.LoadOrCreate();
-        config.LaunchpadItems.Add(new DockItemConfig
+
+        int added = 0;
+        bool dup = false;
+        bool ok = DockConfig.TryUpdate(config =>
         {
-            Name = name,
-            Target = normalized,
-            Url = normalized,
-            IconPath = iconPath,
-            IconStyle = "raw",
+            bool exists = config.LaunchpadItems.Any(i => WebApps.SameUrl(i.Url, normalized) || WebApps.SameUrl(i.Target, normalized))
+                          || config.Items.Any(i => WebApps.SameUrl(WebApps.UrlOf(i), normalized));
+            if (exists)
+            {
+                dup = true;
+                return false;
+            }
+            config.LaunchpadItems.Add(new DockItemConfig
+            {
+                Name = name,
+                Target = normalized,
+                Url = normalized,
+                IconPath = iconPath,
+                IconStyle = "raw",
+            });
+            added = 1;
+            return true;
         });
-        if (!config.Save()) return -1;
-        Log.Info($"Launchpad web app added: {name} -> {normalized}");
-        CommandLine.RequestReload();
-        return 1;
+        duplicated = dup;
+        if (!ok) return -1;
+        if (added > 0)
+        {
+            Log.Info($"Launchpad web app added: {name} -> {normalized}");
+            CommandLine.RequestReload();
+        }
+        return added;
     }
 
     /// <summary>移除网页应用：同时清掉启动台手动条目、旧版 Dock 网页固定项和缓存图标。</summary>
     public static bool RemoveWebApp(string? url)
     {
         if (!WebApps.TryNormalizeUrl(url, out string normalized)) return false;
-        var config = DockConfig.LoadOrCreate();
         var icons = new List<string>();
         int removed = 0;
-        for (int i = config.LaunchpadItems.Count - 1; i >= 0; i--)
+        bool ok = DockConfig.TryUpdate(config =>
         {
-            var item = config.LaunchpadItems[i];
-            if (WebApps.SameUrl(item.Url, normalized) || WebApps.SameUrl(item.Target, normalized))
+            for (int i = config.LaunchpadItems.Count - 1; i >= 0; i--)
             {
-                if (!string.IsNullOrWhiteSpace(item.IconPath)) icons.Add(item.IconPath!);
-                config.LaunchpadItems.RemoveAt(i);
-                removed++;
+                var item = config.LaunchpadItems[i];
+                if (WebApps.SameUrl(item.Url, normalized) || WebApps.SameUrl(item.Target, normalized))
+                {
+                    if (!string.IsNullOrWhiteSpace(item.IconPath)) icons.Add(item.IconPath!);
+                    config.LaunchpadItems.RemoveAt(i);
+                    removed++;
+                }
             }
-        }
-        for (int i = config.Items.Count - 1; i >= 0; i--)
-        {
-            var item = config.Items[i];
-            if (WebApps.SameUrl(WebApps.UrlOf(item), normalized))
+            for (int i = config.Items.Count - 1; i >= 0; i--)
             {
-                if (!string.IsNullOrWhiteSpace(item.IconPath)) icons.Add(item.IconPath!);
-                config.Items.RemoveAt(i);
-                removed++;
+                var item = config.Items[i];
+                if (WebApps.SameUrl(WebApps.UrlOf(item), normalized))
+                {
+                    if (!string.IsNullOrWhiteSpace(item.IconPath)) icons.Add(item.IconPath!);
+                    config.Items.RemoveAt(i);
+                    removed++;
+                }
             }
-        }
+            return removed > 0;
+        });
+        if (!ok) return false;
         if (removed == 0)
         {
             WebApps.DeleteCachedIcon(WebApps.IconPathFor(normalized));
             return false;
         }
-        if (!config.Save()) return false;
+
+        // 文件删除放在锁外做，别拿着配置锁等磁盘 IO。
         icons.Add(WebApps.IconPathFor(normalized));
         foreach (var icon in icons.Distinct(StringComparer.OrdinalIgnoreCase)) WebApps.DeleteCachedIcon(icon);
         Log.Info($"Web app removed: {normalized} ({removed} entr{(removed == 1 ? "y" : "ies")})");
@@ -256,17 +309,33 @@ internal static class LaunchpadPins
     {
         try
         {
-            var config = DockConfig.LoadOrCreate();
-            var gone = config.LaunchpadItems
-                .Where(i => string.IsNullOrWhiteSpace(i.Url) && !TargetPresent(NormalizeStoredTarget(i.Target)))
-                .ToList();
-            if (gone.Count == 0) return 0;
-            foreach (var item in gone)
-                if (!string.IsNullOrWhiteSpace(item.IconPath)) WebApps.DeleteCachedIcon(item.IconPath);
-            config.LaunchpadItems.RemoveAll(i => gone.Contains(i));
-            if (!config.Save()) return 0;
-            Log.Info($"Launchpad: pruned {gone.Count} unavailable custom item(s)");
-            return gone.Count;
+            var snapshot = DockConfig.LoadOrCreate();
+            var goneTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in snapshot.LaunchpadItems)
+            {
+                if (string.IsNullOrWhiteSpace(item.Url) && !TargetPresent(NormalizeStoredTarget(item.Target)))
+                    goneTargets.Add(NormalizeStoredTarget(item.Target));
+            }
+            if (goneTargets.Count == 0) return 0;
+
+            int removed = 0;
+            var removedIcons = new List<string>();
+            bool ok = DockConfig.TryUpdate(config =>
+            {
+                for (int i = config.LaunchpadItems.Count - 1; i >= 0; i--)
+                {
+                    var item = config.LaunchpadItems[i];
+                    if (!string.IsNullOrWhiteSpace(item.Url) || !goneTargets.Contains(NormalizeStoredTarget(item.Target))) continue;
+                    if (!string.IsNullOrWhiteSpace(item.IconPath)) removedIcons.Add(item.IconPath!);
+                    config.LaunchpadItems.RemoveAt(i);
+                    removed++;
+                }
+                return removed > 0;
+            });
+            if (!ok || removed == 0) return 0;
+            foreach (var icon in removedIcons.Distinct(StringComparer.OrdinalIgnoreCase)) WebApps.DeleteCachedIcon(icon);
+            Log.Info($"Launchpad: pruned {removed} unavailable custom item(s)");
+            return removed;
         }
         catch (Exception ex)
         {

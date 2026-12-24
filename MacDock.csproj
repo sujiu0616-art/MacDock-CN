@@ -12,11 +12,11 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <StartupObject>MacDock.Program</StartupObject>
     <SatelliteResourceLanguages>it;en</SatelliteResourceLanguages>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <ApplicationIcon>MacDock.ico</ApplicationIcon>
     <Product>MacDock</Product>
-    <Company>Stefano Lupano</Company>
-    <Copyright>© 2026 Stefano Lupano. MIT License.</Copyright>
+    <Company>sujiu0616-art</Company>
+    <Copyright>Copyright (c) 2026 Stefano Lupano; modifications Copyright (c) 2026 sujiu0616-art. MIT License.</Copyright>
     <Description>A macOS-style Dock for Windows 11</Description>
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
@@ -32,6 +32,10 @@
     <None Update="MacDock.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- 开始菜单 / Win+X 的「新建文件」入口使用独立的文档+加号图标，不再复用主程序图标。 -->
     <None Update="MacDockNewFile.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- 勿扰/更新通知用的小图标：构建期由 MacDock.ico 预生成的 256px PNG，运行时直接写字节流，不在任何进程里做 WPF ico 解码。 -->
+    <EmbeddedResource Include="MacDock-toast.png" LogicalName="MacDock.ToastIcon.png" />
+    <!-- 许可与第三方声明随输出/发布目录走（payload 自动带上 licenses/ 与 LICENSE/NOTICE），满足 MIT 与微软运行时许可的随附要求。 -->
+    <None Update="LICENSE;NOTICE.md;THIRD-PARTY-NOTICES.md;licenses\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- 内置默认图标库：25 个 Windows/Microsoft 系统应用，按当前配置样式预渲染的浅/深色 256px PNG（见 Core/IconLibrary.cs）。 -->
