@@ -111,9 +111,16 @@ internal static class AppTargets
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
         var sb = new System.Text.StringBuilder(raw.Length);
+        bool hasCjk = false;
         foreach (char c in raw)
-            if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
-        return sb.Length >= 3 ? sb.ToString() : null;
+        {
+            if (!char.IsLetterOrDigit(c)) continue;
+            if (c >= 0x4E00 && c <= 0x9FFF) hasCjk = true;
+            sb.Append(char.ToLowerInvariant(c));
+        }
+        // 中文二字应用名（微信 / 钉钉）很常见，不能因为不足 3 个字符就把别名整条丢掉
+        if (sb.Length < 2) return null;
+        return sb.Length >= 3 || hasCjk ? sb.ToString() : null;
     }
 
     internal static bool NamesIntersect(IEnumerable<string> a, IEnumerable<string> b)

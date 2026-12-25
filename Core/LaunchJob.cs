@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static MacDock.Interop.NativeMethods;
 
 namespace MacDock.Core;
 
@@ -65,7 +66,4 @@ internal sealed class LaunchJob : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool QueryInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length, out uint returnedLength);
-
-    [DllImport("kernel32.dll")]
-    static extern bool CloseHandle(IntPtr hObject);
 }

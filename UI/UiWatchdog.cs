@@ -18,7 +18,6 @@ internal static class UiWatchdog
 
     static Dispatcher? _dispatcher;
     static Thread? _thread;
-    static long _postedTicks;
     static long _answeredTicks;
     static long _lastWarnTicks;
 
@@ -34,7 +33,6 @@ internal static class UiWatchdog
             {
                 Thread.Sleep(ProbeMs);
                 long posted = Environment.TickCount64;
-                _postedTicks = posted;
 
                 var target = _dispatcher;
                 if (target is null) return;

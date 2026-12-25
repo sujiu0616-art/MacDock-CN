@@ -117,14 +117,6 @@ internal static class OverlayApps
         className is not null
         && (ShellHostClasses.Contains(className) || ShellPopupClasses.Contains(className) || NonAppWindowClasses.Contains(className));
 
-    /// <summary>这个窗口类出现时，要把 Dock 按住不让它收起（托盘溢出 / 桌面右键菜单）。</summary>
-    public static bool ShouldHoldDockOpen(string? className) =>
-        className is not null
-        && (HoldDockClasses.Contains(className)
-            // Win11 不同 build 的溢出面板类名变过（NotifyIconOverflowWindow / TopLevelWindowForOverflowXamlIsland），
-            // 按子串兜住，避免下一次改名又漏。
-            || className.Contains("Overflow", StringComparison.OrdinalIgnoreCase));
-
     /// <summary>按住 Dock 的窗口类名（给 FindWindow 用，避免每次 120ms 全量枚举窗口）。</summary>
     public static IEnumerable<string> HoldDockClassNames => HoldDockClasses;
 

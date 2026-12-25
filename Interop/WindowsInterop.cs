@@ -74,13 +74,10 @@ internal static partial class NativeMethods
     public const int SW_RESTORE = 9;
 
     // Shell hook notifications (wParam of the "SHELLHOOK" message)
-    public const int HSHELL_WINDOWCREATED = 1;
-    public const int HSHELL_WINDOWDESTROYED = 2;
     public const int HSHELL_WINDOWACTIVATED = 4;
     public const int HSHELL_REDRAW = 6;
     public const int HSHELL_RUDEAPPACTIVATED = 0x8004;
     public const int HSHELL_FLASH = 0x8006;
-    public const int HSHELL_WINDOWREPLACED = 13;
 
     // WinEvents
     public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
@@ -89,11 +86,16 @@ internal static partial class NativeMethods
     public const uint EVENT_OBJECT_SHOW = 0x8002;
     public const uint EVENT_OBJECT_HIDE = 0x8003;
     public const uint EVENT_OBJECT_NAMECHANGE = 0x800C;
+    public const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
     public const uint EVENT_OBJECT_CLOAKED = 0x8017;
     public const uint EVENT_OBJECT_UNCLOAKED = 0x8018;
     public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
     public const int OBJID_WINDOW = 0;
+
+    // 跨进程探测消息泵是否响应（WM_NULL + SMTO_ABORTIFHUNG）
+    public const uint WM_NULL = 0x0000;
+    public const uint SMTO_ABORTIFHUNG = 0x0002;
 
     public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
@@ -153,6 +155,9 @@ internal static partial class NativeMethods
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
     [DllImport("user32.dll")]
     public static extern bool RegisterShellHookWindow(IntPtr hwnd);
 
@@ -171,6 +176,9 @@ internal static partial class NativeMethods
 
     [DllImport("kernel32.dll")]
     public static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
 
     [DllImport("kernel32.dll")]
     public static extern bool CloseHandle(IntPtr handle);

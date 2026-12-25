@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static MacDock.Interop.NativeMethods;
 
 namespace MacDock.Core;
 
@@ -93,7 +94,4 @@ internal sealed class ProcessTree
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
-
-    [DllImport("kernel32.dll")]
-    static extern bool CloseHandle(IntPtr hObject);
 }

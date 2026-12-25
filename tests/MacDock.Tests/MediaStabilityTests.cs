@@ -83,7 +83,6 @@ public class MediaStabilityTests
         stack.Update([a, bPaused, c], T0.AddSeconds(3));
         var resumed = stack.Update([a, b, c], T0.AddSeconds(4));
         Assert.Equal("c", resumed.Current);
-        Assert.False(stack.BrieflyStopped("b", T0.AddSeconds(4).AddMilliseconds(500)));
     }
 
     [Fact]

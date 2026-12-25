@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using static MacDock.Interop.NativeMethods;
 
 namespace MacDock.Core;
 
@@ -15,12 +16,6 @@ internal static class CommandLine
     /// <summary>Broadcast after the config changed on disk so a running dock can pick it up.</summary>
     public const string ReloadMessageName = "MacDock.ReloadConfig";
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern IntPtr FindWindow(string? className, string? windowName);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern uint RegisterWindowMessage(string message);
-    [DllImport("user32.dll")]
-    static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("kernel32.dll")]
     static extern bool AttachConsole(int processId);
 
@@ -30,7 +25,8 @@ internal static class CommandLine
         switch (args.FirstOrDefault())
         {
             case "--quit":
-                return Quit() ? 0 : 1;
+                Quit();
+                return 0;
             case "--restore-taskbar":
             case "--restore-taskbar-if-orphaned":
             case "--hide-taskbar":
@@ -301,37 +297,63 @@ internal static class CommandLine
         uint msg = RegisterWindowMessage(messageName);
         if (msg == 0) return;
         var hwnd = FindWindow(null, AppInfo.Name);
-        if (hwnd != IntPtr.Zero) PostMessage(hwnd, msg, IntPtr.Zero, IntPtr.Zero);
+        if (hwnd != IntPtr.Zero) PostMessage(hwnd, (int)msg, IntPtr.Zero, IntPtr.Zero);
     }
 
     /// <summary>Asks a running dock to quit and waits for it to be gone.</summary>
-    static bool Quit()
+    static void Quit()
     {
         var running = Process.GetProcessesByName(AppInfo.Name).Where(p => p.Id != Environment.ProcessId).ToList();
-        if (running.Count == 0) return true;
+        if (running.Count == 0) return;
         var dock = FindWindow(null, AppInfo.Name);
-        if (dock != IntPtr.Zero) PostMessage(dock, RegisterWindowMessage(QuitMessageName), IntPtr.Zero, IntPtr.Zero);
-        bool gone = running.All(p => p.WaitForExit(8000));
-        if (!gone)
+        if (dock != IntPtr.Zero) PostMessage(dock, (int)RegisterWindowMessage(QuitMessageName), IntPtr.Zero, IntPtr.Zero);
+        long deadline = Environment.TickCount64 + 8000;
+        bool allGone = true;
+        foreach (var p in running)
         {
-            // Did not answer: stop it.
-            foreach (var p in running.Where(p => !p.HasExited)) p.Kill();
+            int remaining = (int)Math.Max(0, deadline - Environment.TickCount64);
+            if (!WaitQuietly(p, remaining)) allGone = false;
         }
-        return true;
+        if (!allGone)
+        {
+            // Did not answer: stop it. 进程可能在等待期间刚好自己退出，Kill 要吞掉异常。
+            foreach (var p in running)
+            {
+                try { if (!p.HasExited) p.Kill(); } catch (Exception) { }
+            }
+        }
+        foreach (var p in running) p.Dispose();
+    }
+
+    static bool WaitQuietly(Process p, int ms)
+    {
+        try { return p.WaitForExit(ms); } catch (Exception) { return true; }
     }
 
     static int SetAutostart(string? value)
     {
-        if (value is "keep")
+        string v = (value ?? "").Trim().ToLowerInvariant();
+        if (v == "keep")
         {
             // 静默更新：保留用户当前的「开机时自动启动」设置，只把自启路径对账到刚安装的新 exe。
             AutoStart.Set(DockConfig.LoadOrCreate().Settings.StartWithWindows);
             return 0;
         }
-        bool on = value is "on" or "1" or "true";
-        if (!DockConfig.TryUpdate(config => { config.Settings.StartWithWindows = on; return true; }))
+        bool? on = v switch
+        {
+            "on" or "1" or "true" => true,
+            "off" or "0" or "false" => false,
+            _ => null,
+        };
+        if (on is null)
+        {
+            // 漏参/拼错不能当成“关”：那会静默删掉用户的自启。
+            Print("usage: --set-autostart on|off|keep");
+            return 2;
+        }
+        if (!DockConfig.TryUpdate(config => { config.Settings.StartWithWindows = on.Value; return true; }))
             return 3;
-        AutoStart.Set(on);
+        AutoStart.Set(on.Value);
         return 0;
     }
 

@@ -704,119 +704,103 @@ internal sealed partial class SettingsWindow : Window
         return ControlRow(left, right);
     }
 
+    /// <summary>设置行里统一的“标签 + 下拉框”骨架；<paramref name="onPick"/> 只在选项真的变了时被调用。</summary>
+    FrameworkElement ComboRow(string title, string? desc, IReadOnlyList<string> labels, int selected,
+        Action<int> onPick, Action<SquircleCombo>? keep = null)
+    {
+        var left = LabelStack(title, desc, _font, _text, _subtle);
+        var combo = new SquircleCombo(_theme, 220);
+        AutomationProperties.SetName(combo, title);
+        if (desc is not null) AutomationProperties.SetHelpText(combo, desc);
+        combo.SetItems(labels, selected);
+        keep?.Invoke(combo);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (!_loading && combo.SelectedIndex >= 0) onPick(combo.SelectedIndex);
+        };
+        return ControlRow(left, combo);
+    }
+
     UIElement BuildIslandPositionRow()
     {
         string title = Loc.T("Music island position");
-        var left = LabelStack(title, null, _font, _text, _subtle);
         string[] positions = ["auto", "top", "bottom"];
         var labels = new[] { Loc.T("Auto (follow Dock)"), Loc.T("Top"), Loc.T("Bottom") };
         int selected = Math.Max(0, Array.IndexOf(positions, DockSettings.NormalizeIslandPosition(_settings.IslandPosition)));
-        var combo = new SquircleCombo(_theme, 220);
-        AutomationProperties.SetName(combo, title);
-        combo.SetItems(labels, selected);
-        combo.SelectionChanged += (_, _) =>
+        return ComboRow(title, null, labels, selected, i =>
         {
-            if (_loading || combo.SelectedIndex < 0) return;
-            string pos = positions[combo.SelectedIndex];
+            string pos = positions[i];
             if (DockSettings.NormalizeIslandPosition(_settings.IslandPosition) == pos) return;
             _settings.IslandPosition = pos;
             ScheduleApply();
-        };
-        return ControlRow(left, combo);
+        });
     }
 
     FrameworkElement BuildDesktopExitStyleRow()
     {
         string title = Loc.T("Desktop exit style");
         string desc = Loc.T("Only applies to desktop-only mode: how the Dock leaves after a maximized window hides it or edge reveal ends.");
-        var left = LabelStack(title, desc, _font, _text, _subtle);
         string[] styles = ["slide", "instant"];
         var labels = new[] { Loc.T("Slide out"), Loc.T("Instant hide") };
         int selected = Math.Max(0, Array.IndexOf(styles, DockSettings.NormalizeDesktopExitStyle(_settings.DesktopExitStyle)));
-        var combo = new SquircleCombo(_theme, 220);
-        AutomationProperties.SetName(combo, title);
-        AutomationProperties.SetHelpText(combo, desc);
-        combo.SetItems(labels, selected);
-        combo.SelectionChanged += (_, _) =>
+        return ComboRow(title, desc, labels, selected, i =>
         {
-            if (_loading || combo.SelectedIndex < 0) return;
-            string style = styles[combo.SelectedIndex];
+            string style = styles[i];
             if (DockSettings.NormalizeDesktopExitStyle(_settings.DesktopExitStyle) == style) return;
             _settings.DesktopExitStyle = style;
             ScheduleApply();
-        };
-        return ControlRow(left, combo);
+        });
     }
 
     UIElement BuildDockPositionRow()
     {
         string title = Loc.T("Dock position");
-        var left = LabelStack(title, null, _font, _text, _subtle);
         string[] positions = ["top", "bottom"];
         var labels = new[] { Loc.T("Top"), Loc.T("Bottom") };
         int selected = Math.Max(0, Array.IndexOf(positions, DockSettings.NormalizePosition(_settings.Position)));
-        var combo = new SquircleCombo(_theme, 220);
-        AutomationProperties.SetName(combo, title);
-        combo.SetItems(labels, selected);
-        combo.SelectionChanged += (_, _) =>
+        return ComboRow(title, null, labels, selected, i =>
         {
-            if (_loading || combo.SelectedIndex < 0) return;
-            string pos = positions[combo.SelectedIndex];
+            string pos = positions[i];
             if (DockSettings.NormalizePosition(_settings.Position) == pos) return;
             _settings.Position = pos;
             ScheduleApply();
-        };
-        return ControlRow(left, combo);
+        });
     }
 
     UIElement BuildThemeRow()
     {
         string title = Loc.T("Appearance mode");
-        var left = LabelStack(title, null, _font, _text, _subtle);
         string[] modes = ["system", "light", "dark"];
         var labels = new[] { Loc.T("Follow system"), Loc.T("Light"), Loc.T("Dark") };
         int selected = Math.Max(0, Array.IndexOf(modes, DockSettings.NormalizeTheme(_settings.Theme)));
-        var combo = new SquircleCombo(_theme, 220);
-        AutomationProperties.SetName(combo, title);
-        combo.SetItems(labels, selected);
-        _themeCombo = combo;
-        combo.SelectionChanged += (_, _) =>
+        return ComboRow(title, null, labels, selected, i =>
         {
-            if (_loading || combo.SelectedIndex < 0) return;
-            string mode = modes[combo.SelectedIndex];
+            string mode = modes[i];
             if (DockSettings.NormalizeTheme(_settings.Theme) == mode) return;
             _settings.Theme = mode;
             _pendingFocus = "theme";
             ApplyNow();
             Dispatcher.BeginInvoke(new Action(_reopen), DispatcherPriority.Background);
-        };
-        return ControlRow(left, combo);
+        }, combo => _themeCombo = combo);
     }
 
     UIElement BuildLanguageRow()
     {
         string title = Loc.T("Language");
-        var left = LabelStack(title, null, _font, _text, _subtle);
         var names = Loc.Languages.Select(Loc.LanguageName).ToList();
-        var combo = new SquircleCombo(_theme, 220);
-        AutomationProperties.SetName(combo, title);
-        combo.SetItems(names, Math.Max(0, Array.IndexOf(Loc.Languages, _settings.Language ?? "")));
-        _languageCombo = combo;
-        combo.SelectionChanged += (_, _) =>
+        int selected = Math.Max(0, Array.IndexOf(Loc.Languages, _settings.Language ?? ""));
+        return ComboRow(title, null, names, selected, i =>
         {
-            if (_loading || combo.SelectedIndex < 0) return;
-            _settings.Language = Loc.Languages[combo.SelectedIndex];
+            _settings.Language = Loc.Languages[i];
             ApplyNow();
             _pendingFocus = "language";
             Dispatcher.BeginInvoke(new Action(_reopen), DispatcherPriority.Background);
-        };
-        return ControlRow(left, combo);
+        }, combo => _languageCombo = combo);
     }
 
     UIElement BuildDisplayRow(List<Display> displays)
     {
         string title = Loc.T("Dock display");
-        var left = LabelStack(title, null, _font, _text, _subtle);
         var choices = new List<(string Label, string Device)> { (Loc.T("Primary"), "") };
         for (int i = 0; i < displays.Count; i++)
         {
@@ -826,17 +810,13 @@ internal sealed partial class SettingsWindow : Window
         if (_settings.Display.Length > 0 && !choices.Any(c => string.Equals(c.Device, _settings.Display, StringComparison.OrdinalIgnoreCase)))
             choices.Add((Loc.T("{0} (disconnected)", _settings.Display), _settings.Display));
 
-        var combo = new SquircleCombo(_theme, 220);
-        AutomationProperties.SetName(combo, title);
-        combo.SetItems(choices.Select(c => c.Label).ToList(),
-            Math.Max(0, choices.FindIndex(c => string.Equals(c.Device, _settings.Display, StringComparison.OrdinalIgnoreCase))));
-        combo.SelectionChanged += (_, _) =>
+        var labels = choices.Select(c => c.Label).ToList();
+        int selected = Math.Max(0, choices.FindIndex(c => string.Equals(c.Device, _settings.Display, StringComparison.OrdinalIgnoreCase)));
+        return ComboRow(title, null, labels, selected, i =>
         {
-            if (_loading || combo.SelectedIndex < 0) return;
-            _settings.Display = choices[combo.SelectedIndex].Device;
+            _settings.Display = choices[i].Device;
             ApplyNow();
-        };
-        return ControlRow(left, combo);
+        });
     }
 
     UIElement ActionRow(string text, Action action)

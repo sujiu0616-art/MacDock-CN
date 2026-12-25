@@ -1,6 +1,6 @@
 namespace MacDock.Core;
 
-internal sealed record MediaStackDecision(string? Current, string? Started, DateTimeOffset? RecheckAt);
+internal sealed record MediaStackDecision(string? Current, DateTimeOffset? RecheckAt);
 
 /// <summary>
 /// Picks which reported SMTC source stays on screen. The newest source that started playing wins;
@@ -21,17 +21,12 @@ internal sealed class MediaPlaybackStack
     readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     long _next;
 
-    public bool BrieflyStopped(string id, DateTimeOffset now) =>
-        _entries.TryGetValue(id, out var entry) && !entry.Playing
-        && entry.StoppedAt is { } stopped && now - stopped <= Grace;
-
     public MediaStackDecision Update(IReadOnlyList<MediaTrack> tracks, DateTimeOffset now, string? systemCurrent = null, string? previous = null)
     {
         var live = tracks.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
         var vanished = _entries.Where(e => !live.Contains(e.Key)).Select(e => (e.Key, e.Value)).ToList();
         foreach (var (id, _) in vanished) _entries.Remove(id);
 
-        string? started = null;
         foreach (var track in tracks.OrderBy(t => string.Equals(t.Id, systemCurrent, StringComparison.Ordinal)))
         {
             bool playing = track.State == MediaPlaybackState.Playing;
@@ -55,7 +50,6 @@ internal sealed class MediaPlaybackStack
                 bool resumedInGrace = entry.StoppedAt is { } stopped && now - stopped <= Grace;
                 if (!resumedInGrace) entry.Order = ++_next;
                 entry.StoppedAt = null;
-                started = track.Id;
             }
             else if (!playing && entry.Playing)
             {
@@ -73,8 +67,6 @@ internal sealed class MediaPlaybackStack
             .Where(e => !e.Playing && e.StoppedAt is { } stopped && now - stopped <= Grace)
             .Select(e => (DateTimeOffset?)(e.StoppedAt!.Value + Grace))
             .Min();
-        return new MediaStackDecision(current, started, recheck);
+        return new MediaStackDecision(current, recheck);
     }
-
-    public void Clear() => _entries.Clear();
 }

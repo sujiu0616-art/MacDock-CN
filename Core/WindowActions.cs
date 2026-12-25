@@ -9,12 +9,13 @@ internal static class WindowActions
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
     [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr hwnd);
-    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
-    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     static readonly IntPtr HWND_TOP = IntPtr.Zero;
+    static int _activateGeneration;
+
     /// <summary>Restores (if minimized) and brings a window to the front.</summary>
     public static void Activate(IntPtr hwnd)
     {
+        int generation = System.Threading.Interlocked.Increment(ref _activateGeneration);
         // 先看看前台是不是 explorer 的"任务切换"遮罩：它盖住整个工作区，会把之后所有点击吃掉，
         // 用户看到的就是"窗口出来了但点不动"。它不一定是用户按 Alt+Tab 弄出来的 ——
         // 按 Win、点任务栏缩略图都会留下它。
@@ -28,6 +29,15 @@ internal static class WindowActions
             GetWindowThreadProcessId(hwnd, out uint owner);
             if (owner != 0 && SurfaceHiddenWindowsOfPid(owner)) return;
         }
+        // 未响应的窗口：ShowWindow / SetFocus 这类同步跨进程调用会把我们的 UI 线程一起拖死，
+        // 只投递一条恢复请求就返回（等它自己活过来）。
+        bool hung = !IsResponsive(hwnd);
+        if (hung)
+        {
+            Log.Info($"Activate: hwnd {hwnd} is not responding; posting a restore request only");
+            if (IsIconic(hwnd)) PostMessage(hwnd, WM_SYSCOMMAND, (IntPtr)0xF120 /* SC_RESTORE */, IntPtr.Zero);
+            return;
+        }
         if (IsIconic(hwnd))
         {
             // ShowWindowAsync 对部分程序不起作用（任务管理器就是其中之一）：同步 ShowWindow 再补一条 SC_RESTORE。
@@ -35,15 +45,19 @@ internal static class WindowActions
             if (IsIconic(hwnd)) PostMessage(hwnd, WM_SYSCOMMAND, (IntPtr)0xF120 /* SC_RESTORE */, IntPtr.Zero);
         }
         ForceForeground(hwnd);
-        ConfirmForeground(hwnd);
+        ConfirmForeground(hwnd, generation);
     }
+
+    /// <summary>目标窗口的消息泵还在不在（120ms 内是否应答 WM_NULL）。</summary>
+    static bool IsResponsive(IntPtr hwnd) =>
+        SendMessageTimeout(hwnd, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 120, out _) != IntPtr.Zero;
 
     /// <summary>
     /// 激活之后**确认**前台真的换了。SetForegroundWindow 返回 true 却没真正交接的情况很常见
     /// （前台锁 + 应用自己又把焦点抢回去），表现就是"窗口弹出来了但点不动，再点一次任务栏才行"。
-    /// 这里在 90ms 后复查一次，不对就再抢一遍。
+    /// 这里在 90ms 后复查一次，不对就再抢一遍；期间用户点了别的图标（代次变了）就立刻作废。
     /// </summary>
-    static void ConfirmForeground(IntPtr hwnd)
+    static void ConfirmForeground(IntPtr hwnd, int generation)
     {
         if (GetForegroundWindow() == hwnd) return;
         System.Threading.Tasks.Task.Run(() =>
@@ -53,6 +67,7 @@ internal static class WindowActions
             for (int attempt = 1; attempt <= 3; attempt++)
             {
                 System.Threading.Thread.Sleep(120);
+                if (generation != System.Threading.Volatile.Read(ref _activateGeneration)) return;
                 try
                 {
                     if (GetForegroundWindow() == hwnd) return;
@@ -134,7 +149,6 @@ internal static class WindowActions
         // 会时灵时不灵，而那正是"窗口弹出来却点不动、再点一次任务栏才好"的来源。
         if (ActivateViaTaskbar(hwnd))
         {
-            System.Threading.Thread.Sleep(40);
             if (ForegroundReady(hwnd)) return true;
         }
 
@@ -269,9 +283,6 @@ internal static class WindowActions
         return best != IntPtr.Zero ? best : candidates[0];
     }
 
-    const uint GW_OWNER = 4;
-    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
-
     /// <summary>
     /// 再启动一次应用自己，让它按自己的逻辑从托盘恢复（单实例机制会把请求转给已运行实例）。
     /// 这是"关闭到托盘"类应用的可靠恢复路径 —— 外部 ShowWindow 只会让它"看得见但不吃输入"。
@@ -300,7 +311,6 @@ internal static class WindowActions
         });
     }
 
-    /// <summary>把 <paramref name="executable"/> 对应进程里"藏着"的顶层窗口显示出来并激活（缩到托盘/最小化时隐藏）。
     /// <summary>把某个可执行文件对应进程里 隐藏/最小化 的顶层窗口叫回来；true = 已经叫回来了，不要再起新实例。</summary>
     public static bool SurfaceHiddenWindows(string executable)
     {
@@ -352,8 +362,8 @@ internal static class WindowActions
         //   · 关闭到托盘：应用自己 hide 了窗口，它的状态机仍认为"我在托盘里"，外部 ShowWindow
         //     只让它"看得见"、应用不接管输入（Qt / Electron 都一样）。
         // 托盘态靠应用自己恢复最可靠：再启动一次它自己，单实例机制会把请求转给已运行实例
-        // （实测 DeepSeek Harness 靠这条才彻底好用）。但**不在这里 return** ——
-        // 不认单实例转发的程序会去开新实例、主窗口更不出来，所以后面照旧显示+激活，两条路一起上。
+        // （实测 DeepSeek Harness 靠这条才彻底好用）。这里启动后直接返回：再走 ShowWindow
+        // 只会对着隐藏窗口做无用功，真正接管输入的仍是应用自己的恢复逻辑。
         bool targetWasVisible = IsWindowVisible(target);
         if (!targetWasVisible && !IsIconic(target))
         {
@@ -381,7 +391,7 @@ internal static class WindowActions
         if (IsWindowVisible(target) && !IsIconic(target))
         {
             ForceForeground(target);
-            ConfirmForeground(target);
+            ConfirmForeground(target, System.Threading.Volatile.Read(ref _activateGeneration));
         }
 
         // 提权进程（UIPI）会无视我们的 ShowWindow：确认一下有没有真的显示出来，把结论写进日志。
@@ -413,21 +423,29 @@ internal static class WindowActions
     /// 该遮罩是 explorer 的 <c>XamlExplorerHostIslandWindow</c>（标题"任务切换"），
     /// 它一旦卡在最前面，其它应用的**内容区**就收不到点击（窗口框架仍可拖动），
     /// 用户感知就是"这个软件无响应"。用户自己按 Alt+Tab 时它本来就该在，所以只在
-    /// 没有按住 Alt、且它已经持续可见一段时间时才动手。
+    /// 没有按住 Alt、它自己占着前台、且已经持续可见一段时间时才动手。
     /// </summary>
-    public static void RepairStuckTaskSwitcher(long visibleSinceTicks)
+    public static bool RepairStuckTaskSwitcher(IntPtr overlay, long visibleSinceTicks)
     {
-        if (visibleSinceTicks == 0) return;
-        if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) return;                 // 用户自己在切换
-        if (Environment.TickCount64 - visibleSinceTicks < 1500) return;        // 刚出现，可能是正常的
-        keybd_event(VK_ESCAPE, 0, 0, UIntPtr.Zero);
-        keybd_event(VK_ESCAPE, 0, 2, UIntPtr.Zero);
+        if (overlay == IntPtr.Zero || visibleSinceTicks == 0) return false;
+        if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) return false;           // 用户自己在切换
+        if (GetForegroundWindow() != overlay) return false;                    // 前台不是遮罩：绝不发键
+        if (Environment.TickCount64 - visibleSinceTicks < 1500) return false;  // 刚出现，可能是正常的
+        // 先向遮罩定向发 Esc；它不吃再补一次全局 Esc（此时前台仍是它，不会落到别的应用上）。
+        PostMessage(overlay, WM_KEYDOWN, (IntPtr)VK_ESCAPE, IntPtr.Zero);
+        PostMessage(overlay, WM_KEYUP, (IntPtr)VK_ESCAPE, IntPtr.Zero);
+        System.Threading.Thread.Sleep(35);
+        if (GetForegroundWindow() == overlay)
+        {
+            keybd_event(VK_ESCAPE, 0, 0, UIntPtr.Zero);
+            keybd_event(VK_ESCAPE, 0, 2, UIntPtr.Zero);
+        }
         Log.Info("Repaired a stuck task-switch overlay (content clicks were being swallowed)");
+        return true;
     }
 
     const byte VK_MENU = 0x12, VK_ESCAPE = 0x1B;
     const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101;
-    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
 
     /// <summary>
     /// 收掉 explorer 的"任务切换"遮罩（<c>XamlExplorerHostIslandWindow</c>，标题"任务切换"，铺满工作区）。
@@ -444,12 +462,10 @@ internal static class WindowActions
 
         PostMessage(foreground, WM_KEYDOWN, (IntPtr)VK_ESCAPE, IntPtr.Zero);
         PostMessage(foreground, WM_KEYUP, (IntPtr)VK_ESCAPE, IntPtr.Zero);
-        System.Threading.Thread.Sleep(35);
         if (GetForegroundWindow() == foreground)
         {
             keybd_event(VK_ESCAPE, 0, 0, UIntPtr.Zero);
             keybd_event(VK_ESCAPE, 0, 2, UIntPtr.Zero);
-            System.Threading.Thread.Sleep(35);
         }
         Log.Info($"Dismissed the task-switch overlay (hwnd {foreground}) before activating");
     }

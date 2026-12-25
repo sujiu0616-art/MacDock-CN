@@ -81,52 +81,14 @@ internal abstract class AcrylicWindow : Window
         _regionWidth = w;
         _regionHeight = h;
 
-        if (GlassInterop.SetWindowRgn(Handle, IntPtr.Zero, true) != 0) return;
+        if (SetWindowRgn(Handle, IntPtr.Zero, true) != 0) return;
         _regionWidth = -1;
         _regionHeight = -1;
         Log.Info("Glass region refused, keeping square corners");
     }
 
-
-    /// <summary>
-    /// Interop declared here rather than in <c>Interop/NativeMethods.cs</c>, which this part of the
-    /// shell does not own; both calls only concern the glass windows of this file.
-    /// </summary>
-    static class GlassInterop
-    {
-        [DllImport("gdi32.dll", SetLastError = true)]
-        public static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
-
-        [DllImport("gdi32.dll", SetLastError = true)]
-        public static extern bool DeleteObject(IntPtr obj);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
-
-        [DllImport("user32.dll")]
-        public static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WindowCompositionAttributeData data);
-    }
-
-    const int WCA_ACCENT_POLICY = 19;
-    const int ACCENT_ENABLE_BLURBEHIND = 3;
-    const int DWMSBT_NONE = 1;
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct AccentPolicy
-    {
-        public int AccentState;
-        public int AccentFlags;
-        public uint GradientColor;
-        public int AnimationId;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct WindowCompositionAttributeData
-    {
-        public int Attribute;
-        public IntPtr Data;
-        public int SizeOfData;
-    }
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
 
     /// <summary>After sleep, unlock or a display change DWM may draw the glass as inactive (a flat colour).</summary>
     public void Reactivate()

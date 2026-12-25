@@ -57,15 +57,8 @@ internal static class Icons
         return icon;
     }
 
-    /// <summary>清空缓存（用户换了自定义图标后要重新解一次）：内存 + 磁盘。</summary>
-    public static void Invalidate()
-    {
-        Cache.Clear();
-        IconCache.Clear();
-    }
-
     /// <summary>
-    /// 只丢掉这一条目标的缓存（改了它的样式 / 图标文件后重解）—— 别用 <see cref="Invalidate"/>，
+    /// 只丢掉这一条目标的缓存（改了它的样式 / 图标文件后重解）—— 别整份清空，
     /// 那会把另外 80 多个图标一起作废，下次打开启动台又得全部重解。
     /// </summary>
     public static void Forget(string target)

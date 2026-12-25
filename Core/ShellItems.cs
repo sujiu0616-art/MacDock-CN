@@ -117,8 +117,6 @@ internal static class ShellItems
     static extern uint PrivateExtractIcons(string file, int index, int cx, int cy,
         IntPtr[] icons, uint[] iconIds, uint count, uint flags);
 
-    [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
-
     /// <summary>按指定边长从 exe 的资源里取第 0 号图标（Windows 会挑最接近的尺寸并缩放）。</summary>
     static BitmapSource? FromExeResource(string path, int px)
     {

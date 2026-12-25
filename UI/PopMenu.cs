@@ -100,12 +100,6 @@ internal sealed class PopMenu : IDisposable
         _watch.Tick += (_, _) => Watch();
     }
 
-    /// <summary>
-    /// 宽松排版：行更高、图标更大、左右留白更多（对齐 Windows 11 的电源菜单）。
-    /// Dock 的右键菜单保持紧凑，只有系统菜单打开它。
-    /// </summary>
-    public bool Airy { get; set; }
-
     public event Action? Closed;
 
     public bool IsOpen => _window.IsVisible;
@@ -215,7 +209,6 @@ internal sealed class PopMenu : IDisposable
             Text = header,
             FontFamily = Typo.Ui,
             FontSize = 13,
-            Margin = new Thickness(Airy ? 12 : 0, 0, 0, 0),   // 只有"图标↔文字"的间距变大
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = Frozen(Theme.IsDark ? Color.FromArgb(0xF2, 0xF2, 0xF5, 0xFF) : Color.FromArgb(0xFF, 0x1D, 0x1D, 0x20)),
             MaxWidth = MaxWidth,
@@ -521,23 +514,6 @@ internal static class WindowExtensions
 /// </summary>
 internal static class MenuWatchdog
 {
-    const int VK_LBUTTON = 0x01, VK_RBUTTON = 0x02, VK_MBUTTON = 0x04;
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    static extern short GetAsyncKeyState(int key);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    static extern bool GetCursorPos(out POINT point);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
-
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    struct POINT { public int X, Y; }
-
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    struct RECT { public int L, T, R, B; }
-
     static System.Windows.Threading.DispatcherTimer? _timer;
     static bool _wasDown;
 
@@ -585,7 +561,7 @@ internal static class MenuWatchdog
             var hwnd = menu.WindowHandle;
             if (hwnd == IntPtr.Zero) continue;
             if (!GetWindowRect(hwnd, out var r)) continue;
-            if (p.X >= r.L && p.X < r.R && p.Y >= r.T && p.Y < r.B) return true;
+            if (p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom) return true;
         }
         return false;
     }

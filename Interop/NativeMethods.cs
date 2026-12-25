@@ -145,15 +145,12 @@ internal static partial class NativeMethods
     public const uint MONITOR_DEFAULTTOPRIMARY = 1;
     public const int MDT_EFFECTIVE_DPI = 0;
 
-    // App bars
+    // App bars（ABM_GETSTATE / ABM_QUERYPOS / ABS_AUTOHIDE 已随旧任务栏隐藏逻辑删除）
     public const uint ABM_NEW = 0x0;
     public const uint ABM_REMOVE = 0x1;
-    public const uint ABM_QUERYPOS = 0x2;
     public const uint ABM_SETPOS = 0x3;
-    public const uint ABM_GETSTATE = 0x4;
     public const uint ABM_GETTASKBARPOS = 0x5;
     public const uint ABM_WINDOWPOSCHANGED = 0x9;
-    public const uint ABS_AUTOHIDE = 0x1;
     public const int ABN_POSCHANGED = 0x1;
     public const int ABN_FULLSCREENAPP = 0x2;
     public const uint ABE_LEFT = 0;
@@ -236,6 +233,35 @@ internal static partial class NativeMethods
     [DllImport("user32.dll")]
     public static extern int ReleaseDC(IntPtr hWnd, IntPtr hdc);
 
+    // 屏幕截屏（液态玻璃副本 / 启动台磨砂）：兼容 DC + DIB 段 + BitBlt
+    [DllImport("gdi32.dll")]
+    public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    public static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int width, int height);
+
+    [DllImport("gdi32.dll")]
+    public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
+
+    [DllImport("gdi32.dll")]
+    public static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+
+    [DllImport("gdi32.dll")]
+    public static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    public static extern bool BitBlt(IntPtr dst, int x, int y, int width, int height, IntPtr src, int srcX, int srcY, uint rop);
+
+    [DllImport("gdi32.dll")]
+    public static extern bool GdiFlush();
+
+    /// <summary>把本进程窗口从截屏 / 录屏里剔掉（WDA_EXCLUDEFROMCAPTURE），只能在窗口自己的进程里设。</summary>
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmFlush();
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
     public static extern void SHCreateItemFromParsingName(
         string path, IntPtr pbc, [MarshalAs(UnmanagedType.LPStruct)] Guid riid,
@@ -275,7 +301,6 @@ internal static partial class NativeMethods
     public const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2;
     public const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4;
     public const uint IMAGE_ICON = 1, LR_LOADFROMFILE = 0x10, LR_DEFAULTSIZE = 0x40;
-
     /// <summary>托盘图标在任务栏上的实际像素尺寸（150% DPI 下是 24，不是 16）。</summary>
     public const int SM_CXSMICON = 49;
 

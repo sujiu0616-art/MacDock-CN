@@ -119,18 +119,7 @@ internal static class AutoStart
     static void ReconcileCore(bool enabled)
     {
         if (enabled) EnsureCore();
-        else SetCore(false);
-    }
-
-    /// <summary>同步确保自启存在。</summary>
-    public static void Ensure()
-    {
-        int generation = Interlocked.Increment(ref _desiredGeneration);
-        lock (SchedulerGate)
-        {
-            if (generation != Volatile.Read(ref _desiredGeneration)) return;
-            EnsureCore();
-        }
+        else if (!SetCore(false)) Log.Info("Autostart off did not complete; the sign-in task may remain");
     }
 
     static void EnsureCore()
@@ -156,7 +145,6 @@ internal static class AutoStart
     public static void Set(bool enabled)
     {
         int generation = Interlocked.Increment(ref _desiredGeneration);
-        RemoveLegacyEntriesOnce();
         lock (SchedulerGate)
         {
             if (generation != Volatile.Read(ref _desiredGeneration)) return;
@@ -165,20 +153,43 @@ internal static class AutoStart
         }
     }
 
-    static void SetCore(bool enabled)
+    /// <summary>后台执行设置自启（设置页用：安全软件拦截 schtasks 时最长要等 15 秒，不能卡 UI 线程）。</summary>
+    public static void SetAsync(bool enabled)
+    {
+        int generation = Interlocked.Increment(ref _desiredGeneration);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                lock (SchedulerGate)
+                {
+                    if (generation != Volatile.Read(ref _desiredGeneration)) return;
+                    SetCore(enabled);
+                }
+            }
+            catch (Exception ex) { Log.Error(ex, "Setting the autostart entry"); }
+        });
+    }
+
+    /// <summary>打开：写 Run 键并确保登录计划任务；关闭：先删计划任务，删不掉就保留 Run 键（状态保持一致），返回 false。</summary>
+    static bool SetCore(bool enabled)
     {
         RemoveLegacyEntriesOnce();
-        WriteRunValue(enabled);
         if (enabled)
         {
+            WriteRunValue(true);
             using var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey, writable: true);
             approved?.DeleteValue(ValueName, throwOnMissingValue: false);
             EnsureLogonTask();
+            return true;
         }
-        else
+        if (!DeleteLogonTask())
         {
-            DeleteLogonTask();
+            Log.Info("Autostart off: the sign-in task could not be removed; keeping the Run entry");
+            return false;
         }
+        WriteRunValue(false);
+        return true;
     }
 
     static void WriteRunValue(bool enabled)
@@ -226,6 +237,7 @@ internal static class AutoStart
         }
         catch (Exception ex) { Log.Error(ex, "Reading legacy cleanup marker"); }
 
+        bool taskGone = false;
         try
         {
             using (var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true))
@@ -238,12 +250,14 @@ internal static class AutoStart
             using (var approved = Registry.CurrentUser.OpenSubKey(ApprovedKey, writable: true))
                 approved?.DeleteValue("WinDock", throwOnMissingValue: false);
 
-            DeleteTaskByName("WinDock", out _);
+            taskGone = DeleteTaskByName("WinDock", out string legacyDetail);
+            if (!taskGone && !string.IsNullOrWhiteSpace(legacyDetail)) Log.Info("Legacy task delete: " + legacyDetail.Trim());
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Removing the autostart entries of the first version");
         }
+        if (!taskGone) return;   // 旧任务没清掉就不写"已清理"标记，下次启动再试
 
         try
         {
@@ -376,9 +390,9 @@ internal static class AutoStart
         }
         catch
         {
-            // COM 不可用：回退一次 schtasks /Delete（WinDock 等历史清理任务的“不存在”退出码不视为失败）
+            // COM 不可用：回退一次 schtasks /Delete
             var result = RunSchtasks($"/Delete /TN \"{name}\" /F");
-            if (result.Code == 0 || name != TaskName) return true;
+            if (result.Code == 0) return true;
             detail = result.Output;
             return false;
         }

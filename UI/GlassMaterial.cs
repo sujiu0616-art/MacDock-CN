@@ -71,8 +71,8 @@ internal sealed class GlassMaterial
     /// <summary>板此刻在屏幕上的矩形（物理像素；收起时可能是负坐标，不裁 —— 位图尺寸保持不变）与圆角半径。</summary>
     RECT _plate;
     int _radius;
-    /// <summary>当前副本的截取区域（已裁到显示器内）与它的显示器。</summary>
-    RECT _region, _monitor;
+    /// <summary>当前副本的截取区域（已裁到显示器内）。</summary>
+    RECT _region;
     int _bytes;
 
     // 当前副本：截取区域上的原始像素、轻模糊、边缘用的更清晰的一份、以及重画轮廓时的临时画布。都是 ArrayPool 租的。
@@ -177,7 +177,7 @@ internal sealed class GlassMaterial
 
     void StartCapture()
     {
-        if (!ActiveRegion(out var region, out var monitor)) { Schedule(); return; }
+        if (!ActiveRegion(out var region)) { Schedule(); return; }
         int w = region.Width, h = region.Height;
         int bytes = checked(w * h * 4);
         _busy = true;
@@ -206,12 +206,12 @@ internal sealed class GlassMaterial
             {
                 if (!ok) { Return(raw); Return(soft); Return(rim); raw = soft = rim = null; }
                 if (scratch is not null) ArrayPool<byte>.Shared.Return(scratch);
-                _dispatcher.BeginInvoke(DispatcherPriority.Render, () => Captured(gen, ok, region, monitor, w, h, raw, soft, rim));
+                _dispatcher.BeginInvoke(DispatcherPriority.Render, () => Captured(gen, ok, region, w, h, raw, soft, rim));
             }
         });
     }
 
-    void Captured(int gen, bool ok, RECT region, RECT monitor, int w, int h, byte[]? raw, byte[]? soft, byte[]? rim)
+    void Captured(int gen, bool ok, RECT region, int w, int h, byte[]? raw, byte[]? soft, byte[]? rim)
     {
         _busy = false;
         if (gen != _generation || !_active)
@@ -234,7 +234,7 @@ internal sealed class GlassMaterial
             score = LiquidGlass.ChangeScore(_raw, raw, w, h, default, ReadOnlySpan<RECT>.Empty);
         Return(_raw); Return(_soft); Return(_rim);
         _raw = raw; _soft = soft; _rim = rim;
-        _region = region; _monitor = monitor; _bytes = bytes;
+        _region = region; _bytes = bytes;
         var mean = LiquidGlass.Mean(_raw!, w, h, new RECT(_plate.Left - region.Left, _plate.Top - region.Top, _plate.Right - region.Left, _plate.Bottom - region.Top));
         _onMean(mean.R, mean.G, mean.B);
         if (_firstCopy)
@@ -260,7 +260,7 @@ internal sealed class GlassMaterial
 
     void StartProbe(bool resync)
     {
-        if (!ActiveRegion(out var region, out var monitor)) { Schedule(); return; }
+        if (!ActiveRegion(out var region)) { Schedule(); return; }
         RECT plate = _plate;
         RECT[] masks = OtherPlates(region);
         _busy = true;
@@ -291,9 +291,9 @@ internal sealed class GlassMaterial
     }
 
     /// <summary>截取/探测用的区域：现有副本的原始像素盖得住板就用现有的（区域稳定、不重复分配），否则围着板的可见部分重新划。</summary>
-    bool ActiveRegion(out RECT region, out RECT monitor)
+    bool ActiveRegion(out RECT region)
     {
-        monitor = MonitorOf(_plate);
+        var monitor = MonitorOf(_plate);
         var vis = Intersect(_plate, monitor);
         if (vis.Width <= 0 || vis.Height <= 0) { region = default; return false; }
         if (_raw is not null && _region.Width > 0 && Covered(_plate, _region, monitor)) { region = _region; return true; }
@@ -337,7 +337,7 @@ internal sealed class GlassMaterial
     {
         Return(_raw); Return(_soft); Return(_rim); Return(_pixels);
         _raw = _soft = _rim = _pixels = null;
-        _region = _monitor = default;
+        _region = default;
         _bytes = 0;
         Bitmap = null;
         BitmapRect = default;

@@ -53,8 +53,6 @@ internal sealed class LaunchpadWindow : Window
     static readonly Brush LightSelected = Frozen(0x00, 0x00, 0x00, 0x24);
     static readonly Brush DarkOutline = Frozen(0xFF, 0xFF, 0xFF, 0x24);
     static readonly Brush LightOutline = Frozen(0x00, 0x00, 0x00, 0x1F);
-    static readonly Brush DarkBubble = Frozen(0x0A, 0x0A, 0x0E, 0xCC);
-    static readonly Brush LightBubble = Frozen(0xFF, 0xFF, 0xFF, 0xE6);
     static readonly Brush DarkDotOn = Frozen(0xFF, 0xFF, 0xFF, 0xE6);
     static readonly Brush DarkDotOff = Frozen(0xFF, 0xFF, 0xFF, 0x4D);
     static readonly Brush LightDotOn = Frozen(0x00, 0x00, 0x00, 0xC8);
@@ -82,7 +80,7 @@ internal sealed class LaunchpadWindow : Window
     readonly ScaleTransform _entrance = new(1, 1);   // 保持 1：不做整屏缩放动画
     readonly CancellationTokenSource _cancel = new();
     readonly List<TileView> _tiles = [];
-    readonly Brush _text, _subtle, _tileHover, _tileSelected, _tileOutline, _bubble, _bubbleText, _dotOn, _dotOff;
+    readonly Brush _text, _subtle, _tileHover, _tileSelected, _tileOutline, _dotOn, _dotOff;
 
     List<LaunchpadEntry> _all = [];
     List<LaunchpadEntry> _results = [];
@@ -112,8 +110,6 @@ internal sealed class LaunchpadWindow : Window
         _tileHover = dark ? DarkHover : LightHover;
         _tileSelected = dark ? DarkSelected : LightSelected;
         _tileOutline = dark ? DarkOutline : LightOutline;
-        _bubble = dark ? DarkBubble : LightBubble;
-        _bubbleText = dark ? DarkText : LightText;
         _dotOn = dark ? DarkDotOn : LightDotOn;
         _dotOff = dark ? DarkDotOff : LightDotOff;
 

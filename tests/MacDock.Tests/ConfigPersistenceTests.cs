@@ -27,10 +27,13 @@ public class ConfigPersistenceTests : IDisposable
 
     static string SeedConfig(int itemCount = 1)
     {
-        var config = new DockConfig();
-        for (int i = 0; i < itemCount; i++)
-            config.Items.Add(new DockItemConfig { Name = $"App{i}", Target = $@"C:\seed\app{i}.exe" });
-        Assert.True(config.Save());
+        Assert.True(DockConfig.TryUpdate(config =>
+        {
+            config.Items.Clear();
+            for (int i = 0; i < itemCount; i++)
+                config.Items.Add(new DockItemConfig { Name = $"App{i}", Target = $@"C:\seed\app{i}.exe" });
+            return true;
+        }));
         return File.ReadAllText(DockConfig.FilePath);
     }
 
@@ -63,7 +66,6 @@ public class ConfigPersistenceTests : IDisposable
 
         var degraded = DockConfig.LoadOrCreate();
         Assert.True(degraded.IsDegradedUnsaved);
-        Assert.False(degraded.Save());
         Assert.False(DockConfig.TryUpdate(c => { c.Items.Clear(); return true; }));
         Assert.False(PinnedEntries.Pin([ExeInSystem32("notepad.exe")]) >= 0);
 

@@ -5,13 +5,9 @@ namespace MacDock.Core;
 /// <summary>
 /// 配置 / 日志 / 缓存所在的数据目录。
 ///
-/// 默认是 <c>%APPDATA%\MacDock</c>（Windows 的惯例位置）。启动器可以用环境变量
-/// <c>MACDOCK_HOME</c> 把它指到别处 —— 本机安装就是这么做的：程序装在 <c>D:\MacDock\app</c>、
-/// 运行时在 <c>D:\MacDock\runtime</c>、数据在 <c>D:\MacDock\data</c>，整个 app 不往 C 盘写东西
-/// （2026-11-28 用户要求"不要散落在 C 盘"）。
-///
-/// 只认环境变量、不认注册表里跑的当前目录：启动器（<c>MacDock.vbs</c>）设好后传下来，
-/// 命令行走同一个进程树，所以 <c>--add-to-dock</c>、<c>--quit</c> 这些也会落到同一份配置上。
+/// 默认是 <c>%APPDATA%\MacDock</c>（Windows 的惯例位置）。安装版/测试可以用环境变量
+/// <c>MACDOCK_HOME</c> 把它指到别处；命令行走同一个进程树，所以 <c>--add-to-dock</c>、<c>--quit</c>
+/// 这些也会落到同一份配置上。exe 旁带 <c>data</c> 目录的旧安装继续用那里（升级后数据不劈成两份）。
 /// </summary>
 internal static class AppPaths
 {

@@ -1,4 +1,5 @@
-using System.Runtime.InteropServices;
+using MacDock.Interop;
+using static MacDock.Interop.NativeMethods;
 
 namespace MacDock.Core;
 
@@ -11,24 +12,6 @@ namespace MacDock.Core;
 /// </summary>
 internal sealed class ForegroundWatcher : IDisposable
 {
-    const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
-    const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
-    const int OBJID_WINDOW = 0;
-    const uint WINEVENT_OUTOFCONTEXT = 0x0000;
-    const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
-
-    delegate void WinEventProc(IntPtr hook, uint eventId, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
-
-    [DllImport("user32.dll")]
-    static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr module,
-        WinEventProc callback, uint processId, uint threadId, uint flags);
-
-    [DllImport("user32.dll")]
-    static extern bool UnhookWinEvent(IntPtr hook);
-
-    [DllImport("user32.dll")]
-    static extern IntPtr GetForegroundWindow();
-
     readonly Action _onChanged;
     WinEventProc? _proc;
     IntPtr _foregroundHook, _moveHook;

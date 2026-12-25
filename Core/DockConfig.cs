@@ -95,31 +95,19 @@ internal sealed class DockSettings
         MagnifiedSize = Math.Round(IconSize * ratio);
     }
 
-    public static string NormalizePosition(string? value) => (value ?? "").Trim().ToLowerInvariant() switch
+    static string NormalizeChoice(string? value, string fallback, params string[] allowed)
     {
-        "bottom" => "bottom",
-        _ => "top",
-    };
+        string v = (value ?? "").Trim().ToLowerInvariant();
+        return Array.IndexOf(allowed, v) >= 0 ? v : fallback;
+    }
 
-    public static string NormalizeIslandPosition(string? value) => (value ?? "").Trim().ToLowerInvariant() switch
-    {
-        "top" => "top",
-        "bottom" => "bottom",
-        _ => "auto",
-    };
+    public static string NormalizePosition(string? value) => NormalizeChoice(value, "top", "top", "bottom");
 
-    public static string NormalizeDesktopExitStyle(string? value) => (value ?? "").Trim().ToLowerInvariant() switch
-    {
-        "instant" => "instant",
-        _ => "slide",
-    };
+    public static string NormalizeIslandPosition(string? value) => NormalizeChoice(value, "auto", "auto", "top", "bottom");
 
-    public static string NormalizeTheme(string? mode) => (mode ?? "").Trim().ToLowerInvariant() switch
-    {
-        "dark" => "dark",
-        "light" => "light",
-        _ => "system",
-    };
+    public static string NormalizeDesktopExitStyle(string? value) => NormalizeChoice(value, "slide", "slide", "instant");
+
+    public static string NormalizeTheme(string? mode) => NormalizeChoice(mode, "system", "system", "light", "dark");
 
     public void Clamp()
     {
@@ -547,19 +535,6 @@ internal sealed class DockConfig
         AppOverrides.Clear();
         AppOverrides.AddRange(unique);
         return true;
-    }
-
-    public bool Save()
-    {
-        if (IsDegradedUnsaved)
-        {
-            Log.Info("Configuration save refused: original file was not readable and remains untouched");
-            return false;
-        }
-        Mutex? gate = AcquireConfigLockQuietly(TimeSpan.FromSeconds(5));
-        if (gate is null) return false;
-        try { return SaveCore(this); }
-        finally { ReleaseConfigLock(gate); }
     }
 
     /// <summary>唯一临时文件 + 落盘刷新 + 原子替换；只在持有配置锁或单线程初始化时调用。</summary>

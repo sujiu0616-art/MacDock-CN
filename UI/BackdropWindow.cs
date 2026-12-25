@@ -222,17 +222,6 @@ internal sealed class BackdropWindow : Window
         _lastPlate = new RECT(-1, -1, -1, -1);
     }
 
-    /// <summary>开机时用：把整块玻璃（含阴影）从不透明到淡入（只在 --autostart 首帧调用一次）。</summary>
-    public void FadeIn(int ms)
-    {
-        _outer.Opacity = 0;
-        _outer.BeginAnimation(UIElement.OpacityProperty,
-            new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(ms))
-            {
-                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut },
-            });
-    }
-
     /// <summary>
     /// 开机首帧之前预置滑入起始位移：避免背板在终点位置先画出来，等 OnContentRendered 才瞬移回屏外。
     /// </summary>
@@ -305,9 +294,6 @@ internal sealed class BackdropWindow : Window
         };
         timer.Start();
     }
-
-    /// <summary>Kept for the dock's "come back from sleep" path; a layered window has no frame to refresh.</summary>
-    public void Reactivate() { }
 
     /// <summary>Draws the plate's soft shadow, liquid-glass copy and glass layers in one element.</summary>
     sealed class PlateVisual : FrameworkElement

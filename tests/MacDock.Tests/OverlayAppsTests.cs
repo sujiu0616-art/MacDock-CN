@@ -35,13 +35,13 @@ public class OverlayAppsTests
     [Fact]
     public void Shell_menus_hold_the_dock_open()
     {
-        // 用户口径：任务栏托盘、桌面/任务栏右键菜单在屏时 Dock 不许收起
-        Assert.True(OverlayApps.ShouldHoldDockOpen("Xaml_WindowedPopupClass"));
-        Assert.True(OverlayApps.ShouldHoldDockOpen("NotifyIconOverflowWindow"));
-        Assert.True(OverlayApps.ShouldHoldDockOpen("TopLevelWindowForOverflowXamlIsland"));
+        // 用户口径：任务栏托盘、桌面/任务栏右键菜单在屏时 Dock 不许收起（DockWindow 按这份名单 FindWindow）
+        var hold = OverlayApps.HoldDockClassNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("Xaml_WindowedPopupClass", hold);
+        Assert.Contains("NotifyIconOverflowWindow", hold);
+        Assert.Contains("TopLevelWindowForOverflowXamlIsland", hold);
         // 常驻可见的宿主窗/真实应用不能按住 Dock
-        Assert.False(OverlayApps.ShouldHoldDockOpen("XamlExplorerHostIslandWindow"));
-        Assert.False(OverlayApps.ShouldHoldDockOpen("Chrome_WidgetWin_1"));
-        Assert.False(OverlayApps.ShouldHoldDockOpen(null));
+        Assert.DoesNotContain("XamlExplorerHostIslandWindow", hold);
+        Assert.DoesNotContain("Chrome_WidgetWin_1", hold);
     }
 }

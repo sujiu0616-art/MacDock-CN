@@ -1418,25 +1418,6 @@ internal sealed class MusicIslandWindow : Window
     public bool LostTopmost =>
         _topmost && _hwnd != IntPtr.Zero && ((long)GetWindowLongPtr(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
 
-    public bool IsCoveredByOtherTopmost()
-    {
-        if (!_topmost || _hwnd == IntPtr.Zero || !IsShown) return false;
-        var pill = ScreenPillRectPx();
-        if (pill.Width <= 0 || pill.Height <= 0) return false;
-        int left = pill.Left, top = pill.Top, right = pill.Right, bottom = pill.Bottom;
-        uint self = (uint)Environment.ProcessId;
-        for (var h = MacDock.Interop.NativeMethods.GetWindow(_hwnd, GW_HWNDPREV); h != IntPtr.Zero; h = MacDock.Interop.NativeMethods.GetWindow(h, GW_HWNDPREV))
-        {
-            if (!IsWindowVisible(h) || IsIconic(h) || IsCloaked(h)) continue;
-            if (((long)GetWindowLongPtr(h, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) continue;
-            GetWindowThreadProcessId(h, out uint pid);
-            if (pid == self) continue;
-            if (!GetWindowRect(h, out var other) || other.Width <= 0 || other.Height <= 0) continue;
-            if (other.Left < right && other.Right > left && other.Top < bottom && other.Bottom > top) return true;
-        }
-        return false;
-    }
-
     /// <summary>
     /// 是否有别的**应用**置顶窗口排在岛上面（哪怕现在还没在矩形上重叠）。
     /// ZCode 这类 WS_EX_TOPMOST 窗口窗口化时不压岛，但一旦最大化就会瞬间盖住岛；必须提前把岛排回它上面，
@@ -1446,6 +1427,8 @@ internal sealed class MusicIslandWindow : Window
     {
         if (!_topmost || _hwnd == IntPtr.Zero || !IsShown) return false;
         uint self = (uint)Environment.ProcessId;
+        // 只看岛所在那块显示器上的置顶窗口：别的屏上的置顶工具不该让岛每次都抬一遍并写日志。
+        var bounds = _display.Bounds;
         for (var h = MacDock.Interop.NativeMethods.GetWindow(_hwnd, GW_HWNDPREV); h != IntPtr.Zero; h = MacDock.Interop.NativeMethods.GetWindow(h, GW_HWNDPREV))
         {
             if (!IsWindowVisible(h) || IsIconic(h) || IsCloaked(h)) continue;
@@ -1453,6 +1436,8 @@ internal sealed class MusicIslandWindow : Window
             GetWindowThreadProcessId(h, out uint pid);
             if (pid == self) continue;
             if (OverlayApps.IsShellHostClass(GetClassName(h))) continue;
+            if (!GetWindowRect(h, out var other)) continue;
+            if (other.Right <= bounds.Left || other.Left >= bounds.Right || other.Bottom <= bounds.Top || other.Top >= bounds.Bottom) continue;
             return true;
         }
         return false;
@@ -1760,6 +1745,7 @@ internal sealed class MusicIslandWindow : Window
         static readonly double[] Periods = [0.42, 0.55, 0.37, 0.50];
         readonly SquircleSurface[] _bars = new SquircleSurface[4];
         readonly ScaleTransform[] _scales = new ScaleTransform[4];
+        bool _playingSet, _playing;
 
         public EqualizerVisual(double height, double barWidth, double gap)
         {
@@ -1789,6 +1775,10 @@ internal sealed class MusicIslandWindow : Window
 
         public void SetPlaying(bool playing)
         {
+            // SMTC 每次刷新时间轴都会重新通知一次曲目；播放状态没变就别把四根声浪条打回起点重放。
+            if (_playingSet && _playing == playing) return;
+            _playingSet = true;
+            _playing = playing;
             Opacity = playing ? 1 : 0.55;
             for (int i = 0; i < _bars.Length; i++)
             {

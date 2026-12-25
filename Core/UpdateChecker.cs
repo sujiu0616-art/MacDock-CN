@@ -286,6 +286,12 @@ internal static class UpdateChecker
         }
         try
         {
+            if (!Authenticode.VerifyUpdatePackage(setupPath, out string signError))
+            {
+                error = Loc.T("The update package signature could not be verified: {0}", signError);
+                Log.Error(new InvalidOperationException(signError), "Verifying the downloaded update installer");
+                return false;
+            }
             string dir = Path.GetDirectoryName(Environment.ProcessPath ?? "") ?? "";
             string args = "/SILENT /CLOSEAPPLICATIONS /NORESTART /RELAUNCH=1";
             if (dir.Length > 0) args += $" /DIR=\"{dir.TrimEnd('\\')}\"";

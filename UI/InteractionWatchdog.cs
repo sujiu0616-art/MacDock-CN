@@ -1,7 +1,8 @@
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Windows.Threading;
 using MacDock.Core;
+using MacDock.Interop;
+using static MacDock.Interop.NativeMethods;
 
 namespace MacDock.UI;
 
@@ -15,31 +16,16 @@ namespace MacDock.UI;
 internal static class InteractionWatchdog
 {
     const int ProbeIntervalMs = 2000;
-    const uint WM_NULL = 0x0000;
-    const uint SMTO_ABORTIFHUNG = 0x0002;
 
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);
-    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int count);
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
-    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
-    [DllImport("user32.dll", SetLastError = true)]
-    static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
 
-    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
-    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
-
-    static Dispatcher? _dispatcher;
     static long _lastReport;
 
-    public static void Start(Dispatcher dispatcher)
+    public static void Start()
     {
-        _dispatcher = dispatcher;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ProbeIntervalMs) };
-        timer.Tick += (_, _) => Probe();
+        // 探针里 SendMessageTimeout 最长等 250ms；放后台线程，别拖 UI 线程
+        timer.Tick += (_, _) => _ = Task.Run(Probe);
         timer.Start();
     }
 
@@ -54,8 +40,8 @@ internal static class InteractionWatchdog
             if (pid == Environment.ProcessId) return;   // 我们自己的窗口不算
 
             string process = ProcessName(pid);
-            string className = ClassName(foreground);
-            string title = WindowTitle(foreground);
+            string className = GetClassName(foreground);
+            string title = GetWindowTitle(foreground);
 
             // 1) 消息泵还活着吗
             var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -79,7 +65,7 @@ internal static class InteractionWatchdog
             GetWindowThreadProcessId(hit, out uint hitPid);
             if (hitPid == Environment.ProcessId) return;
             string hitProcess = ProcessName(hitPid);
-            string hitClass = ClassName(hit);
+            string hitClass = GetClassName(hit);
             // 截图遮罩/壳宿主的全屏窗口本来就在接鼠标：那不是"抢走点击"，别把它记成故障
             // （2026-11-28：按一次截图就多一条 `点击被 SnippingTool/XamlWindow 抢走`）。
             if (OverlayApps.IsNotAppForeground(hitProcess, hitClass)) return;
@@ -100,20 +86,4 @@ internal static class InteractionWatchdog
     }
 
     static string ProcessName(uint pid) => ProcessNames.Of(pid);
-
-    static string ClassName(IntPtr hwnd)
-    {
-        var buffer = new StringBuilder(160);
-        _ = GetClassName(hwnd, buffer, buffer.Capacity);
-        return buffer.ToString();
-    }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int count);
-
-    static string WindowTitle(IntPtr hwnd)
-    {
-        var buffer = new StringBuilder(160);
-        _ = GetWindowText(hwnd, buffer, buffer.Capacity);
-        return buffer.ToString();
-    }
 }

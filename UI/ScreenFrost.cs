@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
@@ -13,37 +12,12 @@ namespace MacDock.UI;
 /// 屏幕磨砂：在启动台**打开之前**把屏幕抓一张、缩小、模糊一次，当成它的背景。
 ///
 /// 为什么这么做：macOS 的启动台是"全屏 + 强模糊"的 vibrancy，背后是桌面/窗口的真实内容。
-/// Windows 给不了我们这个（DWM 的系统模糊在这台 Win11 上渲染成不透明深色，accent 模糊同样不работ），
+/// Windows 给不了我们这个（DWM 的系统模糊在这台 Win11 上渲染成不透明深色，accent 模糊同样不行），
 /// 而启动台一旦打开就铺满整屏、背后的东西不再变化 —— 所以抓一次屏、模糊一次就够了：
 /// 真透明、零持续开销，也不会像"裁壁纸"那样在窗口跑到后面时露馅。
 /// </summary>
 internal static class ScreenFrost
 {
-    [StructLayout(LayoutKind.Sequential)]
-    struct BITMAPINFO
-    {
-        public int Size;
-        public int Width;
-        public int Height;
-        public short Planes;
-        public short BitCount;
-        public int Compression;
-        public int SizeImage;
-        public int XPelsPerMeter;
-        public int YPelsPerMeter;
-        public int ClrUsed;
-        public int ClrImportant;
-    }
-
-    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
-    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
-    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
-    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int width, int height);
-    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
-    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
-    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
-    [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
-
     const uint SRCCOPY = 0x00CC0020;
 
     /// <summary>

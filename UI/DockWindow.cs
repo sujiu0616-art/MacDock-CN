@@ -41,7 +41,6 @@ internal sealed class DockWindow : Window
     /// <summary>The launchpad covers the screen: the dock (and its plate) stay out of the way.</summary>
     bool _launchpadOpen;
     readonly List<DockItem> _pinned = [];
-    readonly List<DockItem> _running = [];      // open but not pinned, after the separator
     readonly List<DockItem> _folders = [];      // stacks, between the open apps and the trash
     readonly DockItem _trash = DockItem.CreateTrash();
     readonly List<DockItem> _entries = [];      // what is on screen, in order
@@ -306,6 +305,7 @@ internal sealed class DockWindow : Window
 
     // Monitors: the dock's monitor (empty = the primary), where it was last placed, and the layout of all monitors
     string _displayName;
+    Display? _currentDisplayCache;
     string _chosenDisplay;
     IntPtr _placedMonitor;
     string _displayLayout = "";
@@ -494,6 +494,7 @@ internal sealed class DockWindow : Window
         _hideSpring.Snap(_hide);
 
         _displayName = _chosenDisplay = config.Settings.Display;
+        _currentDisplayCache = null;
         _displayCheck.Tick += (_, _) =>
         {
             _displayCheck.Stop();
@@ -570,8 +571,9 @@ internal sealed class DockWindow : Window
             CheckStuckTaskSwitcher();
         };
         UiWatchdog.Start(Dispatcher);
-        InteractionWatchdog.Start(Dispatcher);
+        InteractionWatchdog.Start();
         _fullscreenCheck.Start();
+        _shellGuard.Start();
 
         // 事件驱动：前台一变就立刻判断（有些播放器不发 appbar 通知，靠轮询会慢半拍）
         _foregroundWatcher = new ForegroundWatcher(() =>
@@ -1017,7 +1019,7 @@ internal sealed class DockWindow : Window
     }
 
     /// <summary>The monitor the dock is on: the one chosen (or reached by the pointer), else the primary.</summary>
-    Display CurrentDisplay() => Displays.ByNameOrPrimary(_displayName);
+    Display CurrentDisplay() => _currentDisplayCache ??= Displays.ByNameOrPrimary(_displayName);
 
     /// <summary>Win+D：自动隐藏模式照旧回桌面；仅桌面常驻模式下冻结最大化判定，Dock 保持原状（不弹也不收）。</summary>
     void OnWinShowDesktop()
@@ -1045,7 +1047,7 @@ internal sealed class DockWindow : Window
     /// </summary>
     void ShowDesktopSurface(string reason)
     {
-        if (_launchpadOpen || _suppressedByNativeTaskbar) return;
+        if (_launchpadOpen) return;
         // 仅桌面常驻：Win+D / 显示桌面不参与 Dock 的显隐（不锁桌面、不强行拉起、不触发布局动画）
         if (DesktopOnly) return;
         bool changed = false;
@@ -1072,7 +1074,7 @@ internal sealed class DockWindow : Window
     void ReconcileShowDesktop()
     {
         _showDesktopCheck?.Stop();
-        if (_launchpadOpen || _suppressedByNativeTaskbar) return;
+        if (_launchpadOpen) return;
         _anyWindowAt = 0;
         bool onDesktop = !AnyVisibleAppWindow();
         if (onDesktop)
@@ -1094,7 +1096,7 @@ internal sealed class DockWindow : Window
     {
         // _fullscreen 时也要跳过：全屏应用在前面时是我们主动收起的，
         // 这里每 5 秒一次"看不见就显示回来"会把 Dock 又拉出来。
-        if (_hwnd == IntPtr.Zero || _launchpadOpen || _suppressedByNativeTaskbar) return;
+        if (_hwnd == IntPtr.Zero || _launchpadOpen) return;
 
         // 全屏标志可能是"粘住"的：游戏退出、Win+D 显示桌面之后，前台已经不是全屏窗口，
         // 但 _fullscreen 仍为 true，于是这条守卫一直跳过，Dock 再也回不来。
@@ -1224,11 +1226,16 @@ internal sealed class DockWindow : Window
         try
         {
             var config = DockConfig.LoadOrCreate();
+            if (config.IsDegradedUnsaved)
+            {
+                // 读不到原文件时 LoadOrCreate 会返回默认骨架：不能拿它盖掉运行中的固定项和设置。
+                Log.Error(new IOException("configuration could not be read"), "Dock reload skipped");
+                return;
+            }
             // 原位同步到同一个 _config 和 Settings 实例上：设置窗口一直持有 _config.Settings，
             // 若在这里换掉 _config 引用，设置窗口后续改动会写进已经脱钩的旧对象。
             _config.CopyFrom(config);
             _pinned.Clear();
-            _running.Clear();
             foreach (var itemConfig in config.Items)
                 _pinned.Add(new DockItem(itemConfig, config.AppOverrideFor(itemConfig.Target)));
             UpdatePinnedAvailability(immediate: true);
@@ -1252,20 +1259,64 @@ internal sealed class DockWindow : Window
     /// 所以外接盘暂时离线不会丢固定项，软件重装后图标也会自己回来。
     /// 与启动台手动条目的 <see cref="TargetProbe.Exists"/> 共用同一套判据；2 秒节流，拖拽中跳过。
     /// </summary>
+    bool _pinnedProbeBusy;
+
     void UpdatePinnedAvailability(bool immediate = false)
     {
         if (!immediate)
         {
-            if (_dragging) return;
+            if (_dragging || _pinnedProbeBusy) return;
             long clock = Environment.TickCount64;
             if (clock - _pinnedCheckAt < 2000) return;
             _pinnedCheckAt = clock;
+            var snapshot = new List<(DockItem Item, bool Known)>();
+            foreach (var item in _pinned.Concat(_folders))
+            {
+                if (item.IsGhost || item.IsStart || item.IsTrash) continue;
+                snapshot.Add((item, item.IsWebApp || item.IsRunning));
+            }
+            if (snapshot.Count == 0) return;
+            _pinnedProbeBusy = true;
+            // 探测目标是否存在会碰文件系统 / 快捷方式 / shell：放后台线程，结果回 UI 线程应用
+            // （固定项里可能有断开的网络路径，不能每 2 秒在 UI 线程上卡一次）。
+            Task.Run(() =>
+            {
+                List<bool> exists;
+                try
+                {
+                    exists = new List<bool>(snapshot.Count);
+                    foreach (var (item, known) in snapshot) exists.Add(known || TargetProbe.Exists(item.Target));
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "Probing pinned targets");
+                    Dispatcher.BeginInvoke(new Action(() => _pinnedProbeBusy = false));
+                    return;
+                }
+                Dispatcher.BeginInvoke(new Action(() => ApplyPinnedAvailability(snapshot, exists, immediate: false)));
+            });
+            return;
         }
-        bool changed = false;
+        var all = new List<(DockItem Item, bool Known)>();
+        var presentList = new List<bool>();
         foreach (var item in _pinned.Concat(_folders))
         {
             if (item.IsGhost || item.IsStart || item.IsTrash) continue;
-            bool present = item.IsWebApp || item.IsRunning || TargetProbe.Exists(item.Target);
+            all.Add((item, false));
+            presentList.Add(item.IsWebApp || item.IsRunning || TargetProbe.Exists(item.Target));
+        }
+        ApplyPinnedAvailability(all, presentList, immediate: true);
+    }
+
+    void ApplyPinnedAvailability(List<(DockItem Item, bool Known)> items, List<bool> exists, bool immediate)
+    {
+        _pinnedProbeBusy = false;
+        bool changed = false;
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i].Item;
+            if (!_pinned.Contains(item) && !_folders.Contains(item)) continue;   // 探测期间列表已重载
+            bool present = exists[i];
             double want = present ? 1 : 0;
             bool stateChanged = Math.Abs(item.TargetPresence - want) > 0.001;
             bool presenceChanged = immediate && Math.Abs(item.Presence - want) > 0.001;
@@ -1302,25 +1353,19 @@ internal sealed class DockWindow : Window
         // 否则"关掉菜单再开一个应用"要等一秒多 Dock 才开始收（2026-11-30 用户：收得有点慢）。
         _anyWindowAt = 0;
         _maxWindowCheckAt = 0;
-        foreach (var item in _pinned.Concat(_running)) item.Windows.Clear();
+        foreach (var item in _pinned) item.Windows.Clear();
 
         foreach (var window in _tracker.Windows.OrderByDescending(w => w.LastActivated))
         {
-            var owner = _pinned.FirstOrDefault(p => p.Identity.Matches(window.Identity))
-                        ?? _running.FirstOrDefault(r => r.Identity.Matches(window.Identity));
-            if (owner is null)
-            {
-                // 未固定的应用不再临时出现在 Dock 里：顶部 Windows 原生任务栏已经在显示它们。
-                // Dock 只保留用户自己固定的项（想要的话在图标右键里"在程序坞中保留"）。
-                continue;
-            }
+            // 未固定的应用不进 Dock：顶部 Windows 原生任务栏已经在显示它们。
+            var owner = _pinned.FirstOrDefault(p => p.Identity.Matches(window.Identity));
+            if (owner is null) continue;
             owner.Windows.Add(window);
         }
 
         double now = Now;
-        foreach (var item in _running) item.TargetPresence = item.IsRunning ? 1 : 0;
         bool stoppedLaunch = false;
-        foreach (var item in _pinned.Concat(_running))
+        foreach (var item in _pinned)
         {
             if (item.IsRunning && item.Bounce.Kind == BounceKind.Launch)
             {
@@ -1341,7 +1386,7 @@ internal sealed class DockWindow : Window
     /// <summary>The dock icon of the app that owns <paramref name="hwnd"/>, in screen pixels: where its minimize animation ends.</summary>
     RECT? MinimizeTargetFor(IntPtr hwnd)
     {
-        var owner = _pinned.Concat(_running).FirstOrDefault(i => i.Windows.Any(w => w.Handle == hwnd));
+        var owner = _pinned.FirstOrDefault(i => i.Windows.Any(w => w.Handle == hwnd));
         int index = owner is null ? -1 : _entries.IndexOf(owner);
         if (index < 0 || _layout.Sizes.Length <= index) return null;
         var r = ToWindow(_layout.Starts[index], _iconBase, _layout.Sizes[index], _layout.Sizes[index]);
@@ -1472,7 +1517,7 @@ internal sealed class DockWindow : Window
     {
         double now = Now;
         bool stopped = false;
-        foreach (var item in _pinned.Concat(_running))
+        foreach (var item in _pinned)
         {
             if (item.Bounce.Kind != BounceKind.Launch) continue;
             item.Bounce.Stop(now);
@@ -1490,7 +1535,7 @@ internal sealed class DockWindow : Window
     /// </summary>
     void StartBounce(DockItem item, BounceKind kind, IntPtr sourceWindow = default, uint sourcePid = 0)
     {
-        foreach (var other in _pinned.Concat(_running))
+        foreach (var other in _pinned)
         {
             if (!ReferenceEquals(other, item) && other.Bounce.IsActive) other.Bounce.Stop(Now);
         }
@@ -1510,7 +1555,7 @@ internal sealed class DockWindow : Window
     /// <summary>应用进程已消失（窗口被销毁 / 用任务栏“结束任务”杀掉）时收掉它的通知呼吸。</summary>
     void ReapDeadAttentionBounces(double now)
     {
-        foreach (var item in _pinned.Concat(_running))
+        foreach (var item in _pinned)
         {
             if (item.Bounce.Kind != BounceKind.Attention || AttentionWindowAlive(item.Bounce)) continue;
             Log.Info($"Bounce: attention stopped, {item.Name} 的窗口/进程已消失");
@@ -1563,7 +1608,7 @@ internal sealed class DockWindow : Window
     void StopAttentionBounces(string reason)
     {
         bool stopped = false;
-        foreach (var item in _pinned.Concat(_running))
+        foreach (var item in _pinned)
         {
             if (item.Bounce.Kind != BounceKind.Attention) continue;
             item.Bounce.Stop(Now);
@@ -1719,7 +1764,7 @@ internal sealed class DockWindow : Window
     }
 
     DockItem? OwnerOf(TrackedWindow window) =>
-        _pinned.Concat(_running).FirstOrDefault(i => i.Windows.Contains(window));
+        _pinned.FirstOrDefault(i => i.Windows.Contains(window));
 
     /// <summary>Pinned apps, then (if any) the separator and the running unpinned apps.</summary>
     void RebuildEntries()
@@ -1727,7 +1772,6 @@ internal sealed class DockWindow : Window
         _entries.Clear();
         _entries.AddRange(_pinned);
         // No separator slots: the old vertical rules and the wide gaps they reserved are gone.
-        _entries.AddRange(_running);
         _entries.AddRange(_folders);
         _entries.Add(_trash);
 
@@ -1837,7 +1881,7 @@ internal sealed class DockWindow : Window
         // 用 _hide 的中间值会在动画途中反复触发。
         // "桌面上有没有窗口"直接枚举屏幕上的可见顶层窗口。
         //
-        // 不能只看 _running：那是 Dock **追踪到的**窗口列表，扩展到 Dock 之外运行的程序
+        // 不能只看 _pinned：那是 Dock **追踪到的**窗口列表，扩展到 Dock 之外运行的程序
         // （UWP、全屏游戏、从别处启动的进程）不会进来，Dock 会误以为在桌面、不收起。
         // 也不能只看前台窗口类名：XamlExplorerHostIslandWindow_WASDK 是 Win11 的 shell 宿主，
         // 开始菜单、通知中心、任务栏交互时都是它在前台，白名单一放进去 onDesktop 就恒为 true。
@@ -1960,8 +2004,6 @@ internal sealed class DockWindow : Window
             RebuildEntries();
             busy = true;
         }
-        if (_running.RemoveAll(r => r.Presence == 0 && r.TargetPresence == 0) > 0)
-            RebuildEntries();
 
         UpdateFrame();
         // Shared top-edge stage: drive the island's downward yield from the same _hide spring that
@@ -1984,28 +2026,6 @@ internal sealed class DockWindow : Window
         }
     }
 
-    /// <summary>
-    /// macOS Dock 弹跳的实测关键帧，归一化到 0..1。phase 是 0..1 的循环相位。
-    /// 原始数据（kFactorsMaxValue=128）：先 0→184→0 的大跳，再 0→32→0 的小回落。
-    /// 注意：**当前没有任何调用点**（弹跳实际由 `Core/Bouncer.cs` 驱动）。留着是因为这组数据是
-    /// 实测出来的，删了就得重测；要用就把它接进 Bouncer（2026-11-29 审计确认零引用）。
-    /// </summary>
-    static readonly double[] BounceCurve =
-    [
-        0, 83, 100, 114, 124, 138, 156, 184, 156, 138, 124, 114, 100, 83, 32, 0,
-        0, 18, 28, 32, 28, 18, 0,
-    ];
-
-    /// <summary>未接入：见 <see cref="BounceCurve"/>。</summary>
-    static double SampleBounce(double phase)
-    {
-        phase -= Math.Floor(phase);
-        double x = phase * (BounceCurve.Length - 1);
-        int i = (int)x;
-        int j = Math.Min(i + 1, BounceCurve.Length - 1);
-        double f = x - i;
-        return (BounceCurve[i] * (1 - f) + BounceCurve[j] * f) / 184.0;
-    }
     /// <summary>Exponential ease towards the target; snaps when close enough.</summary>
     static double Approach(double current, double target, double dt, double tau)
     {
@@ -2903,8 +2923,7 @@ internal sealed class DockWindow : Window
         {
             var options = menu.AddSubmenu(Loc.T("Options"));
             bool canPin = item.Pinned || !string.IsNullOrEmpty(item.Target);
-            options.Add(Loc.T("Keep in Dock"), () => { if (item.Pinned) Unpin(item); else Pin(item); },
-                isChecked: item.Pinned, enabled: canPin);
+            options.Add(Loc.T("Keep in Dock"), () => Unpin(item), isChecked: item.Pinned, enabled: canPin);
             // 打游戏勿扰：窗口化的游戏没有几何特征，Game Bar 认过的那批已经自动生效（Core/GameLibrary.cs），
             // 剩下没被它收录的（私服、绿色版、小游戏启动器）在运行中的图标上手动标一次即可。
             string? gameExe = GameExeOf(item);
@@ -3171,7 +3190,7 @@ internal sealed class DockWindow : Window
     {
         _config.Settings.StartWithWindows = on;
         SaveConfigDelta(c => { c.Settings.StartWithWindows = on; return true; }, "start with windows");
-        AutoStart.Set(on);
+        AutoStart.SetAsync(on);
     }
 
     /// <summary>Starts/stops the generic SMTC music island when its setting changes.</summary>
@@ -3581,8 +3600,8 @@ internal sealed class DockWindow : Window
             if (!_dockTopmost) { _islandTopGuard.Stop(); return; }
         }
         if (!_islandTopGuard.IsEnabled) _islandTopGuard.Start();
-        // LostTopmost：被外部的 HWND_NOTOPMOST 降成普通窗口后，岛落到应用窗口后面，
-        // 而 IsCoveredByOtherTopmost 只看"上面压着的置顶窗口"，永远发现不了这种情形。
+        // LostTopmost：被外部的 HWND_NOTOPMOST 降成普通窗口后，岛落到应用窗口后面 ——
+        // 只看"上面压着的置顶窗口"永远发现不了这种情形。
         // HasOtherTopmostAbove：别的应用置顶窗口即使此刻不重叠，只要排在岛上面就先预先把岛顶回去，
         // 避免它最大化/放大的一瞬间盖住岛。
         bool lost = island.LostTopmost;
@@ -3707,7 +3726,7 @@ internal sealed class DockWindow : Window
         Loc.Init(settings.Language);
         _m = BuildMetrics();
 
-        if (_chosenDisplay != settings.Display) _displayName = _chosenDisplay = settings.Display; // not on other changes: the dock may have followed the pointer
+        if (_chosenDisplay != settings.Display) { _displayName = _chosenDisplay = settings.Display; _currentDisplayCache = null; } // not on other changes: the dock may have followed the pointer
         UpdateFollowTimer();
         _lockOpen = false;
         _everHovered = false;
@@ -3791,17 +3810,6 @@ internal sealed class DockWindow : Window
         SyncWindows();
     }
 
-    /// <summary>Pins a running-but-unpinned app at the end of the pinned apps.</summary>
-    void Pin(DockItem item)
-    {
-        if (!_running.Remove(item)) return;
-        // 启动台里可能已经给它设过图标（覆盖），固定后沿用同一套外观
-        _pinned.Add(new DockItem(new DockItemConfig { Name = item.Name, Target = item.Target },
-            _config.AppOverrideFor(item.Target)));
-        CommitPinnedOrder();
-        SyncWindows();
-    }
-
     void SetHovered(bool hovered)
     {
         if (_hovered == hovered) return;
@@ -3875,6 +3883,7 @@ internal sealed class DockWindow : Window
         var layout = Displays.Layout();
         if (layout == _displayLayout) return;
         _displayLayout = layout;
+        _currentDisplayCache = null;
         Log.Info($"Displays changed: {layout}");
         _appBar?.ForgetPosition();
         Place();
@@ -3920,6 +3929,7 @@ internal sealed class DockWindow : Window
             && r.Left <= target.Bounds.Left && r.Top <= target.Bounds.Top && r.Right >= target.Bounds.Right && r.Bottom >= target.Bounds.Bottom)
             return; // a full-screen game or video there
         _displayName = target.DeviceName;
+        _currentDisplayCache = null;
         Place();
         SetHideRequested(false);
         if (EdgeRevealAllowed) _hideTimer.Start(); // hides again unless the pointer goes into it
@@ -3982,7 +3992,6 @@ internal sealed class DockWindow : Window
         _appBar?.ForgetPosition();
         Place();
         UpdateFrame();
-        _backdrop.Reactivate();
         CheckTrash();
         UpdateFollowTimer();
     }
@@ -4171,13 +4180,10 @@ internal sealed class DockWindow : Window
     }
 
     /// <summary>
-    /// Dock 现在该不该显示：全屏应用在前、给原生任务栏让位、启动台打开 —— 任一条成立就藏。
-    ///
-    /// 这是**唯一**决定可见性的判据。以前 SetFullscreen / SuppressForNativeTaskbar / 不变量
-    /// 各写一半（后者看 `_suppressedByNativeTaskbar`、前两者不看对方），于是出现过
-    /// "Dock 和原生任务栏同时显示"（2026-11-29 审计）。
+    /// Dock 现在该不该显示：全屏应用在前就藏。这是**唯一**决定可见性的判据
+    /// （启动台另由 <see cref="_launchpadOpen"/> 在调用方判断）。
     /// </summary>
-    bool ShouldShowDock() => !_fullscreen && !_suppressedByNativeTaskbar;
+    bool ShouldShowDock() => !_fullscreen;
 
     /// <summary>按 <see cref="ShouldShowDock"/> 同步窗口与玻璃板的可见性；<paramref name="reason"/> 只进日志。</summary>
     void ApplyVisibility(string reason)
@@ -4201,8 +4207,9 @@ internal sealed class DockWindow : Window
                 _backdrop.SetVisible(false);
                 Log.Info($"{reason}: dock hidden");
             }
+            // 只有可见性真的变了才同步岛：它挂在 120ms 心跳上，稳态下每 tick 都跑一遍扫描太浪费。
+            SyncMusicIsland();
         }
-        SyncMusicIsland();
     }
 
     /// <summary>Like the Dock, step aside while a full-screen app (video, game, presentation) is in front.</summary>
@@ -4218,6 +4225,7 @@ internal sealed class DockWindow : Window
     }
 
     long _switchOverlaySeenAt;
+    long _switchOverlayRepairAt;
     IntPtr _fullscreenOwner;        // 已认定全屏的窗口（粘性判定用）
     uint _fullscreenPid;            // 全屏窗口所属进程（游戏换窗口时靠它找回）
     long _fullscreenLostSince;      // owner 失效的起始时间（宽限期用）
@@ -4297,49 +4305,26 @@ internal sealed class DockWindow : Window
     /// <summary>explorer 的"任务切换"遮罩卡住时会吃掉所有应用的点击（见 WindowActions.RepairStuckTaskSwitcher）。</summary>
     void CheckStuckTaskSwitcher()
     {
+        // 遮罩只可能是带标题的 XamlExplorerHostIslandWindow（空标题的是任务栏宿主，不能碰）。
         IntPtr overlay = IntPtr.Zero;
-        EnumWindows((hwnd, _) =>
+        for (var h = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "XamlExplorerHostIslandWindow", null);
+             h != IntPtr.Zero;
+             h = FindWindowEx(IntPtr.Zero, h, "XamlExplorerHostIslandWindow", null))
         {
-            if (!IsWindowVisible(hwnd)) return true;
-            if (GetClassName(hwnd) is not "XamlExplorerHostIslandWindow") return true;
-            if (GetWindowTextLength(hwnd) == 0) return true;
-            overlay = hwnd;
-            return false;
-        }, IntPtr.Zero);
+            if (IsWindowVisible(h) && GetWindowTextLength(h) > 0) { overlay = h; break; }
+        }
 
         // Win 键开始菜单/搜索/任务视图/快速设置看前台；托盘与桌面右键菜单看窗口类。
         UpdateSystemUiHold(HoldWindowOnScreen() || ShellMenuForeground() || StartMenuOnScreen());
 
-        if (overlay == IntPtr.Zero) { _switchOverlaySeenAt = 0; return; }
-        if (_switchOverlaySeenAt == 0) { _switchOverlaySeenAt = Environment.TickCount64; return; }
-        WindowActions.RepairStuckTaskSwitcher(_switchOverlaySeenAt);
-    }
-
-    bool _suppressedByNativeTaskbar;
-
-    /// <summary>
-    /// Explorer 的任务栏当前是否"露出来了"。
-    /// 注意：自动隐藏模式下它**一直是 WS_VISIBLE**，只是被挪到屏幕外 —— 不能只看 IsWindowVisible。
-    /// </summary>
-    bool NativeTaskbarShown()
-    {
-        var tray = TaskbarState.FindExplorerTray();
-        if (tray == IntPtr.Zero || !IsWindowVisible(tray)) return false;
-        if (!GetWindowRect(tray, out var rect)) return false;
-        var bounds = CurrentDisplay().Bounds;
-        // Dock 固定在顶部：只有原生任务栏也占着顶部这条边时才让开。
-        return rect.Top <= bounds.Top + 4;
-    }
-
-    /// <summary>原生任务栏露出来时把 Dock 与玻璃板让开，避免两条叠在一起。</summary>
-    void SuppressForNativeTaskbar(bool nativeShown)
-    {
-        if (nativeShown == _suppressedByNativeTaskbar) return;
-        _suppressedByNativeTaskbar = nativeShown;
-        if (nativeShown) Log.Info("Native taskbar shown: stepping aside");
-        else Log.Info("Native taskbar no longer on the Dock edge: dock is back");
-        // 只改标志，显示与否交给唯一判据（全屏期间即使任务栏收回也不能把 Dock 放出来）
-        ApplyVisibility("Native taskbar");
+        long now = Environment.TickCount64;
+        if (overlay == IntPtr.Zero) { _switchOverlaySeenAt = 0; _switchOverlayRepairAt = 0; return; }
+        if (_switchOverlaySeenAt == 0) { _switchOverlaySeenAt = now; return; }
+        if (now - _switchOverlaySeenAt < 1500) return;
+        // 一次没关掉就 10 秒后再试，绝不每 120ms 往系统里灌 Esc。
+        if (_switchOverlayRepairAt != 0 && now - _switchOverlayRepairAt < 10000) return;
+        _switchOverlayRepairAt = now;
+        if (WindowActions.RepairStuckTaskSwitcher(overlay, _switchOverlaySeenAt)) _switchOverlaySeenAt = now;
     }
 
     void OnFullscreenApp(bool fullscreen)

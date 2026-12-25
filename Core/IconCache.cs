@@ -81,7 +81,7 @@ internal static class IconCache
         }
     }
 
-    /// <summary>清空（换图标样式 / 自定义图标后由 <see cref="Icons.Invalidate"/> 调用）。</summary>
+    /// <summary>清空整份磁盘缓存（需全量重解时用）。</summary>
     public static void Clear()
     {
         try

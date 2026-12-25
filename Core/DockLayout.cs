@@ -281,14 +281,4 @@ internal sealed class DockLayout
             return true;
         }
     }
-
-    /// <summary>一个高斯放大 bump 在某个槽位上的增量（0 表示不在影响半径内）。</summary>
-    static double Bump(double? centre, double amount, double rangeScale, double slotCentre, DockMetrics m, double iconSize)
-    {
-        if (centre is not double c || amount <= 0) return 0;
-        double range = m.Range * rangeScale;
-        double d = Math.Abs(c - slotCentre);
-        if (d >= range) return 0;
-        return (m.MaxSize / iconSize - 1) * (1 + Math.Cos(Math.PI * d / range)) / 2 * amount;
-    }
 }

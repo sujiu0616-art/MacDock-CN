@@ -160,8 +160,18 @@ internal sealed class StackWindow : Window
 
     FrameworkElement Tile(string path, Brush text, Brush hover, FontFamily font)
     {
-        var image = new Image { Source = ShellItems.Icon(path), Width = 56, Height = 56, Margin = new Thickness(0, 4, 0, 4) };
+        var image = new Image { Width = 56, Height = 56, Margin = new Thickness(0, 4, 0, 4) };
         RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+        // 图标走 Icons 的内存/磁盘缓存并在后台加载：不能在 UI 线程上同步解最多 12 个 shell 图标
+        Task.Run(() => Icons.For(path)).ContinueWith(t =>
+        {
+            if (!t.IsCompletedSuccessfully || t.Result is null) return;
+            var source = t.Result;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!_closed) image.Source = source;
+            }));
+        }, TaskScheduler.Default);
         var name = new TextBlock
         {
             Text = Path.GetFileName(path),

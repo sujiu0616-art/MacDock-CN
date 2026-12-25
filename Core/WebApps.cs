@@ -144,28 +144,44 @@ internal static class WebApps
     public static string EnsureIcon(string name, string url)
     {
         string path = IconPathFor(url);
+        string marker = path + ".fallback";
         try
         {
-            if (File.Exists(path) && new FileInfo(path).Length > 0) return path;
+            // 带 .fallback 标记的是之前抓不到时落的色块：下次再试一次真图标，别让它永久占位。
+            if (File.Exists(path) && new FileInfo(path).Length > 0 && !File.Exists(marker)) return path;
             Directory.CreateDirectory(CacheFolder);
             byte[]? png = TryFetchSiteIcon(url);
-            if (png is null) png = RenderLetterIcon(name, url);
+            if (png is null)
+            {
+                WriteFallbackIcon(name, url, path, marker);
+                return path;
+            }
             string tmp = path + ".tmp";
             File.WriteAllBytes(tmp, png);
             File.Move(tmp, path, overwrite: true);
-            Log.Info(png.Length > 0 ? $"WebApp: cached icon for {url}" : $"WebApp: fallback icon for {url}");
+            if (File.Exists(marker)) File.Delete(marker);
+            Log.Info($"WebApp: cached icon for {url}");
         }
         catch (Exception ex)
         {
             Log.Error(ex, $"Caching web icon for {url}");
-            try
-            {
-                Directory.CreateDirectory(CacheFolder);
-                File.WriteAllBytes(path, RenderLetterIcon(name, url));
-            }
-            catch (Exception inner) { Log.Error(inner, $"Writing fallback web icon for {url}"); }
+            WriteFallbackIcon(name, url, path, marker);
         }
         return path;
+    }
+
+    static void WriteFallbackIcon(string name, string url, string path, string marker)
+    {
+        try
+        {
+            Directory.CreateDirectory(CacheFolder);
+            string tmp = path + ".tmp";
+            File.WriteAllBytes(tmp, RenderLetterIcon(name, url));
+            File.Move(tmp, path, overwrite: true);
+            File.WriteAllText(marker, "");
+            Log.Info($"WebApp: fallback icon for {url}");
+        }
+        catch (Exception inner) { Log.Error(inner, $"Writing fallback web icon for {url}"); }
     }
 
     public static void DeleteCachedIcon(string? path)
@@ -177,6 +193,8 @@ internal static class WebApps
             string cache = Path.GetFullPath(CacheFolder) + Path.DirectorySeparatorChar;
             if (!full.StartsWith(cache, StringComparison.OrdinalIgnoreCase)) return;
             if (File.Exists(full)) File.Delete(full);
+            string marker = full + ".fallback";
+            if (File.Exists(marker)) File.Delete(marker);
             Icons.Forget(full);
         }
         catch (Exception ex) { Log.Error(ex, $"Deleting web icon {path}"); }
@@ -243,17 +261,17 @@ internal static class WebApps
     {
         using var cts = new CancellationTokenSource(timeoutMs);
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        using var response = Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).GetAwaiter().GetResult();
+        using var response = Http.Send(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
         response.EnsureSuccessStatusCode();
         if (textOnly && response.Content.Headers.ContentType?.MediaType is { } mt
             && !mt.StartsWith("text/", StringComparison.OrdinalIgnoreCase) && !mt.Contains("html", StringComparison.OrdinalIgnoreCase))
             return [];
-        using var stream = response.Content.ReadAsStreamAsync(cts.Token).GetAwaiter().GetResult();
+        using var stream = response.Content.ReadAsStream(cts.Token);
         using var ms = new MemoryStream();
         byte[] buffer = new byte[16 * 1024];
         while (true)
         {
-            int read = stream.ReadAsync(buffer, cts.Token).GetAwaiter().GetResult();
+            int read = stream.Read(buffer, 0, buffer.Length);
             if (read <= 0) break;
             if (ms.Length + read > maxBytes) break;
             ms.Write(buffer, 0, read);

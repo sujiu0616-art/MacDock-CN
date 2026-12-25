@@ -23,7 +23,6 @@ internal static class Launcher
         item.Target.Contains("Microsoft.WindowsTerminal", StringComparison.OrdinalIgnoreCase);
 
     const uint ASFW_ANY = 0xFFFFFFFF;
-    const int ASFW_ANY_PID = -1;
 
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool AllowSetForegroundWindow(uint processId);

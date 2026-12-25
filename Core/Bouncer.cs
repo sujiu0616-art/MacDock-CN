@@ -15,7 +15,6 @@ internal sealed class Bouncer
     const int AttentionBounces = 3;
 
     double _start;
-    bool _stopping;
 
 
     public BounceKind Kind { get; private set; }
@@ -29,7 +28,6 @@ internal sealed class Bouncer
         if (kind == BounceKind.None) return;
         if (Kind == kind)
         {
-            _stopping = false;
             if (kind == BounceKind.Attention && sourceWindow != IntPtr.Zero)
             {
                 AttentionWindow = sourceWindow;
@@ -39,7 +37,6 @@ internal sealed class Bouncer
         }
         Kind = kind;
         _start = now;
-        _stopping = false;
         AttentionWindow = kind == BounceKind.Attention ? sourceWindow : IntPtr.Zero;
         AttentionPid = kind == BounceKind.Attention ? sourcePid : 0;
     }
@@ -51,7 +48,6 @@ internal sealed class Bouncer
         // 于是多个图标同时 IsActive，呼吸被算在最旧的那个上（用户看到"漂移到别的图标"）。
         // 弹跳本来就是"点一下就有反馈"的短动画，直接收掉没有副作用。
         Kind = BounceKind.None;
-        _stopping = false;
         AttentionWindow = IntPtr.Zero;
         AttentionPid = 0;
     }
@@ -61,10 +57,10 @@ internal sealed class Bouncer
     {
         if (!IsActive) return 0;
         double t = now - _start;
-        if (Kind == BounceKind.Launch && t > LaunchTimeout && !_stopping) Stop(now);
+        if (Kind == BounceKind.Launch && t > LaunchTimeout) Stop(now);
         // Attention 原本没有超时，完全依赖"窗口被激活"来 Stop。用户如果用别的方式把窗口
         // 调到前台而 tracker 没抓到（或者根本没切），呼吸就会一直挂在那个图标上。
-        if (Kind == BounceKind.Attention && t > AttentionTimeout && !_stopping)
+        if (Kind == BounceKind.Attention && t > AttentionTimeout)
         {
             Log.Info($"Bounce: attention timeout after {t:0.0}s");
             Stop(now);
@@ -80,8 +76,4 @@ internal sealed class Bouncer
     }
 
     static double Cycle => AttentionBounces * AttentionPeriod + AttentionPause;
-
-    long BounceIndex(double t) => Kind == BounceKind.Launch
-        ? (long)(t / LaunchPeriod)
-        : (long)(t / Cycle) * AttentionBounces + Math.Min(AttentionBounces - 1, (long)(t % Cycle / AttentionPeriod));
 }

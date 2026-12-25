@@ -253,12 +253,6 @@ internal static class GlassStyle
 
     static Brush Frozen(Brush brush) { brush.Freeze(); return brush; }
 
-    static Brush Vertical(Color top, Color bottom)
-    {
-        var stops = new GradientStopCollection { new(top, 0), new(bottom, 1) };
-        return Frozen(new LinearGradientBrush(stops, new Point(0, 0), new Point(0, 1)));
-    }
-
     static Brush Vertical(Color top, double topOffset, Color bottom, double bottomOffset)
     {
         var stops = new GradientStopCollection { new(top, topOffset), new(bottom, bottomOffset) };

@@ -39,11 +39,7 @@ internal static class GameLibrary
     public static string Describe()
     {
         Refresh();
-        if (_gameBarCount == 0) return "(none)";
-        var names = _gameBar.Select(System.IO.Path.GetFileName).OrderBy(n => n).ToList();
-        int shown = Math.Min(names.Count, 8);
-        string text = string.Join(", ", names.Take(shown));
-        return names.Count > shown ? $"{text}, … ({names.Count} total)" : text;
+        return DescribeRaw(_gameBar);
     }
 
     /// <summary>

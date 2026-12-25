@@ -123,6 +123,7 @@ internal sealed class SquircleToggle : FrameworkElement
     readonly UiTheme _theme;
     bool _checked;
     bool _hover;
+    bool _pressed;
     bool _showFocusRing;
 
     public event EventHandler? Changed;
@@ -137,12 +138,6 @@ internal sealed class SquircleToggle : FrameworkElement
         SnapsToDevicePixels = false;
         UseLayoutRounding = false;
         Knob = isChecked ? 1 : 0;
-        MouseLeftButtonUp += (_, e) =>
-        {
-            if (!IsEnabled) return;
-            e.Handled = true;
-            Toggle();
-        };
         MouseEnter += (_, _) => { _hover = true; InvalidateVisual(); };
         MouseLeave += (_, _) => { _hover = false; InvalidateVisual(); };
     }
@@ -153,8 +148,10 @@ internal sealed class SquircleToggle : FrameworkElement
         set
         {
             if (_checked == value) return;
+            bool old = _checked;
             _checked = value;
             Animate(value ? 1 : 0);
+            (UIElementAutomationPeer.FromElement(this) as SquircleTogglePeer)?.NotifyToggle(old, value);
             Changed?.Invoke(this, EventArgs.Empty);
         }
     }
@@ -206,8 +203,32 @@ internal sealed class SquircleToggle : FrameworkElement
     {
         _showFocusRing = false;
         Focus();
+        if (IsEnabled)
+        {
+            _pressed = true;
+            CaptureMouse();
+        }
         InvalidateVisual();
         base.OnMouseLeftButtonDown(e);
+    }
+
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        bool toggle = _pressed && IsEnabled && IsMouseOver;
+        _pressed = false;
+        ReleaseMouseCapture();
+        if (toggle)
+        {
+            e.Handled = true;
+            Toggle();
+        }
+        base.OnMouseLeftButtonUp(e);
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        _pressed = false;
+        base.OnLostMouseCapture(e);
     }
 
     protected override void OnGotKeyboardFocus(KeyboardFocusChangedEventArgs e)
@@ -228,6 +249,7 @@ internal sealed class SquircleToggle : FrameworkElement
     {
         if (e.Key is Key.Space or Key.Enter)
         {
+            if (e.IsRepeat) { e.Handled = true; return; }   // 按住不放不回连续切换
             _showFocusRing = true;
             Toggle();
             InvalidateVisual();
@@ -258,6 +280,10 @@ internal sealed class SquircleTogglePeer : FrameworkElementAutomationPeer, ITogg
     protected override bool IsControlElementCore() => true;
 
     public ToggleState ToggleState => Target.IsChecked ? ToggleState.On : ToggleState.Off;
+
+    internal void NotifyToggle(bool oldValue, bool newValue) =>
+        RaisePropertyChangedEvent(TogglePatternIdentifiers.ToggleStateProperty,
+            oldValue ? ToggleState.On : ToggleState.Off, newValue ? ToggleState.On : ToggleState.Off);
 
     public void Toggle()
     {
@@ -306,8 +332,10 @@ internal sealed class SquircleSlider : FrameworkElement
         if (Step > 0) clamped = Math.Round((clamped - Minimum) / Step, MidpointRounding.AwayFromZero) * Step + Minimum;
         clamped = Math.Clamp(clamped, Minimum, Maximum);
         if (Math.Abs(clamped - _value) < 1e-9) return;
+        double old = _value;
         _value = clamped;
         InvalidateVisual();
+        (UIElementAutomationPeer.FromElement(this) as SquircleSliderPeer)?.NotifyValue(old, clamped);
         if (notify) ValueChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -477,6 +505,9 @@ internal sealed class SquircleSliderPeer : FrameworkElementAutomationPeer, IRang
 
     public bool IsReadOnly => !Target.IsEnabled;
 
+    internal void NotifyValue(double oldValue, double newValue) =>
+        RaisePropertyChangedEvent(RangeValuePatternIdentifiers.ValueProperty, oldValue, newValue);
+
     public void SetValue(double value)
     {
         if (!Target.IsEnabled) throw new ElementNotEnabledException();
@@ -591,13 +622,18 @@ internal sealed class SquircleCombo : Grid
             PopupAnimation = PopupAnimation.None,
             Child = panelHost,
         };
-        _popup.Opened += (_, _) => AnimateChevron(180);
+        _popup.Opened += (_, _) =>
+        {
+            AnimateChevron(180);
+            (UIElementAutomationPeer.FromElement(this) as SquircleComboPeer)?.NotifyExpanded(true);
+        };
         _popup.Closed += (_, _) =>
         {
             _lastClosedTick = Environment.TickCount64;
             _highlight = _selected;
             RefreshRows();
             AnimateChevron(0);
+            (UIElementAutomationPeer.FromElement(this) as SquircleComboPeer)?.NotifyExpanded(false);
         };
         _box.MouseLeftButtonUp += (_, e) =>
         {
@@ -885,12 +921,17 @@ internal sealed class SquircleCombo : Grid
     {
         if (index < -1 || index >= _items.Count) return;
         if (_selected == index) { RefreshRows(); return; }
+        string oldText = _value.Text;
         _selected = index;
         _value.Text = index >= 0 ? _items[index] : "";
         _highlight = _selected;
         RefreshRows();
         UpdateToolTip();
-        if (notify) SelectionChanged?.Invoke(this, EventArgs.Empty);
+        if (notify)
+        {
+            SelectionChanged?.Invoke(this, EventArgs.Empty);
+            (UIElementAutomationPeer.FromElement(this) as SquircleComboPeer)?.NotifySelection(oldText, _value.Text);
+        }
     }
 
     void RefreshRows()
@@ -935,6 +976,14 @@ internal sealed class SquircleComboPeer : FrameworkElementAutomationPeer, IExpan
 
     public void SetValue(string value) { }
 
+    internal void NotifySelection(string oldValue, string newValue) =>
+        RaisePropertyChangedEvent(ValuePatternIdentifiers.ValueProperty, oldValue, newValue);
+
+    internal void NotifyExpanded(bool expanded) =>
+        RaisePropertyChangedEvent(ExpandCollapsePatternIdentifiers.ExpandCollapseStateProperty,
+            expanded ? ExpandCollapseState.Collapsed : ExpandCollapseState.Expanded,
+            expanded ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed);
+
     public override object? GetPattern(PatternInterface patternInterface) => patternInterface switch
     {
         PatternInterface.ExpandCollapse => this,
@@ -950,6 +999,7 @@ internal sealed class SquircleComboPeer : FrameworkElementAutomationPeer, IExpan
 internal sealed class SquircleButton : SquircleSurface
 {
     readonly UiTheme _theme;
+    bool _pressed;
     bool _showFocusRing;
 
     public event EventHandler? Click;
@@ -990,6 +1040,8 @@ internal sealed class SquircleButton : SquircleSurface
         if (IsEnabled)
         {
             Focus();
+            _pressed = true;
+            CaptureMouse();
             if (PressedBackground is not null) Background = PressedBackground;
         }
         base.OnMouseLeftButtonDown(e);
@@ -999,7 +1051,10 @@ internal sealed class SquircleButton : SquircleSurface
     {
         if (NormalBackground is not null)
             Background = IsMouseOver && HoverBackground is not null ? HoverBackground : NormalBackground;
-        if (IsEnabled)
+        bool invoke = _pressed && IsEnabled && IsMouseOver;
+        _pressed = false;
+        ReleaseMouseCapture();
+        if (invoke)
         {
             e.Handled = true;
             Invoke();
@@ -1009,6 +1064,7 @@ internal sealed class SquircleButton : SquircleSurface
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
+        _pressed = false;
         if (NormalBackground is not null)
             Background = IsMouseOver && HoverBackground is not null ? HoverBackground : NormalBackground;
         base.OnLostMouseCapture(e);
@@ -1018,6 +1074,7 @@ internal sealed class SquircleButton : SquircleSurface
     {
         if (IsEnabled && e.Key is Key.Enter or Key.Space)
         {
+            if (e.IsRepeat) { e.Handled = true; return; }   // 按住不放不回连续触发
             _showFocusRing = true;
             InvalidateVisual();
             e.Handled = true;
@@ -1139,13 +1196,11 @@ internal sealed class SquircleScrollViewer : Grid
     readonly ScrollViewer _view;
     readonly SquircleSurface _thumb;
     readonly TranslateTransform _thumbShift = new();
-    readonly UiTheme _theme;
     bool _dragging;
     double _grabOffset;
 
     public SquircleScrollViewer(UIElement content, UiTheme theme)
     {
-        _theme = theme;
         _view = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,

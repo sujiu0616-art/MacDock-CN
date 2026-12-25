@@ -14,6 +14,9 @@ csharp_preserve_single_line_blocks = true
 csharp_style_namespace_declarations = file_scoped:suggestion
 csharp_style_var_elsewhere = true:silent
 dotnet_sort_system_directives_first = true
+# 死代码门禁：没被引用 / 只写不读的私有成员在构建里直接报出来（IDE0051 / IDE0052 默认只在 IDE 里提示）。
+dotnet_diagnostic.IDE0051.severity = warning
+dotnet_diagnostic.IDE0052.severity = warning
 
 [*.{csproj,props,targets,slnx,xml,manifest}]
 indent_size = 2

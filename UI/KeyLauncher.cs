@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
 using MacDock.Core;
+using static MacDock.Interop.NativeMethods;
 
 namespace MacDock.UI;
 
@@ -15,7 +16,6 @@ internal static class KeyLauncher
 {
     const int WH_KEYBOARD_LL = 13;
     const int WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104;
-    const int WM_KEYUP = 0x0101, WM_SYSKEYUP = 0x0105;
     const uint WM_QUIT = 0x0012;
     const uint LLKHF_INJECTED = 0x10;
     const uint VK_ESCAPE = 0x1B;
@@ -52,8 +52,6 @@ internal static class KeyLauncher
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr GetModuleHandle(string? name);
     [DllImport("user32.dll")]
-    static extern short GetAsyncKeyState(int key);
-    [DllImport("user32.dll")]
     static extern int GetMessage(out MSG msg, IntPtr hwnd, uint filterMin, uint filterMax);
     [DllImport("user32.dll")]
     static extern bool TranslateMessage(ref MSG msg);
@@ -61,8 +59,6 @@ internal static class KeyLauncher
     static extern IntPtr DispatchMessage(ref MSG msg);
     [DllImport("user32.dll")]
     static extern bool PostThreadMessage(uint threadId, uint message, IntPtr wParam, IntPtr lParam);
-    [DllImport("kernel32.dll")]
-    static extern uint GetCurrentThreadId();
 
     static IntPtr _hook;
     static HookProc? _proc;

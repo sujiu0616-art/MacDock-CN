@@ -1,3 +1,4 @@
+using System.Buffers;
 using MacDock.Interop;
 
 namespace MacDock.Core;
@@ -113,59 +114,72 @@ internal static class LiquidGlass
         double r = Math.Clamp(radiusPx, 0, Math.Min(plateW, plateH) / 2.0);
         double hx = plateW / 2.0 - r, hy = plateH / 2.0 - r;
         double bezel = Math.Min(BezelPx, Math.Min(plateW, plateH) / 2.0);
-        var qx = new double[plateW];
-        var ax = new double[plateW];
-        var signX = new int[plateW];
-        for (int x = 0; x < plateW; x++)
+        // 每帧都要重算：数组从池里借，别在动画/滑动时每秒产生几十次 Gen0 分配。
+        var qxArr = ArrayPool<double>.Shared.Rent(plateW);
+        var axArr = ArrayPool<double>.Shared.Rent(plateW);
+        var signArr = ArrayPool<int>.Shared.Rent(plateW);
+        try
         {
-            qx[x] = Math.Abs(x + 0.5 - cx) - hx;
-            ax[x] = Math.Max(qx[x], 0);
-            signX[x] = x + 0.5 < cx ? -1 : 1;
-        }
-
-        int x0 = Math.Max(0, -plateLeft), x1 = Math.Min(plateW, regionW - plateLeft);
-        int y0 = Math.Max(0, -plateTop), y1 = Math.Min(plateH, regionH - plateTop);
-        for (int y = y0; y < y1; y++)
-        {
-            double qy = Math.Abs(y + 0.5 - cy) - hy;
-            double ay = Math.Max(qy, 0);
-            int signY = y + 0.5 < cy ? -1 : 1;
-            int row = y * plateW * 4;
-            int softRow = (plateTop + y) * regionW * 4 + plateLeft * 4;
-            for (int x = x0; x < x1; x++)
+            var qx = qxArr.AsSpan(0, plateW);
+            var ax = axArr.AsSpan(0, plateW);
+            var signX = signArr.AsSpan(0, plateW);
+            for (int x = 0; x < plateW; x++)
             {
-                double outside = Math.Sqrt(ax[x] * ax[x] + ay * ay) + Math.Min(Math.Max(qx[x], qy), 0) - r;
-                double a = 0.5 - outside;
-                int oi = row + x * 4;
-                if (a <= 0) continue;
-                double inside = -outside;
-                int si = softRow + x * 4;
-                if (inside >= bezel)
-                {
-                    o[oi] = soft[si]; o[oi + 1] = soft[si + 1]; o[oi + 2] = soft[si + 2];
-                }
-                else
-                {
-                    double t = Math.Max(inside, 0) / bezel;
-                    double m = LensPx * Math.Pow(1 - t, LensDecay);
-                    double nx, ny;
-                    if (ax[x] > 0 || ay > 0)
-                    {
-                        double len = Math.Sqrt(ax[x] * ax[x] + ay * ay);
-                        nx = signX[x] * ax[x] / len; ny = signY * ay / len;
-                    }
-                    else if (qx[x] > qy) { nx = signX[x]; ny = 0; }
-                    else { nx = 0; ny = signY; }
-                    // 像素中心的区域坐标，往板中心挪 m：最外沿看到的是板内的内容被"拉"到边上（凸透镜放大）。
-                    double px = plateLeft + x + 0.5 - nx * m, py = plateTop + y + 0.5 - ny * m;
-                    Sample(rim, regionW, regionH, px, py, out double rb, out double rg, out double rr);
-                    double w = 1 - t;
-                    o[oi] = ToByte(rb * w + soft[si] * (1 - w));
-                    o[oi + 1] = ToByte(rg * w + soft[si + 1] * (1 - w));
-                    o[oi + 2] = ToByte(rr * w + soft[si + 2] * (1 - w));
-                }
-                o[oi + 3] = ToByte(a * 255);
+                qx[x] = Math.Abs(x + 0.5 - cx) - hx;
+                ax[x] = Math.Max(qx[x], 0);
+                signX[x] = x + 0.5 < cx ? -1 : 1;
             }
+
+            int x0 = Math.Max(0, -plateLeft), x1 = Math.Min(plateW, regionW - plateLeft);
+            int y0 = Math.Max(0, -plateTop), y1 = Math.Min(plateH, regionH - plateTop);
+            for (int y = y0; y < y1; y++)
+            {
+                double qy = Math.Abs(y + 0.5 - cy) - hy;
+                double ay = Math.Max(qy, 0);
+                int signY = y + 0.5 < cy ? -1 : 1;
+                int row = y * plateW * 4;
+                int softRow = (plateTop + y) * regionW * 4 + plateLeft * 4;
+                for (int x = x0; x < x1; x++)
+                {
+                    double outside = Math.Sqrt(ax[x] * ax[x] + ay * ay) + Math.Min(Math.Max(qx[x], qy), 0) - r;
+                    double a = 0.5 - outside;
+                    int oi = row + x * 4;
+                    if (a <= 0) continue;
+                    double inside = -outside;
+                    int si = softRow + x * 4;
+                    if (inside >= bezel)
+                    {
+                        o[oi] = soft[si]; o[oi + 1] = soft[si + 1]; o[oi + 2] = soft[si + 2];
+                    }
+                    else
+                    {
+                        double t = Math.Max(inside, 0) / bezel;
+                        double m = LensPx * Math.Pow(1 - t, LensDecay);
+                        double nx, ny;
+                        if (ax[x] > 0 || ay > 0)
+                        {
+                            double len = Math.Sqrt(ax[x] * ax[x] + ay * ay);
+                            nx = signX[x] * ax[x] / len; ny = signY * ay / len;
+                        }
+                        else if (qx[x] > qy) { nx = signX[x]; ny = 0; }
+                        else { nx = 0; ny = signY; }
+                        // 像素中心的区域坐标，往板中心挪 m：最外沿看到的是板内的内容被"拉"到边上（凸透镜放大）。
+                        double px = plateLeft + x + 0.5 - nx * m, py = plateTop + y + 0.5 - ny * m;
+                        Sample(rim, regionW, regionH, px, py, out double rb, out double rg, out double rr);
+                        double w = 1 - t;
+                        o[oi] = ToByte(rb * w + soft[si] * (1 - w));
+                        o[oi + 1] = ToByte(rg * w + soft[si + 1] * (1 - w));
+                        o[oi + 2] = ToByte(rr * w + soft[si + 2] * (1 - w));
+                    }
+                    o[oi + 3] = ToByte(a * 255);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(qxArr);
+            ArrayPool<double>.Shared.Return(axArr);
+            ArrayPool<int>.Shared.Return(signArr);
         }
     }
 
@@ -203,45 +217,56 @@ internal static class LiquidGlass
     static double BlockMax(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, int w, int h, RECT plate, ReadOnlySpan<RECT> masked, RECT? only)
     {
         int columns = (w + BlockPx - 1) / BlockPx;
-        var sums = new long[columns * ((h + BlockPx - 1) / BlockPx)];
-        var counts = new int[sums.Length];
-        int allowance = OutlineAllowancePx;
-        bool hasPlate = plate.Width > 0 && plate.Height > 0;
-        for (int y = 0; y < h; y += 2)
+        int blocks = columns * ((h + BlockPx - 1) / BlockPx);
+        var sums = ArrayPool<long>.Shared.Rent(blocks);
+        var counts = ArrayPool<int>.Shared.Rent(blocks);
+        try
         {
-            if (only is { } o && (y < o.Top || y >= o.Bottom)) continue;
-            bool inRows = hasPlate && y >= plate.Top - allowance && y < plate.Bottom + allowance;
-            bool maskedRow = false;
-            foreach (var m in masked)
+            Array.Clear(sums, 0, blocks);
+            Array.Clear(counts, 0, blocks);
+            int allowance = OutlineAllowancePx;
+            bool hasPlate = plate.Width > 0 && plate.Height > 0;
+            for (int y = 0; y < h; y += 2)
             {
-                if (y >= m.Top && y < m.Bottom) { maskedRow = true; break; }
-            }
-            for (int x = y & 2; x < w; x += 2)
-            {
-                if (only is { } o2 && (x < o2.Left || x >= o2.Right)) continue;
-                if (inRows && x >= plate.Left - allowance && x < plate.Right + allowance) continue;
-                if (maskedRow)
+                if (only is { } o && (y < o.Top || y >= o.Bottom)) continue;
+                bool inRows = hasPlate && y >= plate.Top - allowance && y < plate.Bottom + allowance;
+                bool maskedRow = false;
+                foreach (var m in masked)
                 {
-                    bool skip = false;
-                    foreach (var m in masked)
-                    {
-                        if (x >= m.Left && x < m.Right) { skip = true; break; }
-                    }
-                    if (skip) continue;
+                    if (y >= m.Top && y < m.Bottom) { maskedRow = true; break; }
                 }
-                int i = (y * w + x) * 4;
-                int block = y / BlockPx * columns + x / BlockPx;
-                sums[block] += Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]);
-                counts[block]++;
+                for (int x = y & 2; x < w; x += 2)
+                {
+                    if (only is { } o2 && (x < o2.Left || x >= o2.Right)) continue;
+                    if (inRows && x >= plate.Left - allowance && x < plate.Right + allowance) continue;
+                    if (maskedRow)
+                    {
+                        bool skip = false;
+                        foreach (var m in masked)
+                        {
+                            if (x >= m.Left && x < m.Right) { skip = true; break; }
+                        }
+                        if (skip) continue;
+                    }
+                    int i = (y * w + x) * 4;
+                    int block = y / BlockPx * columns + x / BlockPx;
+                    sums[block] += Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]);
+                    counts[block]++;
+                }
             }
+            double best = 0;
+            for (int k = 0; k < blocks; k++)
+            {
+                // 取样点太少的块（被板和别的玻璃面切剩的边角）不算数。
+                if (counts[k] >= 8) best = Math.Max(best, (double)sums[k] / (counts[k] * 3));
+            }
+            return best;
         }
-        double best = 0;
-        for (int k = 0; k < sums.Length; k++)
+        finally
         {
-            // 取样点太少的块（被板和别的玻璃面切剩的边角）不算数。
-            if (counts[k] >= 8) best = Math.Max(best, (double)sums[k] / (counts[k] * 3));
+            ArrayPool<long>.Shared.Return(sums);
+            ArrayPool<int>.Shared.Return(counts);
         }
-        return best;
     }
 
     public static bool IsMoving(double score) => score > MovingScore;
