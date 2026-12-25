@@ -531,6 +531,10 @@ internal sealed class LaunchpadWindow : Window
             return;
         }
 
+        // 没有缓存：先把窗口弹出来（显示"正在载入"），扫描在后台完成后再填网格，
+        // 别让首次打开按 F4 后几秒钟屏幕上毫无反应。
+        ShowLaunchpad();
+
         try
         {
             _all = await Task.Run(LaunchpadModel.Scan, token);
@@ -547,7 +551,6 @@ internal sealed class LaunchpadWindow : Window
 
         _scanning = false;
         ApplyFilter();
-        ShowLaunchpad();
         LoadIcons(token);
         var scannedOnce = _all;
         _ = Task.Run(() => LaunchpadModel.SaveCache(scannedOnce), CancellationToken.None);

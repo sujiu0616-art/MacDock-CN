@@ -227,6 +227,7 @@ internal static class Loc
         ["Italiano"] = "Italiano",
         ["Close"] = "Chiudi",
         ["Settings could not be saved. Check disk space or permissions."] = "Impossibile salvare le impostazioni. Controlla spazio su disco o autorizzazioni.",
+        ["Changes could not be saved. The config file may be locked or read-only."] = "Impossibile salvare le modifiche. Il file di configurazione potrebbe essere bloccato o di sola lettura.",
         ["Enter a whole number between {0} and {1}"] = "Inserisci un numero intero tra {0} e {1}",
     };
 
@@ -380,6 +381,7 @@ internal static class Loc
         ["Italiano"] = "Italiano",
         ["Close"] = "关闭",
         ["Settings could not be saved. Check disk space or permissions."] = "设置未能保存，请检查磁盘空间或权限",
+        ["Changes could not be saved. The config file may be locked or read-only."] = "更改未能保存，配置文件可能被占用或只读。",
         ["Enter a whole number between {0} and {1}"] = "请输入 {0} 到 {1} 之间的整数",
     };
 }

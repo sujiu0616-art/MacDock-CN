@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using static MacDock.Interop.NativeMethods;
 
 namespace MacDock.Core;
@@ -300,13 +301,35 @@ internal static class CommandLine
         if (hwnd != IntPtr.Zero) PostMessage(hwnd, (int)msg, IntPtr.Zero, IntPtr.Zero);
     }
 
-    /// <summary>Asks a running dock to quit and waits for it to be gone.</summary>
+    /// <summary>
+    /// Asks a running dock to quit and waits for it to be gone.
+    /// 只认拥有标题为 MacDock 的顶层窗口的进程（Dock 主窗口）：--new-file / --launchpad 等
+    /// 辅助进程不会被误杀；没有 Dock 窗口就什么都不做。
+    /// </summary>
     static void Quit()
     {
-        var running = Process.GetProcessesByName(AppInfo.Name).Where(p => p.Id != Environment.ProcessId).ToList();
-        if (running.Count == 0) return;
-        var dock = FindWindow(null, AppInfo.Name);
-        if (dock != IntPtr.Zero) PostMessage(dock, (int)RegisterWindowMessage(QuitMessageName), IntPtr.Zero, IntPtr.Zero);
+        var docks = new Dictionary<uint, IntPtr>();
+        EnumWindows((h, _) =>
+        {
+            int len = GetWindowTextLength(h);
+            if (len <= 0) return true;
+            var sb = new StringBuilder(len + 1);
+            _ = GetWindowText(h, sb, sb.Capacity);
+            if (!string.Equals(sb.ToString(), AppInfo.Name, StringComparison.Ordinal)) return true;
+            GetWindowThreadProcessId(h, out uint pid);
+            if (pid != 0 && pid != (uint)Environment.ProcessId && !docks.ContainsKey(pid)) docks[pid] = h;
+            return true;
+        }, IntPtr.Zero);
+        if (docks.Count == 0) return;
+
+        int msg = (int)RegisterWindowMessage(QuitMessageName);
+        foreach (var hwnd in docks.Values) PostMessage(hwnd, msg, IntPtr.Zero, IntPtr.Zero);
+
+        var running = new List<Process>();
+        foreach (uint pid in docks.Keys)
+        {
+            try { running.Add(Process.GetProcessById((int)pid)); } catch (Exception) { }
+        }
         long deadline = Environment.TickCount64 + 8000;
         bool allGone = true;
         foreach (var p in running)

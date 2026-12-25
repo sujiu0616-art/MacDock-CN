@@ -960,6 +960,8 @@ internal sealed partial class SettingsWindow : Window
         ShowSaveResult(_apply());
     }
 
+    internal void OnApplyResult(bool ok) => ShowSaveResult(ok);
+
     void ShowSaveResult(bool ok)
     {
         if (_saveNoticeBox is null) return;

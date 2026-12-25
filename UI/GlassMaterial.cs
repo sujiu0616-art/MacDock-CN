@@ -78,8 +78,14 @@ internal sealed class GlassMaterial
     // 当前副本：截取区域上的原始像素、轻模糊、边缘用的更清晰的一份、以及重画轮廓时的临时画布。都是 ArrayPool 租的。
     byte[]? _raw, _soft, _rim, _pixels;
 
+    // 位图复用：WriteableBitmap 容量只增不减（板尺寸每次变化只写左上 pw×ph 的有效区），
+    // 对外交出覆盖有效区的 CroppedBitmap 视图（尺寸没变时复用同一个对象）。
+    WriteableBitmap? _capacity;
+    BitmapSource? _cropped;
+    int _cropW, _cropH;
+
     /// <summary>画在墨水层最底下的那一层：盖住 <see cref="BitmapRect"/>（屏幕像素），按 <see cref="Opacity"/> 混合。</summary>
-    public WriteableBitmap? Bitmap { get; private set; }
+    public BitmapSource? Bitmap { get; private set; }
     public RECT BitmapRect { get; private set; }
     public double Opacity { get; private set; }
 
@@ -314,9 +320,21 @@ internal sealed class GlassMaterial
         if (_pixels is null || _pixels.Length < bytes) { Return(_pixels); _pixels = ArrayPool<byte>.Shared.Rent(bytes); }
         LiquidGlass.Render(_soft.AsSpan(0, _bytes), _rim.AsSpan(0, _bytes), _region.Width, _region.Height,
             _plate.Left - _region.Left, _plate.Top - _region.Top, pw, ph, _radius, _pixels.AsSpan(0, bytes));
-        if (Bitmap is null || Bitmap.PixelWidth != pw || Bitmap.PixelHeight != ph)
-            Bitmap = new WriteableBitmap(pw, ph, 96, 96, PixelFormats.Bgra32, null);
-        Bitmap.WritePixels(new Int32Rect(0, 0, pw, ph), _pixels, pw * 4, 0);
+        if (_capacity is null || _capacity.PixelWidth < pw || _capacity.PixelHeight < ph)
+        {
+            _capacity = new WriteableBitmap(Math.Max(pw, _capacity?.PixelWidth ?? 0), Math.Max(ph, _capacity?.PixelHeight ?? 0),
+                96, 96, PixelFormats.Bgra32, null);
+            _cropped = null;
+        }
+        _capacity.WritePixels(new Int32Rect(0, 0, pw, ph), _pixels, pw * 4, 0);
+        if (_cropped is null || _cropW != pw || _cropH != ph)
+        {
+            _cropW = pw; _cropH = ph;
+            _cropped = pw == _capacity.PixelWidth && ph == _capacity.PixelHeight
+                ? _capacity
+                : new CroppedBitmap(_capacity, new Int32Rect(0, 0, pw, ph));
+        }
+        Bitmap = _cropped;
         BitmapRect = _plate;
         _changed();
         return true;
@@ -340,6 +358,9 @@ internal sealed class GlassMaterial
         _region = default;
         _bytes = 0;
         Bitmap = null;
+        _capacity = null;
+        _cropped = null;
+        _cropW = _cropH = 0;
         BitmapRect = default;
     }
 

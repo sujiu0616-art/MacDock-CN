@@ -304,7 +304,7 @@ internal sealed class BackdropWindow : Window
         bool _dark = true;
         int _tint;
         // 背后静止后盖在系统模糊上的液态玻璃副本（见 GlassMaterial）；透明度为 0 时什么都不画。
-        WriteableBitmap? _material;
+        BitmapSource? _material;
         Rect _materialRect;
         double _materialOpacity;
 
@@ -315,7 +315,7 @@ internal sealed class BackdropWindow : Window
             RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
         }
 
-        public void SetMaterial(WriteableBitmap? bitmap, Rect rect, double opacity)
+        public void SetMaterial(BitmapSource? bitmap, Rect rect, double opacity)
         {
             _material = bitmap;
             _materialRect = rect;

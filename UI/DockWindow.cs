@@ -918,6 +918,7 @@ internal sealed class DockWindow : Window
     /// <summary>Releases the Dock's reserved screen space, hotkeys and timers. The native taskbar is never touched.</summary>
     public void ReleaseShell()
     {
+        FlushPendingSettingsSave();
         StopMusicIsland();
         _gameModeHotkey?.Dispose();
         _gameModeHotkey = null;
@@ -2523,8 +2524,28 @@ internal sealed class DockWindow : Window
     bool SaveConfigDelta(Func<DockConfig, bool> mutate, string context)
     {
         bool ok = DockConfig.TryUpdate(mutate, TimeSpan.FromSeconds(3));
-        if (!ok) Log.Error(new InvalidOperationException("config write did not complete"), $"Saving {context}");
+        if (!ok)
+        {
+            Log.Error(new InvalidOperationException("config write did not complete"), $"Saving {context}");
+            AnnounceSaveFailure(context);
+        }
         return ok;
+    }
+
+    /// <summary>非设置页的保存失败也弹一条系统通知（30 秒节流）；设置页失败由页内提示负责。</summary>
+    void AnnounceSaveFailure(string context)
+    {
+        if (context.StartsWith("settings", StringComparison.Ordinal)) return;
+        long now = Environment.TickCount64;
+        if (now - _saveFailureNoticeAt < 30000) return;
+        _saveFailureNoticeAt = now;
+        string title = AppInfo.Name;
+        string body = Loc.T("Changes could not be saved. The config file may be locked or read-only.");
+        Task.Run(() =>
+        {
+            try { DndNotifier.Show(title, body); }
+            catch (Exception ex) { Log.Error(ex, "Showing the save failure notice"); }
+        });
     }
 
     /// <summary>The little cloud that replaces an icon dragged off the dock.</summary>
@@ -3148,6 +3169,10 @@ internal sealed class DockWindow : Window
 
 
     SettingsWindow? _settingsWindow;
+    readonly object _settingsSaveLock = new();
+    DockSettings? _settingsSavePending;
+    int _settingsSaveWorker;
+    long _saveFailureNoticeAt;
 
     void ShowSettings()
     {
@@ -3718,10 +3743,9 @@ internal sealed class DockWindow : Window
     {
         var settings = _config.Settings;
         settings.Clamp();
+        // 界面先按内存里的新值生效；落盘放后台合并队列（锁内读盘 + Flush(true) 不再卡 UI 线程）。
         var snapshot = new DockSettings();
         snapshot.CopyFrom(settings);
-        // 只把 Settings 切片写回锁内最新配置：外部刚通过 --add-to-dock 加的固定项不会被这里的旧 _config 覆盖。
-        bool saved = SaveConfigDelta(c => { c.Settings.CopyFrom(snapshot); return true; }, "settings");
         Theme.SetMode(settings.Theme);
         Loc.Init(settings.Language);
         _m = BuildMetrics();
@@ -3748,7 +3772,57 @@ internal sealed class DockWindow : Window
         // Edge / AutoHide 可能刚改过：重算覆盖并让 SyncMusicIsland 按新的耦合方式应用。
         _islandCoverage.Reset();
         UpdateIslandCoverage(forceSync: true);
-        return saved;
+        QueueSettingsSave(snapshot);
+        return true;
+    }
+
+    /// <summary>
+    /// 设置写盘合并队列：只保留最新一份快照在后台写；期间的外部改动（--add-to-dock 等）仍由
+    /// TryUpdate 的锁内读最新 + 改 Settings 切片保护。
+    /// </summary>
+    void QueueSettingsSave(DockSettings snapshot)
+    {
+        lock (_settingsSaveLock) _settingsSavePending = snapshot;
+        if (Interlocked.Exchange(ref _settingsSaveWorker, 1) == 1) return;
+        Task.Run(() =>
+        {
+            while (true)
+            {
+                DockSettings? next;
+                lock (_settingsSaveLock)
+                {
+                    next = _settingsSavePending;
+                    _settingsSavePending = null;
+                }
+                if (next is null)
+                {
+                    Interlocked.Exchange(ref _settingsSaveWorker, 0);
+                    lock (_settingsSaveLock)
+                    {
+                        if (_settingsSavePending is null) break;
+                    }
+                    if (Interlocked.Exchange(ref _settingsSaveWorker, 1) == 0) continue;
+                    break;
+                }
+                bool ok = SaveConfigDelta(c => { c.Settings.CopyFrom(next); return true; }, "settings");
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_settingsWindow is { } window) window.OnApplyResult(ok);
+                }));
+            }
+        });
+    }
+
+    /// <summary>退出前把还没落盘的最新设置快照同步写完。</summary>
+    void FlushPendingSettingsSave()
+    {
+        DockSettings? pending;
+        lock (_settingsSaveLock)
+        {
+            pending = _settingsSavePending;
+            _settingsSavePending = null;
+        }
+        if (pending is not null) SaveConfigDelta(c => { c.Settings.CopyFrom(pending); return true; }, "settings (exit)");
     }
 
     /// <summary>
